@@ -142,10 +142,26 @@ test("the scratch floor keeps the maître's look; locked comes from the floor, n
 test('while a save is in flight the button is disabled; an error shows only on its own floor', () => {
   const f = floorOf('webshop', 2, 'casino');
   assert.equal(themeButtonModel(f, { busy: 'webshop' }, 'en').disabled, true);
-  assert.equal(themeButtonModel(f, { busy: 'api' }, 'en').disabled, false);
+  assert.equal(themeButtonModel(f, { busy: 'webshop' }, 'en').note, null);
   const err = { project: 'webshop', message: 'boom' };
   assert.equal(themeButtonModel(f, { error: err }, 'en').error, 'Theme not saved: boom');
   assert.equal(themeButtonModel(floorOf('api', 3, 'deco'), { error: err }, 'en').error, null);
+});
+
+test('while another floor saves its theme, this floor\'s button waits with a "one moment" note instead of eating the click', () => {
+  const f = floorOf('webshop', 2, 'casino');
+  const m = themeButtonModel(f, { busy: 'api' }, 'en');
+  assert.equal(m.disabled, true);
+  assert.equal(m.waiting, true);
+  assert.equal(m.note, 'one moment…');
+  assert.equal(themeButtonModel(f, { busy: 'api' }, 'pt-BR').note, 'um momento…');
+  assert.equal(themeButtonModel(f, {}, 'en').disabled, false, 'free again once the save ends');
+  assert.equal(themeButtonModel(floorOf('api', 3, 'tiki', true), { busy: 'webshop' }, 'en').note, 'set in config', 'a locked floor keeps its own note');
+  const { doc, root } = fakeDoc();
+  const out = renderViews(root, viewsModel([f], { view: 'floor', project: 'webshop' }, 2, m), 'en');
+  assert.equal(out.theme.className, 'themebtn wait');
+  assert.equal(out.theme.disabled, true);
+  assert.ok(doc.made.some(n => n.textContent === 'one moment…'));
 });
 
 test('the views bar renders the theme button, its note and its error line on a floor only', () => {

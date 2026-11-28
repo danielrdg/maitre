@@ -453,6 +453,40 @@ test('LiveRooms: a registry written after the room first appeared shows up on th
   assert.equal(rooms.snapshot()[0]?.project, 'backend');
 });
 
+test('LiveRooms: the start grace of a room is forgotten once its record appears or the room is gone', () => {
+  const home = tmp('maitre-live-reg-');
+  const env = { MAITRE_HOME: home };
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  const graces = (rooms as unknown as { firstSeen: Map<string, number> }).firstSeen;
+  rooms.apply(START('r1'));
+  rooms.apply(START('gone'));
+  assert.deepEqual([...graces.keys()].sort(), ['gone', 'r1']);
+  writeRoomRecord({ ...REC }, env);
+  assert.equal(rooms.snapshot().find((r) => r.room === 'r1')?.kind, 'code');
+  assert.equal(graces.has('r1'), false, 'the record answers where the room belongs');
+  rooms.apply({ ...START('gone'), event: 'SessionEnd' });
+  assert.equal(graces.has('gone'), false, 'an exit ends the opening');
+  rooms.apply({ ...START('gone'), session: 's-2' });
+  assert.equal(graces.get('gone'), 1, 'a new opening starts its own grace');
+});
+
+test('LiveRooms: a room whose record goes away gets a fresh start grace, not scratch at once', () => {
+  const home = tmp('maitre-live-reg-');
+  const env = { MAITRE_HOME: home };
+  let now = 1;
+  const rooms = new LiveRooms(env, { now: () => now });
+  writeRoomRecord({ ...REC }, env);
+  rooms.apply(START('r1'));
+  assert.equal(rooms.snapshot()[0]?.kind, 'code');
+  now = 100_000;
+  rmSync(join(roomDir('r1', env), 'room.json'));
+  assert.equal(rooms.snapshot()[0]?.kind, undefined, 'waits in the lobby again');
+  now += 9_999;
+  assert.equal(rooms.snapshot()[0]?.kind, undefined);
+  now += 1;
+  assert.equal(rooms.snapshot()[0]?.kind, 'scratch', 'scratch once the new grace runs out');
+});
+
 const at = (room: string, event: string, ts: number, extra: Partial<HookLine> = {}): HookLine => ({ v: 1, ts, room, session: 's', event, ...extra });
 const COUCH = { since: 100, reasons: ['2 commits not pushed', 'an open PR'] };
 

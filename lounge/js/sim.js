@@ -33,15 +33,24 @@ export function createWorld({ demo = false, rng = Math.random, fxRng = Math.rand
     particles: createParticles(fxRng),
     hitboxes: [], frame: 0, rng, fxRng,
     ding: new DingScheduler(22),
-    cheerUntil: 0, ringUntil: 0, fireworksUntil: 0, lastCard: 0,
+    cheerUntil: 0, ringUntil: 0, fireworksUntil: 0, fireworksAt: null, lastCard: 0,
   };
+}
+
+// Whether something that happens at a place is in view. The single room shows everything; in the building
+// `world.view` is the view on screen ('floor:<project>', 'lobby' with its terrace, or 'facade'), and the
+// facade, drawn from the street, shows nothing at room coordinates.
+export function onScreen(world, place) {
+  if (!world.floors) return true;
+  return place != null && (place === world.view || (world.view === 'lobby' && place === 'terrace'));
 }
 
 export function ringNow(world, tNow, sfx = QUIET) {
   world.ding.markRung(tNow); world.ringUntil = tNow + 1; sfx.ding();
 }
 
-// One fixed simulation step. hooks: { sfx, popup(x, y, key, small), onGone(agent) }.
+// One fixed simulation step. hooks: { sfx, popup(x, y, key, small, place), onGone(agent) }: a popup is drawn
+// at its place's coordinates, so only while that place is on screen (onScreen).
 export function stepWorld(world, dt, tNow, hooks = {}) {
   const { agents, rng, fxRng } = world;
   const sfx = hooks.sfx || QUIET;
@@ -60,7 +69,7 @@ export function stepWorld(world, dt, tNow, hooks = {}) {
   }
   const blocked = agents.filter(a => a.state === 'blocked' && !a.walking).length;
   if (world.ding.shouldRing(tNow, blocked)) { world.ringUntil = tNow + 1; sfx.ding(); }
-  if (world.fireworksUntil > tNow && fxRng() < 0.07) { emitFirework(world.particles); sfx.noise(0.2, 0.04); }
+  if (world.fireworksUntil > tNow && onScreen(world, world.fireworksAt) && fxRng() < 0.07) { emitFirework(world.particles); sfx.noise(0.2, 0.04); }
   // Every floor shows the same two machines: a spin started on one floor ends when the user leaves it,
   // so its outcome never pays out (or sounds) over another view.
   if (world.floors && world.slotsAt !== world.here) {
@@ -74,9 +83,9 @@ export function stepWorld(world, dt, tNow, hooks = {}) {
     for (const ev of s.events) { if (ev === 'stop') sfx.thunk(); else if (fxRng() < 0.5) sfx.tick(); }
     s.events.length = 0;
     if (outcome === 'jackpot') {
-      sfx.jackpot(); hooks.popup?.(s.x + 14, 150, 'pop.jackpot');
+      sfx.jackpot(); hooks.popup?.(s.x + 14, 150, 'pop.jackpot', false, world.here);
       for (let k = 0; k < 40; k++) world.particles.parts.push({ k: 'coin', x: s.x + 14, y: 192, vx: (fxRng() - 0.5) * 3, vy: -1.5 - fxRng() * 2.5, life: 0, max: 160, floor: 236 + fxRng() * 6 });
-    } else if (outcome === 'lose') { sfx.lose(); hooks.popup?.(s.x + 14, 150, 'pop.lose', true); }
+    } else if (outcome === 'lose') { sfx.lose(); hooks.popup?.(s.x + 14, 150, 'pop.lose', true, world.here); }
   });
   stepParticles(world.particles);
 }
@@ -90,16 +99,19 @@ export function demoActions(world, hooks = {}) {
   return {
     block() {
       const ws = agents.filter(a => a.state === 'work' && !a.walking);
-      if (!ws.length || agents.filter(a => a.state === 'blocked').length >= 2) { hooks.popup?.(246, 240, 'pop.receptionFull', true); return; }
+      // A menu click answers where the user is looking, not only at the bell.
+      if (!ws.length || agents.filter(a => a.state === 'blocked').length >= 2) { hooks.popup?.(246, 240, 'pop.receptionFull', true, world.view ?? 'lobby'); return; }
       const a = ws[rng() * ws.length | 0];
       a.info.block = structuredClone(BLOCKS[blockIndex++ % BLOCKS.length]);
       a.info.steps = [...(a.info.steps || []), STEPS.blocked];
       go(world, a, 'blocked', (ag, tArrive) => ringNow(world, tArrive, sfx));
     },
+    // The celebration is the merged room's, on its floor; with no room waiting at the whisky, the floor on screen's.
     merge(tNow) {
       const w = agents.find(a => a.state === 'whisky' && !a.walking);
-      world.fireworksUntil = tNow + 6; world.cheerUntil = tNow + 2.5;
-      sfx.fanfare(); hooks.popup?.(400, 120, 'pop.merge');
+      const place = w ? w.place : world.here ?? null;
+      world.fireworksUntil = tNow + 6; world.fireworksAt = place; world.cheerUntil = tNow + 2.5;
+      sfx.fanfare(); hooks.popup?.(400, 120, 'pop.merge', false, place);
       if (w) {
         w.info.steps = [...(w.info.steps || []), STEPS.merged];
         go(world, w, 'dance', ag => later(() => go(world, ag, 'exit'), 9));

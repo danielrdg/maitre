@@ -211,12 +211,24 @@ const isFloor = f => !!f && typeof f === 'object' && typeof f.project === 'strin
   && Number.isInteger(f.floor) && f.floor > 0 && typeof f.theme === 'string';
 const floorsOf = list => list.filter(isFloor).map(f => ({ project: f.project, floor: f.floor, theme: f.theme, locked: f.locked === true }));
 
+// A lounge server older than the building sends no floors at all: the page draws the single room it
+// knew, everyone in it. Either way the cast is cleared (the agents are returned, for their tags), so the
+// next snapshot seats every room afresh in the world it now is.
+export function singleRoom(world, single, floors = []) {
+  const gone = world.agents.splice(0);
+  if (single) { delete world.floors; delete world.here; delete world.view; delete world.slotsAt; }
+  else Object.assign(world, { floors, here: null, slotsAt: null });
+  return gone;
+}
+
 // On error the browser's EventSource retries by itself and the cast stays until the next snapshot.
 // A CLOSED source (e.g. 403 after the lounge restarted with a new token) never comes back.
-// `floors` holds the latest open floors; onFloors hears each new list.
+// `floors` holds the latest open floors; onFloors hears each new list. onOldServer(old) hears, on every
+// snapshot, whether the server is older than the building: a snapshot with no `floors` field at all.
 export class LiveSource {
-  constructor(url, onSnapshot, onRoom, { EventSource = globalThis.EventSource, onClosed = () => {}, onFloors = () => {} } = {}) {
+  constructor(url, onSnapshot, onRoom, { EventSource = globalThis.EventSource, onClosed = () => {}, onFloors = () => {}, onOldServer = () => {} } = {}) {
     this.url = url; this.onSnapshot = onSnapshot; this.onRoom = onRoom; this.onClosed = onClosed; this.onFloors = onFloors;
+    this.onOldServer = onOldServer;
     this.ES = EventSource; this.es = null; this.floors = [];
   }
 
@@ -233,10 +245,15 @@ export class LiveSource {
       const d = parse(e.data);
       if (!d || !Array.isArray(d.rooms)) return;
       // Floors first, so the rooms land on floors that exist.
+      this.onOldServer(d.floors === undefined);
       this.#setFloors(d.floors);
       this.onSnapshot(d.rooms.filter(isRoom));
     });
-    es.addEventListener('floors', e => this.#setFloors(parse(e.data)));
+    es.addEventListener('floors', e => {
+      const list = parse(e.data);
+      if (Array.isArray(list)) this.onOldServer(false);
+      this.#setFloors(list);
+    });
     es.addEventListener('room', e => {
       const r = parse(e.data);
       if (isRoom(r)) this.onRoom(r);

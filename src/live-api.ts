@@ -178,7 +178,12 @@ export class LiveRooms {
   // `kind` on the wire says where a room belongs: a room sent without one is still starting, and waits in the lobby.
   private view(state: RoomState, isParked = false): RoomState {
     const rec = this.record(state.room);
-    if (!rec) return this.now() - (this.firstSeen.get(state.room) ?? -Infinity) >= START_GRACE_MS ? { ...state, kind: 'scratch' } : state;
+    if (!rec) {
+      // A record that went away starts a fresh grace, from the first time it is missed.
+      if (state.state !== 'exit' && !this.firstSeen.has(state.room)) this.firstSeen.set(state.room, this.now());
+      return this.now() - (this.firstSeen.get(state.room) ?? -Infinity) >= START_GRACE_MS ? { ...state, kind: 'scratch' } : state;
+    }
+    this.firstSeen.delete(state.room);
     const out: RoomState = { ...state };
     if (typeof rec.project === 'string' && rec.project !== '') out.project = rec.project;
     if (typeof rec.branch === 'string' && rec.branch !== '') out.branch = rec.branch;
@@ -316,6 +321,7 @@ export class LiveRooms {
     if (prev === undefined || (prev.state === 'exit' && next.state !== 'exit')) this.firstSeen.set(line.room, typeof line.ts === 'number' ? line.ts : this.now());
     if (prev?.state === 'exit' && next.state === 'exit') return next;
     this.emit(this.present(line.room)!);
+    if (next.state === 'exit') this.firstSeen.delete(line.room);
     return next;
   }
 

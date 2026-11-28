@@ -295,6 +295,8 @@ const OFF = 0.0001;
 const mtof = m => 440 * 2 ** ((m - 69) / 12);
 // Bus level per style, so changing floors doesn't jump in loudness: levelled on an offline render.
 const GAIN = { lounge: 1.6, house: 0.57, jazz: 1.65, exotica: 1.8, citypop: 0.75, bossa: 1.35 };
+// The chord stab's lowpass: bright house stabs, soft jazz comping.
+const STAB_CUTOFF = { house: 1500, jazz: 900 };
 
 // Noise voices: filter, frequency, Q, attack, tail (seconds), level.
 const NOISE = {
@@ -327,6 +329,9 @@ export class MusicController {
     this._default = null;
     this._picked = false;
     this._next = {};
+    this._hidden = false;
+    // Where a style stood when the page was hidden: { style, song, bar, beats }.
+    this._paused = null;
   }
 
   get style() { return this._style; }
@@ -340,15 +345,34 @@ export class MusicController {
     const next = known(style) ? style : 'off';
     if (next === this._style) return;
     this._style = next;
+    this._paused = null;
     this._fadeOut();
-    if (next === 'off') {
-      if (this.timer !== null) { this.timers.clearInterval(this.timer); this.timer = null; }
-      return;
-    }
-    if (this.timer === null) {
-      this.timer = this.timers.setInterval(() => this.tick(), TICK_MS);
-      this.timer?.unref?.();
-    }
+    if (next === 'off') this._stopTimer();
+    else this._startTimer();
+  }
+
+  // A hidden page gets its timers throttled, so the scheduler would skip most notes: pause instead, and
+  // play on from the next bar of the same song when the page shows again. Only the music: the context is
+  // shared with the sound effects, and the bell still rings in a hidden tab.
+  setHidden(hidden) {
+    hidden = !!hidden;
+    if (hidden === this._hidden) return;
+    this._hidden = hidden;
+    if (!hidden) { if (this._style !== 'off') this._startTimer(); return; }
+    this._stopTimer();
+    const s = this.session;
+    if (s) this._paused = { style: s.style, song: s.song, bar: s.bar, beats: s.beats };
+    this._fadeOut();
+  }
+
+  _startTimer() {
+    if (this.timer !== null || this._hidden) return;
+    this.timer = this.timers.setInterval(() => this.tick(), TICK_MS);
+    this.timer?.unref?.();
+  }
+
+  _stopTimer() {
+    if (this.timer !== null) { this.timers.clearInterval(this.timer); this.timer = null; }
   }
 
   // The view's theme style. It leads only while music is on and no style was picked by hand.
@@ -396,7 +420,7 @@ export class MusicController {
 
   tick() {
     const ac = this.ac;
-    if (this._style === 'off' || !ac || ac.state !== 'running') return;
+    if (this._style === 'off' || this._hidden || !ac || ac.state !== 'running') return;
     const now = ac.currentTime;
     if (!this.session) this.session = this._startSession(now);
     const s = this.session;
@@ -415,15 +439,18 @@ export class MusicController {
   }
 
   // A style starts on its next song: the first time on song 0, then on the one after the last it started.
+  // After a hidden page it plays on where it was paused.
   _startSession(now) {
-    const style = this._style, song = (this._next[style] ?? 0) % SONGS[style].length;
-    this._next[style] = (song + 1) % SONGS[style].length;
+    const style = this._style, back = this._paused?.style === style ? this._paused : null;
+    this._paused = null;
+    const song = back ? back.song : (this._next[style] ?? 0) % SONGS[style].length;
+    if (!back) this._next[style] = (song + 1) % SONGS[style].length;
     const bus = this.ac.createGain();
     bus.gain.setValueAtTime(OFF, now);
     bus.gain.setTargetAtTime(GAIN[style], now, 0.05);
     bus.connect(this.master);
-    const origin = now + LEAD_IN, beatDur = 60 / SONGS[style][song].bpm;
-    return { bus, style, song, bar: 0, beatDur, nextBar: origin, beats: 0, marks: [{ t: origin, beats: 0, beatDur }], queue: [] };
+    const origin = now + LEAD_IN, beatDur = 60 / SONGS[style][song].bpm, bar = back?.bar ?? 0, beats = back?.beats ?? 0;
+    return { bus, style, song, bar, beatDur, nextBar: origin, beats, marks: [{ t: origin, beats, beatDur }], queue: [] };
   }
 
   _nextBar(s) {
@@ -525,7 +552,7 @@ export class MusicController {
         break;
       }
       case 'stab': {
-        const lp = this._lowpass(t, e.beatDur < 0.5 ? 1500 : 900, e.beatDur < 0.5 ? 1500 : 900, 0, 0.8, out);
+        const cut = STAB_CUTOFF[s.style] ?? 900, lp = this._lowpass(t, cut, cut, 0, 0.8, out);
         for (const cents of [-7, 7]) this._osc('square', f, t, t + dur + 0.1, lp).detune.setValueAtTime(cents, t);
         this._env(out.gain, t, 0.05 * v, 0.008, t + dur + 0.05);
         break;

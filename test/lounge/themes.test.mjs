@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { THEME_IDS, THEMES, musicFor, themeOf, nextTheme } from '../../lounge/js/themes.js';
+import { STYLE_IDS } from '../../lounge/js/music.js';
 import { drawStatic } from '../../lounge/js/scene-static.js';
 import { renderFrame } from '../../lounge/js/scene.js';
 import { createWorld, stepWorld, makeRngs, STEP } from '../../lounge/js/sim.js';
@@ -36,17 +37,17 @@ test('every theme has the same palette keys as hall, with the same array lengths
   }
 });
 
-test('musicFor: casino and karaoke play house, the rest jazz', () => {
-  assert.equal(musicFor('casino'), 'house');
-  assert.equal(musicFor('karaoke'), 'house');
-  for (const id of ['hall', 'deco', 'tiki', 'garden']) assert.equal(musicFor(id), 'jazz', id);
+test('musicFor: every theme plays a style of its own', () => {
+  const expected = { hall: 'lounge', casino: 'house', deco: 'jazz', tiki: 'exotica', karaoke: 'citypop', garden: 'bossa' };
+  assert.deepEqual(Object.fromEntries(THEME_IDS.map(id => [id, musicFor(id)])), expected);
   for (const id of THEME_IDS) assert.equal(THEMES[id].music, musicFor(id), id);
+  assert.deepEqual([...new Set(THEME_IDS.map(musicFor))].sort(), [...STYLE_IDS].sort(), 'one style per theme, all six');
 });
 
-test('musicFor of an unknown id is jazz', () => {
-  assert.equal(musicFor('nope'), 'jazz');
-  assert.equal(musicFor(undefined), 'jazz');
-  assert.equal(musicFor('constructor'), 'jazz');
+test('musicFor of an unknown id is lounge', () => {
+  assert.equal(musicFor('nope'), 'lounge');
+  assert.equal(musicFor(undefined), 'lounge');
+  assert.equal(musicFor('constructor'), 'lounge');
 });
 
 test('themeOf: a known id gives its theme, anything else the hall', () => {

@@ -1,6 +1,7 @@
 import { t } from './i18n.js';
 import { MODEL } from './sprites.js';
 import { PR_LINK } from './live.js';
+import { STYLE_IDS } from './music.js';
 
 // Every piece of agent-sourced text goes through textContent.
 
@@ -269,7 +270,7 @@ function readOnlyBlock(doc, block, lang) {
   return stuck;
 }
 
-export const MUSIC_STYLES = ['off', 'jazz', 'house'];
+export const MUSIC_STYLES = ['off', ...STYLE_IDS];
 
 export function musicMenuModel(style, volume, lang = 'en') {
   return {

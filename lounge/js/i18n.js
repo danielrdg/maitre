@@ -110,8 +110,12 @@ export const STRINGS = {
 
     'music.title': 'Music',
     'music.off': 'Off',
-    'music.jazz': 'Jazz (calm)',
+    'music.lounge': 'Lounge',
     'music.house': 'House',
+    'music.jazz': 'Jazz',
+    'music.exotica': 'Exotica',
+    'music.citypop': 'City pop',
+    'music.bossa': 'Bossa nova',
     'music.volume': 'VOLUME',
 
     'reception.placeholder': 'What do you need? Enter sends, Esc closes',
@@ -263,8 +267,12 @@ export const STRINGS = {
 
     'music.title': 'Música',
     'music.off': 'Desligada',
-    'music.jazz': 'Jazz (calmo)',
+    'music.lounge': 'Lounge',
     'music.house': 'House',
+    'music.jazz': 'Jazz',
+    'music.exotica': 'Exótica',
+    'music.citypop': 'City pop',
+    'music.bossa': 'Bossa nova',
     'music.volume': 'VOLUME',
 
     'reception.placeholder': 'Do que você precisa? Enter envia, Esc fecha',

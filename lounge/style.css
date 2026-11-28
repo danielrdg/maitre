@@ -96,6 +96,8 @@ body { margin: 0; overflow: hidden; display: grid; place-items: center; backgrou
 .panel .seg { display: flex; gap: calc(6 * var(--px)); }
 .panel .seg .opt { width: auto; flex: 1; margin-top: 0; text-align: center; white-space: nowrap; padding: calc(6 * var(--px)) calc(4 * var(--px)); }
 .panel .seg .opt.on { background: var(--gold); color: var(--ink); }
+.panel.music .seg { display: grid; grid-template-columns: repeat(3, 1fr); }
+.panel.music .seg .opt:first-child { grid-column: 1 / -1; }
 .panel .vol { width: 100%; margin: 2px 0 0; accent-color: var(--gold); cursor: pointer; }
 
 .panel.help { z-index: 5; right: auto; left: 50%; top: 50%; transform: translate(-50%, -50%); width: calc(520 * var(--px)); }

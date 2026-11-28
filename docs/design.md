@@ -117,9 +117,14 @@ A was chosen.
   - If the agent is stuck, it shows the reason, the options (with the recommended one marked) and a free-text field. The chosen answer goes to the room.
   - The slot lever is playable, with a visual and audible jackpot.
   - There is a sound when someone gets stuck, and the sound can be turned off.
-  - **A musician with a soundtrack of their own.** Clicking the musician turns the music on or off and picks the style: **calm jazz** or **house/electronic**. The music is generated live by code (WebAudio), with no third-party track, so no copyright.
-    - **Jazz:** walking bass, swung ride, ii-V-I chords with soft voicings, and a synthesized sax improvising on the scale.
-    - **House:** four-on-the-floor kick, off-beat hi-hat, chord stabs and bass.
+  - **A musician with a soundtrack of their own.** Clicking the musician turns the music on or off and picks one of six styles, one per floor theme. The music is generated live by code (WebAudio), with no third-party track, so no copyright.
+    - **Lounge:** a pentatonic melody on a synthesized flute over soft pad chords, gently swung, with a zither run at the end of a phrase.
+    - **House:** four-on-the-floor kick, off-beat hi-hat, chord stabs and bass, and an arpeggio in some songs.
+    - **Jazz:** walking bass, swung ride, ii-V-I chords with soft voicings, and a synthesized sax playing the head, then improvising on the scale.
+    - **Exotica:** slow, with vibraphone and marimba, bongos, a shaker and lush pad chords.
+    - **City pop:** mid-tempo, with electric-piano chords, slap bass, a kick on every beat, a backbeat and a sax line.
+    - **Bossa nova:** nylon-guitar chords on the two-bar bossa pattern over a thumb bass, brushes and a rim click, and a soft flute.
+    - Each style has at least three songs, each with its own tempo, chord progression, length (8 to 16 bars) and composed tune. The musician plays a song to its end, then the style's next song, wrapping around; switching style starts the new style's next song.
     - Volume is separate from the effects, and the musician and the little notes follow the tempo.
 
 ## 6. How it works
@@ -319,14 +324,14 @@ The stuck agent's panel sends `POST /rooms/:id/answer` to the daemon. The daemon
 - The theme changes the skin, not the floor plan. The plan is always the same: table, slots, bar, VIP, couch and dance floor.
 - What changes: wall pattern, palette, lighting, the musician's default music, and a signature piece of furniture.
 - Initial themes:
-  - **Chinese hall:** red lanterns, golden lattice; the v5 mockup.
+  - **Chinese hall:** red lanterns, golden lattice; the v5 mockup; lounge.
   - **Neon casino:** purple carpet, signs, more slots; house.
   - **Art deco speakeasy:** dark wood, gold, piano; jazz.
-  - **Tiki bar:** bamboo, torches, drinks with umbrellas.
-  - **Tokyo karaoke:** blue and pink neon, a small stage with a microphone.
-  - **Rooftop garden:** plants, string lights, open sky.
+  - **Tiki bar:** bamboo, torches, drinks with umbrellas; exotica.
+  - **Tokyo karaoke:** blue and pink neon, a small stage with a microphone; city pop.
+  - **Rooftop garden:** plants, string lights, open sky; bossa nova.
 - The theme is assigned automatically the first time the project shows up: the first of `casino, deco, tiki, karaoke, garden, hall` that no open floor wears, or a stable hash of the name when all six are worn. The floor's button moves it to the next theme and saves it in `floors.json`. `projects.<name>.theme` in `$MAITRE_HOME/config.json` wins over both: the floor is sent `locked` and its button shows the theme with "set in config". An id that isn't one of the six is warned about and ignored.
-- The musician's default follows the theme: `house` for `casino` and `karaoke`, `jazz` for the others. No new styles.
+- The musician's default follows the theme, one style each: `lounge` for `hall`, `house` for `casino`, `jazz` for `deco`, `exotica` for `tiki`, `citypop` for `karaoke` and `bossa` for `garden`. An unknown theme plays `lounge`.
 - The lobby, the shared terrace and the `scratch` floor keep maître's own theme: Chinese hall, pink neon.
 - With only one open floor, the lounge opens straight on it. The facade shows up from two floors on.
 - The themes were approved in the building mockup ([docs/mockups/building.html](mockups/building.html)) before code. The demo is a building of four made-up projects (`webshop`/`hall`, `api`/`casino`, `mobile`/`deco`, `docs`/`tiki`) plus a scratch room; the README art keeps the single-room scene, captured in `?capture=1` mode.
@@ -438,7 +443,7 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
 - **Floor entries are permanent.** A project's entry in `floors.json` is never removed, so its floor number and theme never change, even after its last room closes and others open in between.
 - **The theme pick looks only at open floors.** "Used" means worn by a floor open right now: a new project takes the first theme no open floor wears, so it can repeat the theme of a closed floor, and the hash when all six are worn can repeat one too. The stored theme stays with the project for good.
 - **The facade stacks the open floors in floor-number order, with no gaps.** When a floor closes, the floors above it move down a level on screen; their numbers, labels and themes stay. It fits 4 project floors plus the lobby and the roof at the mockup's 42 px per floor; from the 5th open floor on, it scrolls, and the elevator lists every floor.
-- **Music: no new styles, and the theme leads only by default.** `casino` and `karaoke` default to `house`, the other four to `jazz`. The theme sets the style only while music is on and the user hasn't picked one by hand in the musician's menu; picking the view's own style counts as following the theme, any other style is a hand pick that holds in every view, and Off lets the theme lead again. Only a floor and the lobby set the default: the facade and a ride keep the music that is playing.
+- **Music: a style per theme, and the theme leads only by default.** Each theme defaults to its own style (`hall` lounge, `casino` house, `deco` jazz, `tiki` exotica, `karaoke` city pop, `garden` bossa nova), and the menu offers Off plus all six. The theme sets the style only while music is on and the user hasn't picked one by hand in the musician's menu; picking the view's own style counts as following the theme, any other style is a hand pick that holds in every view, and Off lets the theme lead again. Only a floor and the lobby set the default: the facade and a ride keep the music that is playing.
 - **Agents change view through the lift door.** A room whose state moves it to another place walks to its view's lift door, disappears, and steps out at the destination's door. The car is moved only by the user; agents never call it.
 - **The scratch floor is locked.** It always wears `hall` and is sent with `locked: true`: its button shows the theme with "the scratch floor keeps maître's look" and does nothing, a POST for it gets 409, and a `projects.scratch.theme` in the config is ignored.
 - **Changing a floor's theme is a button, not a setting.** The floor's "floor N theme: … ▸" button cycles to the next of the six themes and saves it through `POST /api/floors/<project>/theme` into maître's own `floors.json`; it never writes the owner's `config.json`. A theme in `projects.<name>.theme` wins and locks the button ("set in config"). The facade's right column is the list of open floors and only rides there; it no longer applies a theme. The demo changes the theme on the page only.

@@ -30,7 +30,7 @@ const theme = (id, palette, own = {}) => {
 };
 
 export const THEMES = {
-  hall: theme('hall', { name: 'Chinese hall', music: 'jazz', light: '255,186,90', sil: '#1c0806',
+  hall: theme('hall', { name: 'Chinese hall', music: 'lounge', light: '255,186,90', sil: '#1c0806',
     wall: '#3a130f', trim: '#c89a3c', wains: ['#24100b', '#2c140d'], floor: ['#3a2216', '#34200f', '#26150c'],
     rug: ['#7a1c20', '#d9a441', '#a8323a'], sofa: ['#8e2a3a', '#b04558', '#7a2230', '#6a1c28'], slot: ['#a3221b', '#c8362c', '#7a1812'],
     counter: ['#9a5f38', '#6b3a22', '#5a3020'], chair: ['#5e1428', '#8a2440', '#4a1020'], stage: ['#5a3320', '#8a5130'],
@@ -49,17 +49,17 @@ export const THEMES = {
     rug: ['#1a2a3a', '#d9b45a', '#2a4058'], sofa: ['#1f4a3a', '#2f6a52', '#183a2e', '#12302a'], slot: ['#2a2a2a', '#4a4030', '#161616'],
     counter: ['#7a4a2a', '#4a2a16', '#3a1e0e'], chair: ['#5a1a1a', '#8a3a2a', '#3a1010'], stage: ['#2a1a10', '#d9b45a'],
     dance: ['#3a2a0a', '#141414', '#5a4a1a', '#1c1c1c', '#4a3a12'], dots: ['255,220,150', '255,240,200', '220,180,90', '255,210,140'] }),
-  tiki: theme('tiki', { name: 'Tiki bar', music: 'jazz', light: '255,150,60', sil: '#1a0c02',
+  tiki: theme('tiki', { name: 'Tiki bar', music: 'exotica', light: '255,150,60', sil: '#1a0c02',
     wall: '#6a4a1e', trim: '#2fb8a0', wains: ['#3a2410', '#4a3018'], floor: ['#6a5228', '#5e4822', '#4a3818'],
     rug: ['#1a6a6a', '#ffb040', '#2a8a7a'], sofa: ['#c05a1a', '#e07a2a', '#9a4410', '#7a3408'], slot: ['#1a7a6a', '#2a9a8a', '#0e5a4a'],
     counter: ['#a07a38', '#7a5a26', '#5a4018'], chair: ['#2a7a5a', '#3a9a7a', '#1a5a40'], stage: ['#5a4018', '#a07a38'],
     dance: ['#7a3a0a', '#0a5a5a', '#7a5a0a', '#2a5a1a', '#7a1a2a'], dots: ['255,170,60', '60,220,200', '255,230,120', '255,90,90'] }),
-  karaoke: theme('karaoke', { name: 'Tokyo karaoke', music: 'house', light: '120,170,255', sil: '#05081a',
+  karaoke: theme('karaoke', { name: 'Tokyo karaoke', music: 'citypop', light: '120,170,255', sil: '#05081a',
     wall: '#12163a', trim: '#5b9cf5', wains: ['#0c0f28', '#141a40'], floor: ['#1a1c34', '#20223e', '#12142a'],
     rug: ['#3a1a4a', '#ff5fa2', '#5a2a6a'], sofa: ['#c02a6a', '#ff5fa2', '#9a1a50', '#7a1240'], slot: ['#2a4ab0', '#4a6ad0', '#1a2a80'],
     counter: ['#2a2e5a', '#1c2048', '#141838'], chair: ['#3a3a8a', '#5a5ab0', '#2a2a6a'], stage: ['#2a1a3a', '#ff5fa2'],
     dance: ['#6a0a3a', '#0a2a6a', '#4a0a6a', '#0a4a6a', '#6a0a5a'], dots: ['255,95,162', '91,156,245', '200,120,255', '120,220,255'] }),
-  garden: theme('garden', { name: 'Rooftop garden', music: 'jazz', light: '255,230,160', sil: '#06120a',
+  garden: theme('garden', { name: 'Rooftop garden', music: 'bossa', light: '255,230,160', sil: '#06120a',
     wall: '#0e1a3a', trim: '#7ab060', wains: ['#1a3a1e', '#224a26'], floor: ['#4a3420', '#42301c', '#33240f'],
     rug: ['#3a5a2a', '#e8d070', '#4a7a3a'], sofa: ['#e8dcc0', '#fff4dc', '#c8bc9e', '#a89c80'], slot: ['#3a6a3a', '#5a8a4a', '#24482a'],
     counter: ['#8a6a4a', '#6a4a30', '#4a3420'], chair: ['#c8bc9e', '#e8dcc0', '#8a7e64'], stage: ['#4a3420', '#7ab060'],
@@ -70,7 +70,7 @@ export const nextTheme = id => THEME_IDS[(THEME_IDS.indexOf(id) + 1) % THEME_IDS
 
 const own = id => typeof id === 'string' && Object.hasOwn(THEMES, id);
 export const themeOf = id => (own(id) ? THEMES[id] : THEMES.hall);
-export const musicFor = id => (own(id) ? THEMES[id].music : 'jazz');
+export const musicFor = id => (own(id) ? THEMES[id].music : 'lounge');
 
 // The casino's extra row of slot machines, decor only: nobody plays them.
 export const CASINO_SLOT_X = [198, 228, 258];

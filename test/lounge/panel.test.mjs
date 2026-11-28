@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { panelModel, musicMenuModel, renderPanel } from '../../lounge/js/panel.js';
 import { t } from '../../lounge/js/i18n.js';
+import { STYLE_IDS } from '../../lounge/js/music.js';
 import { createCast } from '../../lounge/js/agents.js';
 import { mulberry32 } from '../../lounge/js/rng.js';
 
@@ -36,13 +37,16 @@ test('no lounge module writes HTML from strings', () => {
   assert.deepEqual(hits, []);
 });
 
-test('the music menu offers Off, Jazz (calm) and House with the current one selected', () => {
+test('the music menu offers Off and the six styles, named in both languages, with the current one selected', () => {
   const m = musicMenuModel('jazz', 0.6);
-  assert.deepEqual(m.options.map(o => o.label), ['Off', 'Jazz (calm)', 'House']);
+  assert.deepEqual(m.options.map(o => o.key), ['off', ...STYLE_IDS]);
+  assert.deepEqual(m.options.map(o => o.label), ['Off', 'Lounge', 'House', 'Jazz', 'Exotica', 'City pop', 'Bossa nova']);
   assert.deepEqual(m.options.filter(o => o.selected).map(o => o.key), ['jazz']);
   assert.equal(m.volume, 60);
-  assert.equal(musicMenuModel('off', 2, 'pt-BR').options[0].label, 'Desligada');
-  assert.equal(musicMenuModel('off', 2).volume, 100);
+  const pt = musicMenuModel('bossa', 2, 'pt-BR');
+  assert.deepEqual(pt.options.map(o => o.label), ['Desligada', 'Lounge', 'House', 'Jazz', 'Exótica', 'City pop', 'Bossa nova']);
+  assert.deepEqual(pt.options.filter(o => o.selected).map(o => o.key), ['bossa']);
+  assert.equal(pt.volume, 100);
 });
 
 const liveAgent = (id, over = {}) => ({

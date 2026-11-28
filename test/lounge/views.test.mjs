@@ -149,15 +149,16 @@ test('the theme of the view: a floor wears its own, the lobby the hall, the faca
   assert.equal(musicOfView(nav), 'house');
   show(nav, { view: 'floor', project: 'api' });
   assert.equal(themeOfView(nav), 'deco');
+  assert.equal(musicOfView(nav), 'jazz');
   show(nav, { view: 'lobby' });
   assert.equal(themeOfView(nav), 'hall');
-  assert.equal(musicOfView(nav), 'jazz');
+  assert.equal(musicOfView(nav), 'lounge');
   show(nav, { view: 'facade' });
   assert.equal(themeOfView(nav), null, 'the facade and the lift keep the music that is playing');
   assert.equal(musicOfView(nav), null);
 });
 
-test('a ride between two house floors through the facade never passes through jazz', () => {
+test('a ride from the casino to the karaoke keeps house playing until the doors open', () => {
   const nav = createNav([fl('webshop', 1, 'casino'), fl('api', 2, 'deco'), fl('docs', 3, 'karaoke')], { view: 'floor', project: 'webshop' });
   const m = new MusicController(() => null, { timers: { setInterval: () => ({}), clearInterval() {}, setTimeout() {} } });
   m.setDefault(musicOfView(nav));
@@ -168,13 +169,14 @@ test('a ride between two house floors through the facade never passes through ja
   m.setDefault(musicOfView(nav)); heard.push(m.style);
   let r;
   for (let i = 0; i < 400 && !(r = stepNav(nav, 1 / 30)).arrived; i++) { m.setDefault(musicOfView(nav)); heard.push(m.style); }
+  assert.ok(heard.every(st => st === 'house'), `heard ${[...new Set(heard)]} on the way, passing the deco floor`);
   show(nav, landing(nav, r.ride));
-  m.setDefault(musicOfView(nav)); heard.push(m.style);
+  m.setDefault(musicOfView(nav));
   assert.deepEqual(nav.view, { view: 'floor', project: 'docs' });
-  assert.ok(heard.every(st => st === 'house'), `heard ${[...new Set(heard)]}`);
+  assert.equal(m.style, 'citypop', 'the karaoke plays its own style once there');
   show(nav, { view: 'lobby' });
   m.setDefault(musicOfView(nav));
-  assert.equal(m.style, 'jazz', 'the lobby still sets the hall');
+  assert.equal(m.style, 'lounge', 'the lobby sets the hall');
 });
 
 test('a theme-only floor list leaves the view, the riding car and the agents alone', () => {

@@ -1,49 +1,178 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { jazzBar, houseBar, JAZZ, HOUSE, MusicController } from '../../lounge/js/music.js';
+import { STYLE_IDS, SONGS, VOICES, chordOf, styleBar, advance, MusicController } from '../../lounge/js/music.js';
 import { mulberry32 } from '../../lounge/js/rng.js';
 
 const near = (a, b, eps = 0.01) => Math.abs(a - b) <= eps;
 const BARS = [0, 1, 2, 3, 4, 7, 13, 42];
+const NOTE_NAMES = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+const pc = m => ((m % 12) + 12) % 12;
+const each = fn => { for (const style of STYLE_IDS) SONGS[style].forEach((song, i) => fn(style, song, i)); };
 
-test('JAZZ and HOUSE expose bpm and progression', () => {
-  assert.deepEqual(JAZZ, { bpm: 104, progression: ['Dm7', 'G7', 'Cmaj7', 'A7'] });
-  assert.deepEqual(HOUSE, { bpm: 124, progression: ['Am7', 'Fmaj7', 'C', 'G'] });
+test('six styles, one per floor theme', () => {
+  assert.deepEqual([...STYLE_IDS], ['lounge', 'house', 'jazz', 'exotica', 'citypop', 'bossa']);
+  assert.deepEqual(Object.keys(SONGS).sort(), [...STYLE_IDS].sort());
 });
 
-test('jazzBar: events stay inside the bar, walking bass on every beat, swung ride', () => {
-  for (const seed of [1, 2, 3, 99]) {
-    const rng = mulberry32(seed);
-    for (const bar of BARS) {
-      const evs = jazzBar(bar, rng);
-      assert.ok(evs.length > 0);
-      for (const e of evs) {
-        assert.ok(e.at >= 0 && e.at < 4, `bar ${bar}: at ${e.at}`);
-        assert.ok(e.dur > 0 && e.vel > 0 && e.vel <= 1, `bar ${bar}: dur/vel`);
-      }
-      const bass = evs.filter(e => e.voice === 'bass');
-      assert.deepEqual(bass.map(e => e.at), [0, 1, 2, 3], `bar ${bar}: walking bass`);
-      for (const b of bass) assert.ok(b.midi >= 36 && b.midi <= 55, `bar ${bar}: bass midi ${b.midi}`);
-      const ride = evs.filter(e => e.voice === 'ride');
-      assert.ok(ride.some(e => near(e.at % 1, 2 / 3)), `bar ${bar}: swung ride`);
+test('chordOf parses the root and quality of a chord symbol', () => {
+  assert.deepEqual(chordOf('Dm7'), { root: 2, tones: [0, 3, 7, 10], scale: [0, 2, 3, 5, 7, 9, 10] });
+  assert.deepEqual(chordOf('Cmaj7').tones, [0, 4, 7, 11]);
+  assert.deepEqual(chordOf('G7').scale, [0, 2, 4, 5, 7, 9, 10]);
+  assert.equal(chordOf('F#m7b5').root, 6);
+  assert.deepEqual(chordOf('F#m7b5').tones, [0, 3, 6, 10]);
+  assert.equal(chordOf('Bb').root, 10);
+  assert.deepEqual(chordOf('Bb').tones, [0, 4, 7, 12]);
+  assert.ok(chordOf('E7b9').scale.includes(1), 'a flat nine in the scale');
+  for (const bad of ['H7', 'Cmaj13#11', '', undefined, 'constructor']) assert.equal(chordOf(bad), null, String(bad));
+});
+
+test('every style has at least 3 songs, each with a sane tempo, a valid progression and 8 to 16 bars', () => {
+  for (const style of STYLE_IDS) {
+    const songs = SONGS[style];
+    assert.ok(songs.length >= 3, `${style}: ${songs.length} songs`);
+    const shapes = new Set();
+    for (const song of songs) {
+      const at = `${style}/${song.name}`;
+      assert.ok(typeof song.name === 'string' && song.name.length > 0, at);
+      assert.ok(Number.isInteger(song.bpm) && song.bpm >= 60 && song.bpm <= 150, `${at}: bpm ${song.bpm}`);
+      assert.ok(Number.isInteger(song.bars) && song.bars >= 8 && song.bars <= 16, `${at}: bars ${song.bars}`);
+      assert.ok(song.progression.length > 0 && song.bars % song.progression.length === 0, `${at}: progression fits the bars`);
+      for (const sym of song.progression) assert.ok(chordOf(sym), `${at}: chord ${sym}`);
+      assert.ok(Number.isInteger(song.seed), `${at}: seed`);
+      shapes.add(`${song.bpm}|${song.progression.join(' ')}`);
     }
+    assert.equal(shapes.size, songs.length, `${style}: no two songs alike`);
   }
 });
 
-test('houseBar: four-on-the-floor kick and off-beat hats', () => {
-  const rng = mulberry32(5);
-  for (const bar of BARS) {
-    const evs = houseBar(bar, rng);
-    assert.ok(evs.every(e => e.at >= 0 && e.at < 4), `bar ${bar}`);
-    assert.deepEqual(evs.filter(e => e.voice === 'kick').map(e => e.at), [0, 1, 2, 3]);
-    assert.deepEqual(evs.filter(e => e.voice === 'hat').map(e => e.at), [0.5, 1.5, 2.5, 3.5]);
+test('styleBar: every song yields well-formed events inside the bar, with a bass', () => {
+  each((style, song, i) => {
+    for (const seed of [1, 7]) {
+      const rng = mulberry32(seed);
+      for (const bar of [...BARS, song.bars - 1]) {
+        const evs = styleBar(style, i, bar, rng);
+        const at = `${style}/${song.name} bar ${bar}`;
+        assert.ok(evs.length > 0, at);
+        for (const e of evs) {
+          assert.ok(VOICES.includes(e.voice), `${at}: voice ${e.voice}`);
+          assert.ok(e.at >= 0 && e.at < 4, `${at}: at ${e.at}`);
+          assert.ok(e.dur > 0 && e.vel > 0 && e.vel <= 1, `${at}: dur/vel ${e.voice}`);
+          if ('midi' in e) assert.ok(Number.isInteger(e.midi) && e.midi >= 28 && e.midi <= 96, `${at}: midi ${e.midi} ${e.voice}`);
+        }
+        assert.ok(evs.some(e => e.voice === 'bass' || e.voice === 'slap' || e.voice === 'thumb'), `${at}: a bass line`);
+        for (let k = 1; k < evs.length; k++) assert.ok(evs[k - 1].at <= evs[k].at, `${at}: sorted`);
+      }
+    }
+  });
+});
+
+test('styleBar is deterministic for the same style, song, bar and seed, and songs differ', () => {
+  each((style, song, i) => {
+    for (const bar of [0, 3, song.bars - 1]) assert.deepEqual(styleBar(style, i, bar, mulberry32(11)), styleBar(style, i, bar, mulberry32(11)), `${style}/${song.name} ${bar}`);
+  });
+  for (const style of STYLE_IDS) {
+    const bars = SONGS[style].map((_, i) => JSON.stringify([0, 1, 2, 3].map(b => styleBar(style, i, b, mulberry32(3)))));
+    assert.equal(new Set(bars).size, bars.length, `${style}: each song sounds different`);
   }
 });
 
-test('bars are deterministic for the same barIndex and seed', () => {
-  for (const gen of [jazzBar, houseBar]) {
-    for (const bar of BARS) assert.deepEqual(gen(bar, mulberry32(11)), gen(bar, mulberry32(11)));
+test('the melody of a song comes back the same each time the song plays', () => {
+  each((style, song, i) => {
+    const tune = (bar, seed) => styleBar(style, i, bar, mulberry32(seed)).filter(e => e.voice === 'flute' || e.voice === 'vibe').map(e => [e.at, e.midi]);
+    if (style === 'lounge' || style === 'exotica') assert.deepEqual(tune(0, 1), tune(0, 2), `${style}/${song.name}: the head is composed, not rolled`);
+  });
+});
+
+test('styleBar: the playback rng still varies the groove', () => {
+  for (const style of STYLE_IDS) {
+    const runs = new Set([1, 2, 3, 4, 5].map(seed => JSON.stringify(styleBar(style, 0, 1, mulberry32(seed)))));
+    assert.ok(runs.size > 1, style);
   }
+});
+
+test('house: four-on-the-floor kick and off-beat hats in every song', () => {
+  SONGS.house.forEach((song, i) => {
+    const rng = mulberry32(5);
+    for (const bar of BARS) {
+      const evs = styleBar('house', i, bar, rng);
+      assert.deepEqual(evs.filter(e => e.voice === 'kick').map(e => e.at), [0, 1, 2, 3], song.name);
+      assert.deepEqual(evs.filter(e => e.voice === 'hat').map(e => e.at), [0.5, 1.5, 2.5, 3.5], song.name);
+    }
+  });
+});
+
+test('jazz: walking bass on every beat and a swung ride in every song', () => {
+  SONGS.jazz.forEach((song, i) => {
+    for (const seed of [1, 2, 3, 99]) {
+      const rng = mulberry32(seed);
+      for (const bar of BARS) {
+        const evs = styleBar('jazz', i, bar, rng);
+        const bass = evs.filter(e => e.voice === 'bass');
+        assert.deepEqual(bass.map(e => e.at), [0, 1, 2, 3], `${song.name} bar ${bar}: walking bass`);
+        for (const b of bass) assert.ok(b.midi >= 33 && b.midi <= 55, `${song.name} bar ${bar}: bass midi ${b.midi}`);
+        assert.ok(evs.filter(e => e.voice === 'ride').some(e => near(e.at % 1, 2 / 3)), `${song.name} bar ${bar}: swung ride`);
+      }
+    }
+  });
+});
+
+test('lounge: a pentatonic melody in the key of the song over soft chords, gently swung', () => {
+  SONGS.lounge.forEach((song, i) => {
+    const key = NOTE_NAMES[song.key[0]] + (song.key[1] === 'b' ? -1 : song.key[1] === '#' ? 1 : 0);
+    let melody = 0;
+    for (let bar = 0; bar < song.bars; bar++) {
+      const evs = styleBar('lounge', i, bar, mulberry32(bar + 1));
+      for (const e of evs.filter(e => e.voice === 'flute' || e.voice === 'pluck')) {
+        melody++;
+        assert.ok([0, 2, 4, 7, 9].includes(pc(e.midi - key)), `${song.name} bar ${bar}: ${e.midi} outside ${song.key} pentatonic`);
+      }
+      assert.ok(evs.some(e => e.voice === 'pad'), `${song.name} bar ${bar}: soft chords`);
+      assert.ok(evs.every(e => !(e.voice === 'kick')), 'no kick drum in the lounge');
+    }
+    assert.ok(melody >= song.bars * 2, `${song.name}: a melody`);
+  });
+});
+
+test('exotica: mallets, bongos and lush chords, slow', () => {
+  SONGS.exotica.forEach((song, i) => {
+    assert.ok(song.bpm <= 96, `${song.name}: slow`);
+    const voices = new Set();
+    for (let bar = 0; bar < song.bars; bar++) for (const e of styleBar('exotica', i, bar, mulberry32(bar))) voices.add(e.voice);
+    for (const v of ['vibe', 'marimba', 'bongo', 'pad']) assert.ok(voices.has(v), `${song.name}: ${v}`);
+  });
+});
+
+test('city pop: electric piano, slap bass, kick on every beat, backbeat, mid tempo', () => {
+  SONGS.citypop.forEach((song, i) => {
+    assert.ok(song.bpm >= 96 && song.bpm <= 120, `${song.name}: mid tempo ${song.bpm}`);
+    for (const bar of BARS) {
+      const evs = styleBar('citypop', i, bar, mulberry32(bar));
+      assert.deepEqual(evs.filter(e => e.voice === 'kick').map(e => e.at).filter(Number.isInteger), [0, 1, 2, 3], `${song.name} bar ${bar}: kick`);
+      assert.deepEqual(evs.filter(e => e.voice === 'snare').map(e => e.at), [1, 3], `${song.name} bar ${bar}: backbeat`);
+      assert.ok(evs.some(e => e.voice === 'epiano'), `${song.name} bar ${bar}: electric piano`);
+      assert.ok(evs.some(e => e.voice === 'slap'), `${song.name} bar ${bar}: slap bass`);
+    }
+  });
+});
+
+test('bossa nova: nylon chords on the bossa rhythm over a thumb bass on 1 and 3, brushes and rim', () => {
+  SONGS.bossa.forEach((song, i) => {
+    const hits = [];
+    for (const bar of [0, 1]) {
+      const evs = styleBar('bossa', i, bar, mulberry32(bar));
+      assert.deepEqual(evs.filter(e => e.voice === 'thumb').map(e => e.at), [0, 2], `${song.name} bar ${bar}: thumb`);
+      hits.push([...new Set(evs.filter(e => e.voice === 'nylon').map(e => e.at))]);
+      assert.ok(evs.some(e => e.voice === 'brush') && evs.some(e => e.voice === 'rim'), `${song.name}: brush and rim`);
+    }
+    assert.deepEqual(hits, [[0, 1.5, 3], [1, 2.5]], `${song.name}: the two-bar bossa pattern`);
+  });
+});
+
+test('advance walks a song bar by bar, then the next song of the style, wrapping around', () => {
+  const n = SONGS.lounge.length, first = SONGS.lounge[0].bars, last = SONGS.lounge[n - 1].bars;
+  assert.deepEqual(advance('lounge', { song: 0, bar: 0 }), { song: 0, bar: 1 });
+  assert.deepEqual(advance('lounge', { song: 0, bar: first - 1 }), { song: 1, bar: 0 });
+  assert.deepEqual(advance('lounge', { song: n - 1, bar: last - 1 }), { song: 0, bar: 0 }, 'wraps to the first song');
 });
 
 // Minimal WebAudio stand-in: counts oscillators and records what is started.
@@ -220,7 +349,7 @@ test('MusicController: volume is clamped to 0..1 and beatPos follows the audio c
   assert.equal(m.beatPos(), 0, 'clamped during the lead-in');
   ctx.currentTime = 1;
   const b0 = m.beatPos();
-  ctx.currentTime += 60 / JAZZ.bpm;
+  ctx.currentTime += 60 / SONGS.jazz[0].bpm;
   assert.ok(near(m.beatPos() - b0, 1, 1e-6), 'one beat per 60/bpm seconds');
   m.setStyle('off');
 });
@@ -286,4 +415,110 @@ test("MusicController: picking the view's own style follows the theme, turning o
   m.pick('off');
   assert.equal(m.picked, false);
   assert.equal(m.style, 'off');
+});
+
+const runClock = (ctx, m, until, step = 0.025) => { for (; ctx.currentTime < until; ctx.currentTime += step) m.tick(); };
+const songSecs = (style, i) => SONGS[style][i].bars * 4 * 60 / SONGS[style][i].bpm;
+
+test('MusicController: a style plays its songs in order, each to its end, and wraps around', () => {
+  const ctx = fakeCtx();
+  const m = new MusicController(() => ctx, { rng: mulberry32(2), timers: fakeTimers() });
+  m.onGesture();
+  m.setStyle('lounge');
+  assert.equal(m.songIndex, null, 'no song before the first tick');
+  m.tick();
+  const heard = [m.songIndex];
+  const n = SONGS.lounge.length;
+  let total = 0;
+  for (let i = 0; i < n; i++) total += songSecs('lounge', i);
+  let last = -1;
+  for (; ctx.currentTime < total + 1; ctx.currentTime += 0.05) {
+    m.tick();
+    if (m.songIndex !== heard[heard.length - 1]) heard.push(m.songIndex);
+    const b = m.beatPos();
+    assert.ok(b >= last, `beatPos never goes back (${b} after ${last})`);
+    last = b;
+  }
+  assert.deepEqual(heard, [...Array(n).keys(), 0]);
+  m.setStyle('off');
+});
+
+test("MusicController: a song's tempo drives beatPos once it starts", () => {
+  const ctx = fakeCtx();
+  const m = new MusicController(() => ctx, { rng: mulberry32(2), timers: fakeTimers() });
+  m.onGesture();
+  m.setStyle('jazz');
+  const s0 = songSecs('jazz', 0);
+  runClock(ctx, m, s0 + 0.5);
+  assert.equal(m.songIndex, 1);
+  const b0 = m.beatPos();
+  ctx.currentTime += 60 / SONGS.jazz[1].bpm;
+  assert.ok(near(m.beatPos() - b0, 1, 1e-6), 'one beat per 60/bpm of the new song');
+  m.setStyle('off');
+});
+
+test("MusicController: a style change starts the new style's next song", () => {
+  const ctx = fakeCtx();
+  const m = new MusicController(() => ctx, { rng: mulberry32(2), timers: fakeTimers() });
+  m.onGesture();
+  const now = (style) => { m.setStyle(style); ctx.currentTime += 0.5; m.tick(); return [style, m.songIndex]; };
+  assert.deepEqual(
+    [now('lounge'), now('house'), now('lounge'), now('house'), now('lounge'), now('lounge')],
+    [['lounge', 0], ['house', 0], ['lounge', 1], ['house', 1], ['lounge', 2], ['lounge', 2]],
+    'setting the style that already plays changes nothing',
+  );
+  m.setStyle('off'); now('lounge');
+  assert.equal(m.songIndex, 3 % SONGS.lounge.length, 'off and on again: the next song, wrapping');
+  m.setStyle('off');
+});
+
+test('MusicController: after a long stall it skips ahead across songs without a burst of late notes', () => {
+  const ctx = fakeCtx();
+  const m = new MusicController(() => ctx, { rng: mulberry32(8), timers: fakeTimers() });
+  m.onGesture();
+  m.setStyle('bossa');
+  m.tick();
+  const before = ctx.startTimes.length;
+  ctx.currentTime = 1000;
+  m.tick();
+  const late = ctx.startTimes.slice(before).filter(t => t < 1000 - 0.02);
+  assert.deepEqual(late, []);
+  assert.ok(m.songIndex >= 0 && m.songIndex < SONGS.bossa.length);
+  runClock(ctx, m, 1003);
+  assert.ok(ctx.startTimes.length > before, 'keeps playing');
+  m.setStyle('off');
+});
+
+test('MusicController: every style plays, and R37/R38 hold with the theme styles', () => {
+  for (const style of STYLE_IDS) {
+    const ctx = fakeCtx();
+    const m = new MusicController(() => ctx, { rng: mulberry32(1), timers: fakeTimers() });
+    m.onGesture(); m.pick(style);
+    assert.equal(m.style, style);
+    runClock(ctx, m, 2);
+    assert.ok(ctx.started > 0, `${style} schedules notes`);
+    m.setStyle('off');
+  }
+  const timers = fakeTimers();
+  const m = new MusicController(() => fakeCtx(), { timers });
+  m.setDefault('lounge');
+  assert.equal(m.style, 'off', 'a theme never turns music on');
+  m.pick('lounge');
+  assert.equal(m.picked, false, "the lobby's own style follows the theme");
+  m.setDefault('citypop');
+  assert.equal(m.style, 'citypop', 'the karaoke sets city pop');
+  m.setDefault(null);
+  assert.equal(m.style, 'citypop', 'the facade and the lift keep what plays');
+  m.pick('bossa');
+  assert.equal(m.picked, true, 'another style is a hand pick');
+  for (const d of ['exotica', 'lounge', 'house', null]) { m.setDefault(d); assert.equal(m.style, 'bossa', `holds over ${d}`); }
+  m.pick('house');
+  assert.equal(m.picked, false, "picking the view's own style follows the theme again");
+  m.setDefault('exotica');
+  assert.equal(m.style, 'exotica');
+  m.pick('off');
+  assert.equal(m.picked, false);
+  m.setDefault('bossa');
+  assert.equal(m.style, 'off', 'off stays off');
+  assert.equal(timers.live.size, 0);
 });

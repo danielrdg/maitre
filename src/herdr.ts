@@ -182,6 +182,36 @@ export async function createWorkspace(opts: {
   return { workspaceId, paneId };
 }
 
+// A create killed after herdr made the tab (its timeout) leaves a tab whose id never came back. It is found
+// by its label and closed, only while none of its panes holds an agent: a Claude's tab is never touched.
+export async function createLabeledWorkspace(opts: { cwd: string; label: string; env: Record<string, string> }): Promise<{ workspaceId: string; paneId: string }> {
+  try {
+    return await createWorkspace(opts);
+  } catch (err) {
+    try {
+      await closeBareTabs(opts.label);
+    } catch {
+      // the create's error says more
+    }
+    throw err;
+  }
+}
+
+async function closeBareTabs(label: string): Promise<void> {
+  for (const w of await listWorkspaces()) {
+    if (w.label === label && !(await holdsAgent(w.id))) await closeWorkspace(w.id);
+  }
+}
+
+// Whether any pane of a tab holds an agent (in any state herdr reports).
+export async function holdsAgent(workspaceId: string): Promise<boolean> {
+  for (const pane of await listPanes(workspaceId)) {
+    const info = await agentInfo(pane);
+    if (info.agent !== undefined || (info.status !== 'unknown' && info.status !== 'gone')) return true;
+  }
+  return false;
+}
+
 export async function runInPane(paneId: string, command: string): Promise<void> {
   await herdr(['pane', 'run', paneId, command]);
 }

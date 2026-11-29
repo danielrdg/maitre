@@ -30,10 +30,21 @@ export interface Block {
   hidden?: true;
 }
 
+// Joiners and variation selectors: kept between emoji, yet a joiner that forms no known emoji draws as the two alone.
+const JOINS = /[\u200d\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
+
+// Two labels that read the same once their joiners and variation selectors are dropped.
+const lookalike = (q: { options: { label: string }[] }): boolean => {
+  const labels = q.options.map((o) => o.label.replace(JOINS, ''));
+  return new Set(labels).size !== labels.length;
+};
+
 // A question that could look like another on screen or in the lounge: two labels told apart only by an
 // invisible character, or one reversed by a bidi override. Never answered from the lounge.
 export function blockHidden(b: Block): boolean {
-  return (b.questions ?? []).some((q) => unsafeBody(q.question) || q.options.some((o) => unsafeLine(o.label) || unsafeBody(o.description ?? '')));
+  return (b.questions ?? []).some(
+    (q) => unsafeBody(q.question) || lookalike(q) || q.options.some((o) => unsafeLine(o.label) || unsafeBody(o.description ?? '')),
+  );
 }
 
 // The block as the lounge shows it: a hidden one filtered and marked, its detail always filtered. A plain block's
@@ -44,7 +55,11 @@ export function shownBlock(b: Block): Block {
   const questions = b.questions!.map((q) => ({
     ...q,
     question: safeBody(q.question),
-    options: q.options.map((o) => ({ ...o, label: safeLine(o.label), ...(o.description !== undefined ? { description: safeBody(o.description) } : {}) })),
+    options: q.options.map((o) => ({
+      ...o,
+      label: safeLine(lookalike(q) ? o.label.replace(JOINS, '?') : o.label),
+      ...(o.description !== undefined ? { description: safeBody(o.description) } : {}),
+    })),
   }));
   return { ...b, detail, questions, hidden: true };
 }

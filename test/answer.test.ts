@@ -303,6 +303,10 @@ test('a question whose text, labels or descriptions hold hidden or bidi characte
     ['a reversed label', (q) => void (q.questions[0]!.options[2]!.label = '\u202eeulB')],
     ['a description', (q) => void (q.questions[0]!.options[0]!.description = 'A warm\u2066, bold colour.')],
     ['the question', (q) => void (q.questions[0]!.question = 'Which colour\u200f do you prefer?')],
+    ['two labels told apart only by a joiner', (q) => {
+      q.questions[0]!.options[0]!.label = '\u{1F44D}\u200d\u{1F44D}';
+      q.questions[0]!.options[1]!.label = '\u{1F44D}\u{1F44D}';
+    }],
   ];
   for (const [name, spoil] of cases) {
     const input = colours();

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fencedData } from '../src/minutes.js';
 import { shownText } from '../src/pending.js';
-import { blockHidden } from '../src/room-state.js';
+import { blockHidden, shownBlock, type Block } from '../src/room-state.js';
 import { unsafeBody, unsafeLine } from '../src/text.js';
 
 const INVISIBLE = ['​', '‌', '‍', '‎', '‏', '؜', ' ', ' ', '\u2060', '\u2061', '\u2064', '\ufeff', '\u00ad', '\u180e', '\u{E0001}', '\u{E0041}', '\u{E007F}'];
@@ -90,4 +90,28 @@ test('a zero-width joiner anywhere else stays hidden', () => {
     const q = { kind: 'question' as const, tool: 'AskUserQuestion', detail: '', questions: [{ question: 'Who?', options: [{ label: raw }, { label: 'You' }] }] };
     assert.equal(blockHidden(q), true, JSON.stringify(raw));
   }
+});
+
+const asked = (...labels: string[]): Block => ({ kind: 'question', tool: 'AskUserQuestion', detail: 'Which?', questions: [{ question: 'Which?', options: labels.map((label) => ({ label })) }] });
+
+test('two labels told apart only by a joiner or a variation selector look alike: the question is hidden, those shown as ?', () => {
+  for (const labels of [
+    ['\u{1F44D}\u200d\u{1F44D}', '\u{1F44D}\u{1F44D}'],
+    ['Ship \u{1F468}\u200d\u{1F4BB}', 'Ship \u{1F468}\u{1F4BB}'],
+    ['\u2714', '\u2714\ufe0f'],
+    ['Go \u2764\ufe0f\u200d\u{1F525}', 'Go \u2764\u{1F525}'],
+  ]) {
+    const b = asked(...labels, 'Other');
+    assert.equal(blockHidden(b), true, JSON.stringify(labels));
+    const shown = shownBlock(b);
+    assert.equal(shown.hidden, true);
+    const out = shown.questions![0]!.options.map((o) => o.label);
+    assert.ok(out.every((l) => !l.includes('\u200d')), JSON.stringify(out));
+    assert.notEqual(out[0], out[1], 'told apart where they are shown');
+    assert.equal(out[2], 'Other');
+  }
+  // Distinct once the joiners are dropped: a plain block, sent as written.
+  const plain = asked('\u{1F468}\u200d\u{1F4BB}', '\u{1F44D}', 'Red wine', 'Redwine');
+  assert.equal(blockHidden(plain), false);
+  assert.equal(shownBlock(plain), plain);
 });

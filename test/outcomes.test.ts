@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendOutcomeLine, buildCloseLine, buildUpdateLine, countBlocks, finalClose, OUTCOMES, outcomesFile, type CloseFacts } from '../src/outcomes.js';
@@ -287,6 +287,62 @@ test('with the rotation lock held elsewhere, the line still lands in the current
     assert.equal(readFileSync(file, 'utf8'), 'x'.repeat(100) + '\n{"a":1}\n');
   } finally {
     child.kill();
+    h.done();
+  }
+});
+
+test('a FIFO with no reader in place of the file is refused at once, never waited on', () => {
+  const h = home();
+  try {
+    mkdirSync(join(h.env.MAITRE_HOME!, 'state'), { recursive: true });
+    execFileSync('mkfifo', [outcomesFile(h.env)]);
+    // In a child: a blocking open would hang this process, and no test timeout can stop a synchronous call.
+    const code = `import { appendOutcomeLine } from ${JSON.stringify(new URL('../src/outcomes.js', import.meta.url).href)};
+try { appendOutcomeLine({ a: 1 }, { MAITRE_HOME: process.argv[1] }); console.log('written'); } catch (e) { console.log('refused ' + e.code); }`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code, h.env.MAITRE_HOME!], { encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.signal, null);
+    assert.equal(r.stdout.trim(), 'refused ENXIO');
+  } finally {
+    h.done();
+  }
+});
+
+test('a FIFO with a reader in place of the file is refused, and nothing reaches the reader', () => {
+  const h = home();
+  try {
+    mkdirSync(join(h.env.MAITRE_HOME!, 'state'), { recursive: true });
+    const file = outcomesFile(h.env);
+    execFileSync('mkfifo', [file]);
+    const reader = openSync(file, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      assert.throws(() => appendOutcomeLine({ a: 1 }, h.env), /not a regular file/);
+      assert.equal(readSync(reader, Buffer.alloc(64)), 0);
+    } finally {
+      closeSync(reader);
+    }
+  } finally {
+    h.done();
+  }
+});
+
+test('a rotation that cannot rename still appends the line to the current file, with one warning', (t) => {
+  const h = home();
+  try {
+    mkdirSync(join(h.env.MAITRE_HOME!, 'state'), { recursive: true });
+    const file = outcomesFile(h.env);
+    assert.equal(file, join(h.env.MAITRE_HOME!, 'state', 'outcomes.jsonl'));
+    writeFileSync(file, 'x'.repeat(100) + '\n');
+    mkdirSync(`${file}.1`);
+    writeFileSync(join(`${file}.1`, 'keep'), 'k');
+    const warn = t.mock.method(console, 'error', () => {});
+    appendOutcomeLine({ a: 1 }, h.env, { rotateBytes: 10 });
+    appendOutcomeLine({ a: 2 }, h.env, { rotateBytes: 10 });
+    assert.equal(readFileSync(file, 'utf8'), 'x'.repeat(100) + '\n{"a":1}\n{"a":2}\n');
+    assert.equal(readFileSync(join(`${file}.1`, 'keep'), 'utf8'), 'k');
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(String(warn.mock.calls[0]!.arguments[0]), /could not rotate/);
+    assert.equal(existsSync(`${file}.lock`), false);
+  } finally {
     h.done();
   }
 });

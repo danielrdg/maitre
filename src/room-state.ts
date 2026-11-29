@@ -33,10 +33,19 @@ export interface Block {
 // Joiners and variation selectors: kept between emoji, yet a joiner that forms no known emoji draws as the two alone.
 const JOINS = /[\u200d\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
 
-// Two different labels that read the same once their joiners and variation selectors are dropped.
+const bare = (s: string): string => s.replace(/\s+/g, '');
+
+// Two labels that read the same once joiners, variation selectors and whitespace are dropped, but not once only
+// whitespace is: labels apart by whitespace alone are plan()'s own refusal, which compares them as bare.
 const lookalike = (q: { options: { label: string }[] }): boolean => {
-  const raw = new Set(q.options.map((o) => o.label));
-  return new Set([...raw].map((l) => l.replace(JOINS, ''))).size < raw.size;
+  const seen = new Map<string, string>();
+  for (const o of q.options) {
+    const key = bare(o.label.replace(JOINS, ''));
+    const was = seen.get(key);
+    if (was !== undefined && was !== bare(o.label)) return true;
+    seen.set(key, bare(o.label));
+  }
+  return false;
 };
 
 // A question that could look like another on screen or in the lounge: two labels told apart only by an

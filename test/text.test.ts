@@ -117,6 +117,15 @@ test('two labels told apart only by a joiner or a variation selector look alike:
   // The same label twice holds nothing hidden: that is plan()'s own refusal (no digit can be trusted), not this one.
   assert.equal(blockHidden(asked('Yes', 'Yes', 'No')), false);
   assert.equal(blockHidden(asked('\u{1F44D}\u200d\u{1F44D}', '\u{1F44D}\u{1F44D}', '\u{1F44D}\u{1F44D}')), true, 'a lookalike beside a repeat');
+  // A joiner or selector apart and whitespace apart too: still a lookalike, as plan() compares labels whitespace aside.
+  for (const other of ['\u{1F44D}\u{1F44D} ', ' \u{1F44D}\u{1F44D}', '\u{1F44D} \u{1F44D}', '\u{1F44D}\ufe0f \u{1F44D}']) {
+    const b = asked('\u{1F44D}\u200d\u{1F44D}', other, 'No');
+    assert.equal(blockHidden(b), true, JSON.stringify(other));
+    const out = shownBlock(b).questions![0]!.options.map((o) => o.label);
+    assert.notEqual(out[0], out[1], `told apart where they are shown: ${JSON.stringify(out)}`);
+  }
+  // Apart only by whitespace: plan()'s own refusal, not a hidden character.
+  assert.equal(blockHidden(asked('Red wine', 'Redwine')), false);
 });
 
 test('a string is flagged hidden exactly when its shown form holds a ?, variation selectors around a joiner included', () => {

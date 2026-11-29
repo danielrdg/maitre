@@ -1,9 +1,10 @@
 // Claude Code's prompt as `pane read --source visible --format ansi` shows it: a permission box or one
 // single-select question, read by a strict grammar from the bottom of the screen. Anything else is 'other'.
 
-// An option group as drawn: the row with its digit, then the rows under it. Which of them are the label and which
-// its description is only known against the block's own option (showsOption).
-export type ShownOption = { digit: string; rows: string[] };
+// An option group as drawn: the row with its digit, then the rows under it. fits: the second row's first word would
+// have fit on the first, so the label ends on its first row. A row that does not fit may wrap the label or start its
+// description: nothing on screen tells which (showsOption).
+export type ShownOption = { digit: string; rows: string[]; fits: boolean };
 
 export type Prompt =
   | { kind: 'question'; question: string; options: ShownOption[]; typeDigit?: string }
@@ -82,11 +83,16 @@ const QUESTION_OPTION = /^(❯| ) ([1-9])\.(?: (.*))?$/;
 const QUESTION_SUB = /^ {3,}\S/;
 const QUESTION_FOOTER = /^Enter to select · .*Esc to cancel$/;
 const TYPE_LABEL = 'Type something.';
+// Columns short of the box's rule a row must end to be sure the next word would have fit (the wrap width is unproven).
+const WRAP_MARGIN = 3;
 const CHAT_LABEL = 'Chat about this';
 
 const blank = (r: Row | undefined): boolean => r !== undefined && r.text.trim() === '';
 const bare = (s: string): string => s.replace(/\s+/g, '');
 const inOrder = (digits: string[]): boolean => digits.every((d, k) => d === String(k + 1));
+// The most columns s can take: a character outside ASCII may be drawn two wide.
+const cols = (s: string): number => [...s].reduce((n, ch) => n + (ch.codePointAt(0)! < 0x80 ? 1 : 2), 0);
+const fitsAfter = (row: string, next: string, width: number): boolean => cols(row) + 1 + cols(next.trim().split(/\s+/)[0]!) <= width - WRAP_MARGIN;
 
 function rowsOf(screen: string): Row[] {
   return screen.split('\n').map((l) => {
@@ -227,7 +233,12 @@ function question(rows: Row[], b: Box): Parsed | undefined {
   if ([...groups.map((g) => g.m[1]), chat[1]].filter((c) => c === '❯').length !== 1) return undefined;
 
   const typeGroup = groups[groups.length - 1]!;
-  const options = groups.slice(0, -1).map((g) => ({ digit: g.m[2]!, rows: [(g.m[3] ?? '').trim(), ...g.sub.map((r) => r.text.trim())] }));
+  const width = rows[b.top]!.text.length;
+  const options = groups.slice(0, -1).map((g) => ({
+    digit: g.m[2]!,
+    rows: [(g.m[3] ?? '').trim(), ...g.sub.map((r) => r.text.trim())],
+    fits: g.sub.length === 0 || fitsAfter(rows[g.at]!.text, g.sub[0]!.text, width),
+  }));
   if (options.some((o) => o.rows[0] === '' || /^\[[ ✔]\]/.test(o.rows[0]!))) return undefined;
 
   const label = typeGroup.m[3] ?? '';
@@ -244,21 +255,15 @@ function question(rows: Row[], b: Box): Parsed | undefined {
   };
 }
 
-// The option group on screen is this option: its first rows hold exactly the label (wrapping ignored), and the
-// rows left, if any, exactly its description. Every row holds text, so at most one row can end the label.
-export function showsOption(rows: string[], option: { label: string; description?: string }): boolean {
+// The option group on screen is this option: its first row holds exactly the label, and the rows under it, if
+// any, exactly its description. A label wrapped onto a second row is never matched: that row could as well be the
+// description of another option whose label ends at the edge.
+export function showsOption(o: ShownOption, option: { label: string; description?: string }): boolean {
   const label = bare(option.label);
-  let shown = '';
-  for (let j = 0; j < rows.length && shown.length < label.length; j++) {
-    shown += bare(rows[j]!);
-    if (shown === label) {
-      const rest = bare(rows.slice(j + 1).join(''));
-      return rest === '' || rest === bare(option.description ?? '');
-    }
-  }
-  return false;
+  if (label === '' || o.rows.length === 0 || bare(o.rows[0]!) !== label) return false;
+  return o.rows.length === 1 || (o.fits && bare(o.rows.slice(1).join('')) === bare(option.description ?? ''));
 }
 
 export function sameOptions(shown: ShownOption[], options: { label: string; description?: string }[]): boolean {
-  return shown.length === options.length && shown.every((o, k) => showsOption(o.rows, options[k]!));
+  return shown.length === options.length && shown.every((o, k) => showsOption(o, options[k]!));
 }

@@ -221,14 +221,33 @@ test('a label on screen longer than the block\'s, wrapped onto the next row, is 
   assert.deepEqual(sent(), []);
 });
 
-test('a wrapped label is answered with its digit', async () => {
+test('a label wrapped onto a second row is refused, sending nothing: that row could be a description', async () => {
   const input = colours();
-  input.questions[0]!.options[1]!.label = 'Green, the colour of a long label';
+  const head = `Green, ${'the colour of a field in spring '.repeat(2)}and of wet moss`;
+  input.questions[0]!.options[1]!.label = `${head} long label`;
   await blocked('AskUserQuestion', input, 'ask-single', { '2': { hook: hook('AskUserQuestion', input) } });
-  setPane({ screen: themed('ask-single', '90').replace(/(2\.\x1b\[0m )Green\r\n/, '$1Green, the colour of a\r\n     long label\r\n') });
-  const r = await answerRoom('x', { toolUseId: ID, choice: 'Green, the colour of a long label' }, process.env, QUICK);
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepEqual(keys(), ['2']);
+  setPane({ screen: themed('ask-single', '90').replace(/(2\.\x1b\[0m )Green\r\n/, `$1${head}\r\n     long label\r\n`) });
+  assert.deepEqual(await answerRoom('x', { toolUseId: ID, choice: input.questions[0]!.options[1]!.label }, process.env, QUICK), refused);
+  assert.deepEqual(await answerRoom('x', { toolUseId: ID, choice: 'Red' }, process.env, QUICK), refused);
+  assert.deepEqual(sent(), []);
+});
+
+test('"Red" over "wine" answers a block whose option is Red with that description, never one labelled "Red wine"', async () => {
+  const draw = (s: string) => s.replace(/(\x1b\[38;2;177;185;249m)Red(\x1b\[0m\r\n {5}\x1b\[0m\x1b\[38;2;153;153;153m)A warm, bold colour\./, '$1Red$2wine');
+  const wine = colours();
+  wine.questions[0]!.options[0] = { label: 'Red wine', description: '' };
+  await blocked('AskUserQuestion', wine, 'ask-single');
+  setPane({ screen: draw(screen('ask-single')) });
+  assert.deepEqual(await answerRoom('x', { toolUseId: ID, choice: 'Red wine' }, process.env, QUICK), refused);
+  assert.deepEqual(sent(), []);
+  sb.restore();
+  sb = herdrSandbox();
+  const red = colours();
+  red.questions[0]!.options[0] = { label: 'Red', description: 'wine' };
+  await blocked('AskUserQuestion', red, 'ask-single', { '1': { hook: hook('AskUserQuestion', red) } });
+  setPane({ screen: draw(screen('ask-single')) });
+  assert.equal((await answerRoom('x', { toolUseId: ID, choice: 'Red' }, process.env, QUICK)).ok, true);
+  assert.deepEqual(keys(), ['1']);
 });
 
 test('a question whose text, labels or descriptions hold hidden or bidi characters is refused before any key', async () => {

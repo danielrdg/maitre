@@ -7,17 +7,18 @@ import { freeTextField, promptShown, readPrompt, sameOptions, showsOption } from
 const DIR = fileURLToPath(new URL('../../test/fixtures/prompts/', import.meta.url));
 const screen = (name: string): string => readFileSync(`${DIR}${name}.ansi`, 'utf8');
 
-// The option groups as drawn: the label's row, then the rows under it. Which rows are the label is decided
-// against the block's own label and description (sameOptions), never by colour.
+// The option groups as drawn: the label's row, then the rows under it, and whether the second row's first word
+// would have fit on the first (so the label ends there). Which rows are the label is decided against the block's own
+// label and description (sameOptions), never by colour.
 const COLOURS = [
-  { digit: '1', rows: ['Red', 'A warm, bold colour.'] },
-  { digit: '2', rows: ['Green', 'A natural, calming colour.'] },
-  { digit: '3', rows: ['Blue', 'A cool, steady colour.'] },
+  { digit: '1', rows: ['Red', 'A warm, bold colour.'], fits: true },
+  { digit: '2', rows: ['Green', 'A natural, calming colour.'], fits: true },
+  { digit: '3', rows: ['Blue', 'A cool, steady colour.'], fits: true },
 ];
 const PT = [
-  { digit: '1', rows: ['Red', 'Vermelho: cor quente e intensa.'] },
-  { digit: '2', rows: ['Green', 'Verde: cor associada a natureza e calma.'] },
-  { digit: '3', rows: ['Blue', 'Azul: cor fria e serena.'] },
+  { digit: '1', rows: ['Red', 'Vermelho: cor quente e intensa.'], fits: true },
+  { digit: '2', rows: ['Green', 'Verde: cor associada a natureza e calma.'], fits: true },
+  { digit: '3', rows: ['Blue', 'Azul: cor fria e serena.'], fits: true },
 ];
 // The block's options, as the hook gives them.
 const BLOCK = [
@@ -113,19 +114,58 @@ test("the options on screen match the block's labels and descriptions, in the da
   }
 });
 
+const group = (rows: string[], fits = true) => ({ digit: '1', rows, fits });
+
 test('an option matches its label alone, or its label and description; anything else does not', () => {
   const red = { label: 'Red', description: 'A warm, bold colour.' };
-  assert.ok(showsOption(['Red'], red), 'no description drawn');
-  assert.ok(showsOption(['Red'], { label: 'Red' }));
-  assert.ok(showsOption(['Red', 'A warm, bold', 'colour.'], red), 'a wrapped description');
-  assert.ok(!showsOption(['Red', 'A warm'], red), 'half a description');
-  assert.ok(!showsOption(['Red', 'Alert', 'A warm, bold colour.'], red), 'a longer label is another option');
-  assert.ok(!showsOption(['Red', 'Alert'], { label: 'Red', description: 'A warm, bold colour.' }));
-  assert.ok(!showsOption(['Red Alert'], red), 'one row holding more than the label');
-  assert.ok(!showsOption(['Re'], red));
-  assert.ok(!showsOption([], red));
-  assert.ok(!showsOption(['Red'], { label: '' }));
-  assert.ok(!showsOption(['Red', 'A warm, bold colour.', 'More.'], red));
+  assert.ok(showsOption(group(['Red']), red), 'no description drawn');
+  assert.ok(showsOption(group(['Red']), { label: 'Red' }));
+  assert.ok(showsOption(group(['Red', 'A warm, bold', 'colour.']), red), 'a wrapped description');
+  assert.ok(!showsOption(group(['Red', 'A warm']), red), 'half a description');
+  assert.ok(!showsOption(group(['Red', 'Alert', 'A warm, bold colour.']), red), 'a longer label is another option');
+  assert.ok(!showsOption(group(['Red', 'Alert']), { label: 'Red', description: 'A warm, bold colour.' }));
+  assert.ok(!showsOption(group(['Red Alert']), red), 'one row holding more than the label');
+  assert.ok(!showsOption(group(['Re']), red));
+  assert.ok(!showsOption(group([]), red));
+  assert.ok(!showsOption(group(['Red']), { label: '' }));
+  assert.ok(!showsOption(group(['Red', 'A warm, bold colour.', 'More.']), red));
+  assert.ok(!showsOption(group(['Red', 'A warm, bold colour.'], false), red), 'a row that may continue the label');
+});
+
+// ask-single with option 1 drawn as `label` over `description`, between rules `width` wide.
+const drawn = (label: string, description: string, width = 93): string =>
+  screen('ask-single')
+    .replace(/(1\.\x1b\[0m \x1b\[0m\x1b\[38;2;177;185;249m)Red(\x1b\[0m\r\n {5}\x1b\[0m\x1b\[38;2;153;153;153m)A warm, bold colour\./, `$1${label}$2${description}`)
+    .replaceAll('─'.repeat(93), '─'.repeat(width));
+
+test('a row under a label reads one way only: a description where its first word would have fit, else neither', () => {
+  const wide = drawn('Red', 'wine');
+  assert.notEqual(wide, screen('ask-single'), 'the fixture changed');
+  assert.deepEqual(optionsOf(wide)[0], { digit: '1', rows: ['Red', 'wine'], fits: true });
+  assert.ok(showsOption(optionsOf(wide)[0]!, { label: 'Red', description: 'wine' }));
+  assert.ok(!showsOption(optionsOf(wide)[0]!, { label: 'Red wine' }), '"wine" fitted after "Red": no wrap there');
+  // In a pane too narrow for "wine" after the label, it may be the label wrapping or a description: neither is taken.
+  const long = 'Red, the colour of old bricks';
+  const narrow = drawn(long, 'wine', 40);
+  assert.equal(optionsOf(narrow)[0]!.fits, false);
+  assert.ok(!showsOption(optionsOf(narrow)[0]!, { label: long, description: 'wine' }));
+  assert.ok(!showsOption(optionsOf(narrow)[0]!, { label: `${long} wine` }));
+  // On one row, "Red wine" is that label only.
+  const one = screen('ask-single').replace(/(\x1b\[38;2;177;185;249m)Red(\x1b\[0m)/, '$1Red wine$2');
+  assert.ok(showsOption(optionsOf(one)[0]!, { label: 'Red wine', description: 'A warm, bold colour.' }));
+  assert.ok(!showsOption(optionsOf(one)[0]!, { label: 'Red', description: 'wine A warm, bold colour.' }));
+});
+
+test("a label row that ends near the box's edge leaves its next row unread", () => {
+  // "❯ 1. " + label + " wine" ending at least 3 columns short of the 93-column rule is a sure fit. The cursor,
+  // outside ASCII, is counted two wide.
+  const fit = drawn(`Red ${'a'.repeat(75)}`, 'wine');
+  const edge = drawn(`Red ${'a'.repeat(76)}`, 'wine');
+  assert.equal(optionsOf(fit)[0]!.fits, true);
+  assert.equal(optionsOf(edge)[0]!.fits, false);
+  // A character outside ASCII may take two columns: counted as two.
+  assert.equal(optionsOf(drawn(`Red ${'色'.repeat(42)}`, 'wine'))[0]!.fits, false);
+  assert.equal(optionsOf(drawn(`Red ${'é'.repeat(37)}`, 'wine'))[0]!.fits, true);
 });
 
 const rows = (s: string): string[] => s.split('\n');
@@ -188,20 +228,19 @@ test('an unknown tool header is no prompt', () => {
   assert.deepEqual(readPrompt(screen('bash-short').replace('mBash command\x1b', 'mFetch url\x1b')), { kind: 'other' });
 });
 
-test('a wrapped question label matches its block label, with its description under it', () => {
+test('a label wrapped onto a second row is never matched: the row could as well be a description', () => {
   const s = screen('ask-single').replace(
     /( {2}\x1b\[0m\x1b\[38;2;153;153;153m2\.\x1b\[0m )Green\r\n/,
-    '$1Green, the colour of a\r\n     long label\r\n',
+    `$1Green, ${'the colour of a field in spring '.repeat(2)}and of wet moss\r\n     long label\r\n`,
   );
   assert.notEqual(s, screen('ask-single'), 'the fixture changed');
   const options = optionsOf(s);
-  assert.deepEqual(options[1], { digit: '2', rows: ['Green, the colour of a', 'long label', 'A natural, calming colour.'] });
-  const wrapped = [BLOCK[0]!, { ...BLOCK[1]!, label: 'Green, the colour of a long label' }, BLOCK[2]!];
-  assert.ok(sameOptions(options, wrapped));
+  const label = `Green, ${'the colour of a field in spring '.repeat(2)}and of wet moss`;
+  assert.deepEqual(options[1], { digit: '2', rows: [label, 'long label', 'A natural, calming colour.'], fits: false });
+  const wrapped = [BLOCK[0]!, { ...BLOCK[1]!, label: `${label} long label` }, BLOCK[2]!];
+  assert.ok(!sameOptions(options, wrapped), 'the wrapped label');
   assert.ok(!sameOptions(options, BLOCK), 'the shorter label is not this option');
-  assert.ok(!sameOptions(options, [BLOCK[0]!, { ...BLOCK[1]!, label: 'Green, the colour of a' }, BLOCK[2]!]), 'nor half of it');
-  // Recoloured, it still matches: the label is told from its description by their text.
-  for (const sgr of ['38;2;102;102;102', '90']) assert.ok(sameOptions(optionsOf(s.replaceAll('38;2;153;153;153', sgr)), wrapped), sgr);
+  assert.ok(!sameOptions(options, [BLOCK[0]!, { ...BLOCK[1]!, label, description: 'long label A natural, calming colour.' }, BLOCK[2]!]), 'nor a label ending at the edge');
 });
 
 test('freeTextField tells the focused empty field, a typed draft and an unfocused field apart, with its question', () => {

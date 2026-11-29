@@ -218,7 +218,7 @@ A room that needs you still rings the bell. Click it (or the red **needs you** c
 
 - the same prompt, by its id;
 - herdr shows the room waiting on you, read right then;
-- the prompt on the room's screen matches it: the question and its options in order, each with its label and description as the room wrote them, or the tool with its command or file. It is read by its text, not its colours, so it works in any Claude Code theme.
+- the prompt on the room's screen matches it: the question and its options in order, each with its label and description as the room wrote them, or the tool with its command or file. It is read by its text, not its colours, so it works in any Claude Code theme. An option whose label wraps onto a second row (a long label in a narrow pane) cannot be told from a shorter label with a description, so it is answered in the tab.
 
 If anything differs (the room moved on, an overlay is up, the panel was stale), nothing is sent and the panel tells you to answer in the tab. After sending, maître waits up to 10 seconds to see the prompt leave the screen, and says "may not have been delivered; check the room" rather than claim an answer it could not see land. One answer or message goes to a room at a time.
 

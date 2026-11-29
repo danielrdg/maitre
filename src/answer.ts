@@ -342,7 +342,7 @@ async function send(c: Ctx, prompt: Prompt, p: Plan, progress: Progress): Promis
   if (!freeText(p)) {
     const option = prompt.options[p.index];
     const want = c.block.questions?.[0]?.options[p.index];
-    if (option === undefined || want === undefined || want.label !== p.choice || !showsOption(option.rows, want)) return false;
+    if (option === undefined || want === undefined || want.label !== p.choice || !showsOption(option, want)) return false;
     await key(option.digit);
     return true;
   }

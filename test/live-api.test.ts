@@ -1214,6 +1214,33 @@ test('LiveRooms: a reopened name whose old record is still closed on disk is sta
   assert.equal(opened.kind, 'code');
 });
 
+test('LiveRooms: a reopened name keeps the grace of its reopen when the closed record goes away, and gets a fresh one when its new record does', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
+  const clock = [1_000];
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => clock[0]! });
+  writeRoomRecord({ ...REC, closedAt: 500, closedBy: 'janitor' }, env);
+  rooms.apply(at('r1', 'SessionStart', 1_000, { session: 's2' }));
+  clock[0] = 5_000;
+  rooms.refresh();
+  rmSync(join(roomDir('r1', env), 'room.json'));
+  clock[0] = 10_999;
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.kind, undefined);
+  clock[0] = 11_000;
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.kind, 'scratch', 'counted from the reopen, not from when the closed record went away');
+  writeRoomRecord({ ...REC }, env);
+  clock[0] = 50_000;
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.registered, true);
+  rmSync(join(roomDir('r1', env), 'room.json'));
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.kind, undefined, 'its own record gone: a fresh grace');
+  clock[0] = 60_000;
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.kind, 'scratch');
+});
+
 test('LiveRooms: a name reopened after a close this lounge saw, with no exit line, is starting again', () => {
   const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
   const clock = [1_000];

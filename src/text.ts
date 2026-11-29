@@ -1,13 +1,18 @@
 // Characters outside text (file names, check names, logins, minutes) may not bring to a screen or a prompt:
 // C0 and C1 controls, bidi overrides and marks, zero-width and other invisible characters (word joiner and
 // invisible operators, BOM, soft hyphen, Mongolian vowel separator, the tag block, Hangul fillers, the combining
-// grapheme joiner, deprecated format controls, interlinear annotation), and line or paragraph separators.
-const INVISIBLE = '\\u00ad\\u180e\\u200b-\\u200f\\u061c\\u2028\\u2029\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u206f\\ufeff\\u034f\\u115f\\u1160\\u3164\\uffa0\\ufff9-\\ufffb\\u{e0000}-\\u{e007f}';
+// grapheme joiner, deprecated format controls, interlinear annotation), and line or paragraph separators. The
+// zero-width joiner is among them (JOINER) except between two emoji, where it only joins them into one.
+const INVISIBLE = '\\u00ad\\u180e\\u200b\\u200c\\u200e\\u200f\\u061c\\u2028\\u2029\\u202a-\\u202e\\u2060-\\u2064\\u2066-\\u206f\\ufeff\\u034f\\u115f\\u1160\\u3164\\uffa0\\ufff9-\\ufffb\\u{e0000}-\\u{e007f}';
+
+// A zero-width joiner not between two emoji (Extended_Pictographic), the first one maybe with its variation
+// selector or skin tone.
+const JOINER = '(?<!\\p{Extended_Pictographic}[\\ufe0f\\u{1f3fb}-\\u{1f3ff}]?)\\u200d|\\u200d(?!\\p{Extended_Pictographic})';
 
 // For one line of text. The `u` flag makes a tag character one match, never half a surrogate pair.
-export const UNSAFE_LINE = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f${INVISIBLE}]`, 'gu');
+export const UNSAFE_LINE = new RegExp(`[\\x00-\\x1f\\x7f-\\x9f${INVISIBLE}]|${JOINER}`, 'gu');
 // For a body of text: tabs and newlines stay.
-export const UNSAFE_BODY = new RegExp(`[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f${INVISIBLE}]`, 'gu');
+export const UNSAFE_BODY = new RegExp(`[\\x00-\\x08\\x0b-\\x1f\\x7f-\\x9f${INVISIBLE}]|${JOINER}`, 'gu');
 
 // Variation selectors only pick a glyph's form: they hide nothing, and a '?' in their place would break emoji.
 const VARIATION = /[\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;

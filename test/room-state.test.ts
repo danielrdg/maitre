@@ -966,9 +966,9 @@ test('a value can never pass for another section: each of its lines is marked', 
   assert.deepEqual(headers, ['old_string:', 'new_string:'], 'only the real headers are unmarked');
 });
 
-test('invisible characters in a block input are replaced: tags, joiners, word joiners, BOM, soft hyphen', () => {
-  const command = 'echo a\u{E0041}\u{E007F}b \u{1F468}\u200d\u{1F469} c\u2060\u2064\ufeff\u00ad\u180ed';
-  assert.equal(fold([ask('Bash', { command })], started()).block?.input, 'echo a??b \u{1F468}?\u{1F469} c?????d');
+test('invisible characters in a block input are replaced: tags, joiners outside an emoji, word joiners, BOM, soft hyphen', () => {
+  const command = 'echo a\u{E0041}\u{E007F}b \u{1F468}\u200d\u{1F469} c\u200dd\u2060\u2064\ufeff\u00ad\u180ee';
+  assert.equal(fold([ask('Bash', { command })], started()).block?.input, 'echo a??b \u{1F468}\u200d\u{1F469} c?d?????e');
 });
 
 test("a subagent's permission denied from the lounge clears its block but leaves the main agent working", () => {

@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fencedData } from '../src/minutes.js';
 import { shownText } from '../src/pending.js';
+import { blockHidden } from '../src/room-state.js';
+import { unsafeBody, unsafeLine } from '../src/text.js';
 
 const INVISIBLE = ['​', '‌', '‍', '‎', '‏', '؜', ' ', ' ', '\u2060', '\u2061', '\u2064', '\ufeff', '\u00ad', '\u180e', '\u{E0001}', '\u{E0041}', '\u{E007F}'];
 
@@ -45,6 +47,47 @@ test('fenced data keeps CRLF line ends as line ends', () => {
 
 test('a tag character or a zero-width joiner sequence is replaced whole, never half a pair', () => {
   assert.equal(shownText('flag\u{1F3F4}\u{E0067}\u{E0062}\u{E007F}!', 20), 'flag\u{1F3F4}???!');
-  assert.equal(shownText('\u{1F468}\u200d\u{1F469}\u200d\u{1F467}', 20), '\u{1F468}?\u{1F469}?\u{1F467}');
   assert.equal(fencedData('n', 'a\u{E0041}b\nc'), 'n\n```\na?b\nc\n```');
+});
+
+// An emoji built with joiners: the man, the woman and the girl; fire in a heart (its variation selector before the
+// joiner); a technologist with a skin tone; the rainbow and the pirate flags.
+const JOINED = [
+  '\u{1F468}\u200d\u{1F4BB}',
+  '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}',
+  '\u2764\ufe0f\u200d\u{1F525}',
+  '\u{1F469}\u{1F3FD}\u200d\u{1F4BB}',
+  '\u{1F3F3}\ufe0f\u200d\u{1F308}',
+  '\u{1F3F4}\u200d\u2620\ufe0f',
+];
+
+test('a zero-width joiner between two emoji is kept, so a joined emoji is no hidden character', () => {
+  for (const e of JOINED) {
+    assert.equal(shownText(`go ${e}!`, 20), `go ${e.replace(/\ufe0f/g, '')}!`, JSON.stringify(e));
+    assert.equal(fencedData('n', `a ${e}\nb`), `n\n\`\`\`\na ${e.replace(/\ufe0f/g, '')}\nb\n\`\`\``, JSON.stringify(e));
+    assert.equal(unsafeLine(e), false, JSON.stringify(e));
+    assert.equal(unsafeBody(e), false, JSON.stringify(e));
+    const q = { kind: 'question' as const, tool: 'AskUserQuestion', detail: '', questions: [{ question: `Who ${e}?`, options: [{ label: `Me ${e}`, description: `Just ${e}` }, { label: 'You' }] }] };
+    assert.equal(blockHidden(q), false, JSON.stringify(e));
+  }
+});
+
+test('a zero-width joiner anywhere else stays hidden', () => {
+  const cases: [string, string][] = [
+    ['a\u200db', 'a?b'],
+    ['\u200d\u{1F468}', '?\u{1F468}'],
+    ['\u{1F468}\u200d', '\u{1F468}?'],
+    ['\u{1F468}\u200d\u200d\u{1F4BB}', '\u{1F468}??\u{1F4BB}'],
+    ['\u{1F468}\u200da', '\u{1F468}?a'],
+    ['a\u200d\u{1F4BB}', 'a?\u{1F4BB}'],
+    ['1\ufe0f\u200d\u{1F4BB}', '1?\u{1F4BB}'],
+    ['\u{1F468}\u200b\u200d\u{1F4BB}', '\u{1F468}??\u{1F4BB}'],
+  ];
+  for (const [raw, shown] of cases) {
+    assert.equal(shownText(raw, 20), shown, JSON.stringify(raw));
+    assert.equal(unsafeLine(raw), true, JSON.stringify(raw));
+    assert.equal(unsafeBody(raw), true, JSON.stringify(raw));
+    const q = { kind: 'question' as const, tool: 'AskUserQuestion', detail: '', questions: [{ question: 'Who?', options: [{ label: raw }, { label: 'You' }] }] };
+    assert.equal(blockHidden(q), true, JSON.stringify(raw));
+  }
 });

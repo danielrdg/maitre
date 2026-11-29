@@ -245,7 +245,7 @@ The key recipes come from the [M5a spike](spikes/2026-11-28-m5a-prompts.md) of t
 - **What a block carries.**
   - A hook `PermissionRequest` sets the room's block: `kind`, `tool`, `detail`, `toolUseId`, and the questions with their `multiSelect` flag.
   - It also carries the tool's input: the Bash command, Edit's `old_string`/`new_string`, Write's content.
-    - The input is filtered like other outside text: control, bidi and invisible characters become `?`, and variation selectors are removed.
+    - The input is filtered like other outside text: control, bidi and invisible characters become `?` (a zero-width joiner only when it does not join two emoji), and variation selectors are removed.
     - It is capped at 4 KB, with a `truncated` flag.
     - The hook keeps up to 4096 bytes of `tool_input` for `PreToolUse` and `PermissionRequest` only.
   - The question, its labels and descriptions are kept as the room wrote them, since the page sends a label back as the answer. When any of them holds a control, bidi or invisible character, the lounge sends the block filtered (`?` in their place) and marked `hidden`: it gets no buttons in the panel or the notification, and the route refuses it ("this question holds hidden or control characters; answer in the tab"), a hook question and a declared block alike, whichever option or text the request carries. Two labels told apart only by an invisible character, or one reversed by a bidi override, are never answered from the lounge. The `detail` is always sent filtered.
@@ -549,7 +549,7 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
 - **Invisible characters.**
   - The wider filter of hidden characters applies to all outside text the lounge shows, not only to block input: control, bidi and zero-width characters, the Tag block and similar become `?`.
   - Variation selectors are removed without a mark, since they cannot hide content and a `?` broke common emoji (R46).
-  - R45, a worry about emoji joined with U+200D, was moot: that character was already filtered before M5a.
+  - R45, a worry about emoji joined with U+200D, was moot: that character was already filtered before M5a. Since that filter also marks a question `hidden`, a zero-width joiner between two emoji (Extended_Pictographic, the first maybe with its variation selector or skin tone) is now kept everywhere the filter runs: shown text, block input, the hidden check, and the text typed into a room. Anywhere else it is still replaced and still marks a question hidden.
 - **Several prompts at once are refused** (R47). With more than one open permission request (parallel subagents), every answer from the lounge is refused with "several prompts are waiting; answer in the tab": the prompt on screen may not be the block's. The cost is that parallel subagent prompts always need the tab.
 - **The Edit match is exact** (R48). Replacing `old_string` with `new_string` in the old rows shown on screen must give exactly the new rows shown. This is stricter than looking for each `+` row in `new_string`, and it works on whole-line diffs.
 - **A grey input box is not a draft** (R49). An input box whose text is all dim is Claude Code's suggestion, since typed text is never dim. This also lets the janitor's `/exit` through over a suggestion, which is safe.

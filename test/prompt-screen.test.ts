@@ -132,6 +132,25 @@ test('an option matches its label alone, or its label and description; anything 
   assert.ok(!showsOption(group(['Red', 'A warm, bold colour.'], false), red), 'a row that may continue the label');
 });
 
+test("a description matches whitespace aside, with the room's markdown marks drawn or not, or cut short with …", () => {
+  const red = { label: 'Red', description: 'A **warm**, `bold` colour, like_this.' };
+  assert.ok(showsOption(group(['Red', 'A **warm**, `bold`', 'colour, like_this.']), red), 'drawn as written');
+  assert.ok(showsOption(group(['Red', 'A  warm,   bold colour,', 'like_this.']), red), 'its marks left out; a _ inside a word is no mark');
+  assert.ok(!showsOption(group(['Red', 'A warm, bold colour, likethis.']), red));
+  assert.ok(showsOption(group(['Red', 'A warm, bold col…']), red), 'cut, its marks left out');
+  assert.ok(showsOption(group(['Red', 'A **warm**, `bold` col…']), red), 'cut, drawn as written');
+  assert.ok(!showsOption(group(['Red', 'A warm, cold col…']), red), 'cut, but not its start');
+  assert.ok(!showsOption(group(['Red', 'A wa…']), red), 'too little left to tell');
+  assert.ok(!showsOption(group(['Red', '…']), red));
+  assert.ok(!showsOption(group(['Red', 'A **warm**, bold colour, like_this.…']), red), 'longer than the description');
+  assert.ok(!showsOption(group(['Red', 'A **warm**, bold colour, like_this. More']), red));
+  assert.ok(!showsOption(group(['Red', 'A *warm*, bold colour, like_this.']), { label: 'Red', description: 'A warm, bold colour, like_this.' }), 'marks the room did not write');
+  // The label itself is matched as written: no marks dropped, no cut.
+  assert.ok(!showsOption(group(['Red']), { label: '**Red**' }));
+  assert.ok(!showsOption(group(['Re…']), { label: 'Red' }));
+  assert.ok(!showsOption(group(['Red green…']), { label: 'Red green blue' }));
+});
+
 // ask-single with option 1 drawn as `label` over `description`, between rules `width` wide.
 const drawn = (label: string, description: string, width = 93): string =>
   screen('ask-single')

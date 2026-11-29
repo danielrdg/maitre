@@ -250,6 +250,16 @@ test('"Red" over "wine" answers a block whose option is Red with that descriptio
   assert.deepEqual(keys(), ['1']);
 });
 
+test("a description drawn without the room's markdown marks, and cut short with …, still matches", async () => {
+  const input = colours();
+  input.questions[0]!.options[1]!.description = 'A **natural**, `calming` colour that goes on long enough to be cut.';
+  await blocked('AskUserQuestion', input, 'ask-single', { '2': { hook: hook('AskUserQuestion', input) } });
+  setPane({ screen: screen('ask-single').replace('A natural, calming colour.', 'A natural, calming colour that goes…') });
+  const r = await answerRoom('x', { toolUseId: ID, choice: 'Green' }, process.env, QUICK);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(keys(), ['2']);
+});
+
 test('a question whose text, labels or descriptions hold hidden or bidi characters is refused before any key', async () => {
   const cases: [string, (q: ReturnType<typeof colours>) => void][] = [
     ['a label', (q) => void (q.questions[0]!.options[1]!.label = 'Gr\u200been')],

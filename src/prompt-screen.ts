@@ -83,6 +83,8 @@ const QUESTION_OPTION = /^(❯| ) ([1-9])\.(?: (.*))?$/;
 const QUESTION_SUB = /^ {3,}\S/;
 const QUESTION_FOOTER = /^Enter to select · .*Esc to cancel$/;
 const TYPE_LABEL = 'Type something.';
+// A cut description shows at least this much of its start (whitespace aside) before its "…".
+const CUT_MIN = 8;
 // Columns short of the box's rule a row must end to be sure the next word would have fit (the wrap width is unproven).
 const WRAP_MARGIN = 3;
 const CHAT_LABEL = 'Chat about this';
@@ -261,7 +263,26 @@ function question(rows: Row[], b: Box): Parsed | undefined {
 export function showsOption(o: ShownOption, option: { label: string; description?: string }): boolean {
   const label = bare(option.label);
   if (label === '' || o.rows.length === 0 || bare(o.rows[0]!) !== label) return false;
-  return o.rows.length === 1 || (o.fits && bare(o.rows.slice(1).join('')) === bare(option.description ?? ''));
+  return o.rows.length === 1 || (o.fits && describes(bare(o.rows.slice(1).join('')), option.description ?? ''));
+}
+
+// Inline markdown as Claude Code may draw it: the marks dropped, the text kept.
+const unmarked = (s: string): string =>
+  s
+    .replace(/\*\*(?=\S)(.+?)\*\*/g, '$1')
+    .replace(/__(?=\S)(.+?)__/g, '$1')
+    .replace(/(?<![\w*])\*(?=\S)(.+?)\*(?![\w*])/g, '$1')
+    .replace(/(?<!\w)_(?=\S)(.+?)_(?!\w)/g, '$1')
+    .replace(/~~(?=\S)(.+?)~~/g, '$1')
+    .replace(/`([^`]+)`/g, '$1');
+
+// The rows under a label are its description: whitespace aside, as written or with its markdown marks dropped, or
+// cut short with "…" after enough of its start. Only ever the description: the label is matched as written.
+function describes(shown: string, description: string): boolean {
+  const own = [bare(description), bare(unmarked(description))];
+  if (own.includes(shown)) return true;
+  const head = shown.endsWith('…') ? shown.slice(0, -1) : '';
+  return head.length >= CUT_MIN && own.some((d) => d.length > head.length && d.startsWith(head));
 }
 
 export function sameOptions(shown: ShownOption[], options: { label: string; description?: string }[]): boolean {

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -174,6 +174,46 @@ test('config keeps a valid lang through a load and save, and drops an unknown on
     assert.equal(loadConfig(env).lang, 'pt-BR');
     writeFileSync(join(dir, 'home', 'config.json'), JSON.stringify({ roots: [], projects: {}, lang: 'fr' }));
     assert.deepEqual(loadConfig(env), { roots: [], projects: {} });
+  });
+});
+
+test('config carries unknown top-level keys through a load and save', () => {
+  withTmp((dir) => {
+    const env = { MAITRE_HOME: join(dir, 'home') };
+    const written = { roots: ['/x'], projects: {}, routing: { learn: true, models: { change: 'opus' } }, future: [1, 2] };
+    mkdirSync(env.MAITRE_HOME, { recursive: true });
+    writeFileSync(join(env.MAITRE_HOME, 'config.json'), JSON.stringify(written));
+    saveConfig({ ...loadConfig(env), roots: ['/x', '/y'] }, env);
+    const raw = JSON.parse(readFileSync(join(env.MAITRE_HOME, 'config.json'), 'utf8'));
+    assert.deepEqual(raw.routing, written.routing);
+    assert.deepEqual(raw.future, written.future);
+    assert.deepEqual(raw.roots, ['/x', '/y']);
+  });
+});
+
+test('a "__proto__" key in config.json survives a save and pollutes nothing', () => {
+  withTmp((dir) => {
+    const env = { MAITRE_HOME: join(dir, 'home') };
+    mkdirSync(env.MAITRE_HOME, { recursive: true });
+    writeFileSync(join(env.MAITRE_HOME, 'config.json'), '{"roots":[],"projects":{},"__proto__":{"polluted":true}}');
+    saveConfig({ ...loadConfig(env) }, env);
+    const raw = readFileSync(join(env.MAITRE_HOME, 'config.json'), 'utf8');
+    assert.equal(Object.hasOwn(JSON.parse(raw), '__proto__'), true);
+    assert.equal(({} as any).polluted, undefined);
+    assert.equal(Object.getPrototypeOf(loadConfig(env)), Object.prototype);
+  });
+});
+
+test('maitre index --root keeps an unknown top-level key', () => {
+  withTmp((dir) => {
+    const home = join(dir, 'home');
+    const root = join(dir, 'root');
+    initRepo(join(root, 'alpha'));
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ roots: [], projects: {}, routing: { learn: false } }));
+    const r = maitre(home, 'index', '--root', root);
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')).routing, { learn: false });
   });
 });
 

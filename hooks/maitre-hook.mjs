@@ -7,9 +7,11 @@ import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 
 // Per-field caps: `chars` is the documented limit, `bytes` bounds the field once serialized
-// (JSON escapes and UTF-8 included). The byte caps sum to well under 5000 bytes per line.
+// (JSON escapes and UTF-8 included). The byte caps sum to well under 5000 bytes per line, plus up to
+// 2096 more for the input a PreToolUse or PermissionRequest carries: the lounge shows it to answer it.
 const CAP = {
   input: { chars: 2000, bytes: 2000 },
+  askedInput: { chars: 4096, bytes: 4096 },
   prompt: { chars: 300, bytes: 400 },
   last_message: { chars: 500, bytes: 600 },
   message: { chars: 500, bytes: 250 },
@@ -81,10 +83,13 @@ function fit(v, bytes) {
   return undefined;
 }
 
-function fitInput(v) {
-  const w = fit(v, CAP.input.bytes);
+// The same cap on both sides of a PreToolUse/PermissionRequest pair, so they stay deep-equal.
+const ASKED = new Set(['PreToolUse', 'PermissionRequest']);
+
+function fitInput(v, cap) {
+  const w = fit(v, cap.bytes);
   if (w !== undefined || v === undefined) return w;
-  return clip(JSON.stringify(v), CAP.input);
+  return clip(JSON.stringify(v), cap);
 }
 
 function answers(v) {
@@ -113,6 +118,7 @@ function response(p) {
 function buildLine(p, room) {
   const prompt = typeof p.prompt === 'string' ? p.prompt : undefined;
   const tasks = Array.isArray(p.background_tasks) ? p.background_tasks : undefined;
+  const input = fitInput(p.tool_input, ASKED.has(p.hook_event_name) ? CAP.askedInput : CAP.input);
   return {
     v: 1,
     ts: Date.now(),
@@ -123,7 +129,9 @@ function buildLine(p, room) {
     agent_type: str(p.agent_type, CAP.id),
     tool: str(p.tool_name, CAP.tool),
     tool_use_id: str(p.tool_use_id, CAP.id),
-    input: fitInput(p.tool_input),
+    input,
+    // Never inside `input`: a PreToolUse and its PermissionRequest are paired on it.
+    input_truncated: input !== p.tool_input || undefined,
     response: response(p),
     notification_type: str(p.notification_type, CAP.id),
     message: str(p.message, CAP.message),

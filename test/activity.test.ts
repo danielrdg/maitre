@@ -67,6 +67,20 @@ test("the session is the reducer's: a late SessionEnd of the session before /cle
   });
 });
 
+test("transcript comes only from the current session's lines: a late line of the session before /clear is not it", () => {
+  withHome((env) => {
+    write(env, 'r1', [
+      start(1000, { session: 's1', transcript: '/t/s1.jsonl' }),
+      start(2000, { session: 's2', transcript: '/t/s2.jsonl' }),
+      { ...prompt(2500), session: 's2' },
+      { ts: 3000, event: 'SessionEnd', session: 's1', transcript: '/t/s1.jsonl' },
+    ]);
+    const a = roomActivity('r1', env);
+    assert.equal(a.session, 's2');
+    assert.equal(a.transcript, '/t/s2.jsonl');
+  });
+});
+
 test('transcript comes from the newest line that has one; none before M3a', () => {
   withHome((env) => {
     write(env, 'old', [start(1000), stop(2000)]);

@@ -17,8 +17,10 @@ import { defaultView } from './building.js';
 import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs } from './views.js';
 import { STEP, makeRngs, createWorld, stepWorld, ringNow, demoActions } from './sim.js';
 import { createLiveCast, createBell, titleFor, LiveSource } from './live.js';
-import { receptionSession, openTerminal, wakeRoom, oneWakeAtATime, loungePlacement } from './reception.js';
+import { receptionSession, openTerminal, wakeRoom, sendAnswer, answerTimeout, sendMessage, fetchConversation, oneWakeAtATime, loungePlacement } from './reception.js';
+import { conversationFeed } from './conversation.js';
 import { saveFloorTheme, themeSwitch, withSavedTheme } from './floors-api.js';
+import { answerStates } from './answer-state.js';
 
 // ?capture=1 is for README art: no overlays, no sound, and a clock that counts
 // simulation steps instead of wall time. A script that sets window.__maitreManualClock
@@ -468,7 +470,36 @@ export function boot(doc = document) {
   // A wake takes up to a minute: who is being woken, and the last answer, outlive a re-render too.
   const wakes = oneWakeAtATime(a => wakeRoom(a.id, undefined, lang));
   let woke = null;
-  function closePanel() { panel.style.display = 'none'; panelFor = null; termError = null; woke = null; }
+  // Live answers outlive a re-render and a closed panel, so a reopened panel can't send one again. The typed
+  // text ({ agent, key, open, text }) outlives a re-render.
+  const answers = answerStates({
+    send: (a, body) => sendAnswer(a.id, body, undefined, lang, answerTimeout(body)),
+    onChange: a => { if (panelFor === a) openPanel(a); },
+    // The room leaves the bell only when the server's state says so: nothing here moves a live room.
+    onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (draft?.agent === a) draft = null; } },
+  });
+  let draft = null;
+  // The conversation tab: which tab the open panel shows, the room's last turns, and the message being typed
+  // ({ agent, text }). A message's answer state outlives a closed panel, like an answer's.
+  let tab = 'details', message = null, messageSeq = 0;
+  const convo = conversationFeed({
+    load: a => fetchConversation(a.id, undefined, lang),
+    onChange: a => { if (panelFor === a && tab === 'conversation') openPanel(a); },
+  });
+  const messages = answerStates({
+    send: (a, body) => sendMessage(a.id, body.text, undefined, lang),
+    onChange: a => { if (panelFor === a) openPanel(a); },
+    onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (message?.agent === a) message = null; convo.want(a); } },
+  });
+  function sendMessageFor(a, text) {
+    const s = messages.get(a);
+    if (s && (s.phase === 'busy' || (s.phase === 'ok' && s.needsYou))) return;
+    messages.answer(a, `m${++messageSeq}`, { text });
+  }
+  function closePanel() {
+    panel.style.display = 'none'; panelFor = null; termError = null; woke = null; draft = null; answers.closed();
+    tab = 'details'; message = null; convo.stop();
+  }
   async function wakeFor(a) {
     const r = await wakes.run(a, lang);
     if (r === null) return null;
@@ -486,12 +517,26 @@ export function boot(doc = document) {
     return r.ok ? null : r.message;
   }
   function openPanel(a) {
+    if (panelFor !== a) { tab = 'details'; message = null; convo.stop(); }
     panelFor = a;
-    renderPanel(panel, panelModel(a, lang), ({ text }) => answer(a, text), {
+    const model = panelModel(a, lang);
+    const key = model.block?.live ? model.block.key : undefined;
+    answers.shown(a, key);
+    if (draft?.agent === a && draft.key !== key) draft = null;
+    renderPanel(panel, model, ({ text }) => answer(a, text), {
       lang, portrait: portrait(a, makeCanvas), onClose: closePanel,
       ...(live ? {
         onTerminal: () => terminalFor(a), terminalError: termError?.agent === a ? termError.message : null,
         onWake: () => wakeFor(a), waking: wakes.waking === a, wakeResult: woke?.agent === a ? woke.result : null,
+        onRoomAnswer: body => answers.answer(a, key, body), answerState: answers.get(a),
+        draft: draft?.agent === a ? draft : null, onDraft: d => { draft = { agent: a, ...d }; },
+        answerNote: answers.note(a),
+        conversation: {
+          tab, ...(convo.get(a) ?? { turns: null, error: null }),
+          onTab: next => { tab = next; if (next === 'conversation') convo.want(a); else convo.stop(); openPanel(a); },
+          text: message?.agent === a ? message.text : '', onDraft: text => { message = { agent: a, text }; },
+          onMessage: text => sendMessageFor(a, text), state: messages.get(a),
+        },
       } : {}),
     });
     panel.style.display = 'block';
@@ -531,7 +576,11 @@ export function boot(doc = document) {
       empty.style.display = cast.ids().length || bell.disconnected ? 'none' : '';
       offline.style.display = bell.disconnected ? '' : 'none';
       doc.title = titleFor(bell.count, lang, { disconnected: bell.disconnected });
-      if (panelFor && touched.includes(panelFor)) openPanel(panelFor);
+      answers.roomMoved(touched);
+      if (panelFor && touched.includes(panelFor)) {
+        if (tab === 'conversation') convo.want(panelFor);
+        openPanel(panelFor);
+      }
     };
     new LiveSource('api/events',
       rooms => { bell.snapshot(rooms, nowSec()); refresh(cast.snapshot(rooms)); },

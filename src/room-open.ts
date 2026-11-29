@@ -23,6 +23,7 @@ import {
 } from './herdr.js';
 import { maitreHome, roomDir, roomSlug } from './paths.js';
 import { shownText } from './pending.js';
+import { cells, plainOf } from './prompt-screen.js';
 import { dropPrState, readsNotice, roomPr } from './pr-state.js';
 import { readIndex, type Project } from './projects.js';
 import { BRIEF_HEADER, reduce, type RoomState } from './room-state.js';
@@ -384,6 +385,35 @@ export class MaybeTyped extends Error {
   }
 }
 
+// Refused before anything was typed: the caller can say "not sent" for sure.
+// reason: UNSENT_TEXT for a draft, else why the box could not be read.
+export class DraftInBox extends Error {
+  constructor(
+    room: string,
+    readonly reason: string,
+  ) {
+    super(`${room}: ${reason === UNSENT_TEXT ? DRAFT_LINE : reason}`);
+    this.name = 'DraftInBox';
+  }
+}
+
+export class DeliveryBusy extends Error {
+  constructor(room: string) {
+    super(`${room}: another message to it is on its way; try again in a moment`);
+    this.name = 'DeliveryBusy';
+  }
+}
+
+// The caller's own last check before typing (beforeTyping) failed.
+export class StaleDelivery extends Error {
+  constructor(room: string) {
+    super(`${room}: moved on before typing`);
+    this.name = 'StaleDelivery';
+  }
+}
+
+export const DRAFT_LINE = 'a draft sits in its input box; send or clear it in its tab';
+
 // unsent: not confirmed, and the request may sit typed in the room's input box: the user has to look.
 // unconfirmed: only for a busy room whose box no longer holds the text (its running turn took it).
 export interface Delivered {
@@ -417,16 +447,55 @@ async function boxText(paneId: string): Promise<string | undefined> {
   }
 }
 
+// How long a delivery waits for another one to the same room before it is refused as busy. The lounge's own
+// message and answer wait at least one confirm window more, so a quick delivery ahead of them does not refuse them.
+const LOCK_WAIT_MS = 5_000;
+export const LOUNGE_LOCK_WAIT_MS = CONFIRM_MS + 2_000;
+// A box not drawn yet (Claude Code still painting right after a wake) is read again for this long.
+const BOX_WAIT_MS = 5_000;
+// The longest the lounge's own message or answer can take, herdr's own latency aside: the lock wait, the box
+// wait, then the delivery. The page waits longer than this before it calls a message unconfirmed.
+export const LOUNGE_DELIVERY_WORST_MS = LOUNGE_LOCK_WAIT_MS + BOX_WAIT_MS + WORST_DELIVERY_MS;
+const BOX_RETRY_MS = 250;
+// Deliveries under way in this process, by room: one at a time, from typing through its confirmation.
+const delivering = new Map<string, Promise<void>>();
+
+async function holdRoom(slug: string, waitMs: number): Promise<() => void> {
+  const until = Date.now() + waitMs;
+  for (let busy = delivering.get(slug); busy !== undefined; busy = delivering.get(slug)) {
+    const left = until - Date.now();
+    if (left <= 0) throw new DeliveryBusy(slug);
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([busy, new Promise((r) => (timer = setTimeout(r, left)))]);
+    clearTimeout(timer);
+  }
+  let release!: () => void;
+  delivering.set(slug, new Promise<void>((r) => (release = r)));
+  return () => {
+    delivering.delete(slug);
+    release();
+  };
+}
+
+type DeliverOpts = { confirmMs?: number; closing?: string; watchMs?: number; woken?: boolean; typed?: () => void; beforeTyping?: () => boolean; lockWaitMs?: number; boxWaitMs?: number };
+
 // busy: the room was working; Claude Code injects the text into the running turn, between tool calls.
 // closing: the token of the room's closing marker, when the caller holds it to keep closers off.
 // woken: a wake came right before; a just-resumed Claude herdr calls working can show the typed text late.
-export async function deliverToRoom(
-  room: string,
-  text: string,
-  env: NodeJS.ProcessEnv = process.env,
-  opts: { confirmMs?: number; closing?: string; watchMs?: number; woken?: boolean } = {},
-): Promise<Delivered> {
+// typed: called once the text may be in the room's box (herdr was asked to type and did not refuse).
+// beforeTyping: the caller's own last check, right before typing; false stops it (StaleDelivery).
+// Never over a draft (DraftInBox), and never alongside another delivery to the room (DeliveryBusy).
+export async function deliverToRoom(room: string, text: string, env: NodeJS.ProcessEnv = process.env, opts: DeliverOpts = {}): Promise<Delivered> {
   const slug = roomSlug(room);
+  const release = await holdRoom(slug, opts.lockWaitMs ?? LOCK_WAIT_MS);
+  try {
+    return await deliverHeld(slug, text, env, opts);
+  } finally {
+    release();
+  }
+}
+
+async function deliverHeld(slug: string, text: string, env: NodeJS.ProcessEnv, opts: DeliverOpts): Promise<Delivered> {
   const raw: unknown = readRoom(slug, env);
   if (raw === undefined) throw noRoom(slug);
   if (typeof raw !== 'object' || raw === null || !isRecord(raw as RoomRecord)) throw new Error(`room ${slug}: its record (room.json) is not valid`);
@@ -446,6 +515,11 @@ export async function deliverToRoom(
     throw notRunning(rec, env);
   }
   if (live === 'blocked') throw waitingOnYou(slug);
+  closing();
+  // The last look before typing: whatever the box holds would be sent along with the text.
+  const unsent = await boxEmpty(rec.herdr!.paneId, opts.boxWaitMs ?? BOX_WAIT_MS);
+  if (unsent !== undefined) throw new DraftInBox(slug, unsent);
+  if (opts.beforeTyping !== undefined && !opts.beforeTyping()) throw new StaleDelivery(slug);
   // Again right before typing: a close that took the marker since would type /exit after the request.
   closing();
   const file = join(roomDir(slug, env), 'events.jsonl');
@@ -454,8 +528,10 @@ export async function deliverToRoom(
     await prompt(rec.herdr!.paneId, text, { wait: false });
   } catch (e) {
     if (e instanceof RoomBlockedError) throw waitingOnYou(slug);
+    opts.typed?.();
     throw new MaybeTyped(slug, e);
   }
+  opts.typed?.();
   const ms = opts.confirmMs ?? CONFIRM_MS;
   const busy = live === 'working';
   if (await confirmed(file, offset, text, ms)) return { result: 'delivered', busy };
@@ -474,6 +550,17 @@ export async function deliverToRoom(
   // that Enter started a turn.
   if (sent && (await startedTurn(rec, paneId, env))) return { result: 'delivered', busy };
   return { result: 'unsent', busy };
+}
+
+// undefined once the box shows empty. A draft is final at once; a box that is not there yet, or cannot be read,
+// is read again until waitMs is over.
+async function boxEmpty(paneId: string, waitMs: number): Promise<string | undefined> {
+  const until = Date.now() + waitMs;
+  for (;;) {
+    const unsent = await unsentInput(paneId);
+    if (unsent === undefined || unsent === UNSENT_TEXT || Date.now() >= until) return unsent;
+    await sleep(Math.min(BOX_RETRY_MS, Math.max(1, until - Date.now())));
+  }
 }
 
 // Only after maître's own Enter, which it pressed over a box holding exactly its text: the box now empty,
@@ -695,59 +782,13 @@ export const LOST_TEXT = 'its tab shows a Claude herdr does not detect';
 const NO_INPUT_LINE = 'could not find its input line';
 const RULE = /^─{8,}$/;
 const PROMPT_MARK = '❯';
-// Claude Code's placeholder in an empty box, drawn dim. Only this, dim and alone, counts as empty:
-// anything else dim (a pasted-text chip, a suggestion) would be sent along with `/exit`.
-const PLACEHOLDER = /^Try "[^"\n]*"$/;
-
-type Cell = { c: string; dim: boolean };
-
-// The visible characters of one line of `pane read --format ansi`, each with whether it is dim (SGR 2).
-// Truecolor parameters (38;2;r;g;b) are skipped whole, so a 2 inside a colour is never read as dim.
-function cells(line: string): Cell[] {
-  const out: Cell[] = [];
-  let dim = false;
-  for (let i = 0; i < line.length; ) {
-    const c = line[i]!;
-    if (c === '\x1b') {
-      const next = line[i + 1];
-      if (next === '[') {
-        let j = i + 2;
-        while (j < line.length && !/[@-~]/.test(line[j]!)) j++;
-        if (line[j] === 'm') dim = sgrDim(line.slice(i + 2, j), dim);
-        i = j + 1;
-      } else if (next === ']') {
-        const bel = line.indexOf('\x07', i);
-        const st = line.indexOf('\x1b\\', i + 2);
-        if (bel < 0 && st < 0) i = line.length;
-        else if (st < 0 || (bel >= 0 && bel < st)) i = bel + 1;
-        else i = st + 2;
-      } else i += 2;
-      continue;
-    }
-    if (c !== '\r') out.push({ c, dim });
-    i++;
-  }
-  return out;
-}
-
-const plainOf = (cs: Cell[]): string => cs.map((x) => x.c).join('');
-
-function sgrDim(params: string, dim: boolean): boolean {
-  const ps = params === '' ? ['0'] : params.split(';');
-  for (let k = 0; k < ps.length; k++) {
-    const p = ps[k]!;
-    if (p.includes(':')) continue;
-    const n = p === '' ? 0 : Number(p);
-    if (n === 0 || n === 22) dim = false;
-    else if (n === 2) dim = true;
-    else if (n === 38 || n === 48 || n === 58) k += ps[k + 1] === '5' ? 2 : ps[k + 1] === '2' ? 4 : 0;
-  }
-  return dim;
-}
+// A chip ("[Pasted text #1 +3 lines]", "[Image #1]", any other bracketed token) is the user's content even
+// when drawn dim: it would be sent along with `/exit`.
+const CHIP = /\[[^\]]*\]/;
 
 // What Claude Code's input box (the bottom pair of rules, starting with ❯) holds, exactly: ''
-// only for nothing after the ❯ and its one separating space, or the dim placeholder alone. Spaces count.
-// undefined when no such box is on screen.
+// for nothing after the ❯ and its one separating space, or for dim text alone (the placeholder or a grey
+// suggestion; typed text is never dim) without a chip. Spaces count. undefined when no such box is on screen.
 export function inputText(screen: string): string | undefined {
   const lines = screen.split('\n').map(cells);
   const plain = lines.map(plainOf);
@@ -763,7 +804,8 @@ export function inputText(screen: string): string | undefined {
   if (rest[0]?.c === '\u00a0' || rest[0]?.c === ' ') rest = rest.slice(1);
   for (const l of lines.slice(top + 2, bottom)) rest = [...rest, { c: '\n', dim: false }, ...l];
   const text = plainOf(rest);
-  if (text === '' || (rest.every((x) => x.dim) && PLACEHOLDER.test(text))) return '';
+  const shown = rest.filter((x) => x.c !== '\n');
+  if (text === '' || (shown.length > 0 && shown.every((x) => x.dim) && !CHIP.test(text))) return '';
   return text;
 }
 

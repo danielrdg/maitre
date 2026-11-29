@@ -10,8 +10,9 @@ import { roomDir } from './paths.js';
 import { shownText } from './pending.js';
 import { ownsPr, patchPr, readPr, readsNotice, type PrState } from './pr-state.js';
 import { queueFile, readQueue, type QueueEntry } from './queue.js';
+import { isRecord } from './room-open.js';
 import { couchHolds, parked, readRoom, type RoomRecord } from './rooms.js';
-import { isStartingNote, modelKey, reduce, type RoomState } from './room-state.js';
+import { isStartingNote, modelKey, reduce, shownBlock, startingOnly, type RoomState } from './room-state.js';
 import { isSessionId, offersWake, unfinishedClose } from './wake.js';
 
 const PING_MS = 15_000;
@@ -176,10 +177,14 @@ export class LiveRooms {
   }
 
   // `kind` on the wire says where a room belongs: a room sent without one is still starting, and waits in the lobby.
-  private view(state: RoomState, isParked = false): RoomState {
+  private view(reduced: RoomState, isParked = false): RoomState {
+    const block = reduced.block === undefined ? undefined : shownBlock(startingOnly(reduced) ? { ...reduced.block, starting: true as const } : reduced.block);
+    const state = block === reduced.block ? reduced : { ...reduced, block };
     const rec = this.record(state.room);
     if (!rec) return this.now() - (this.firstSeen.get(state.room) ?? -Infinity) >= START_GRACE_MS ? { ...state, kind: 'scratch' } : state;
     const out: RoomState = { ...state };
+    // As the answer, message and conversation routes read the registry; a hand-run room has no record.
+    if (isRecord(rec) && rec.closedBy === undefined) out.registered = true;
     if (typeof rec.project === 'string' && rec.project !== '') out.project = rec.project;
     if (typeof rec.branch === 'string' && rec.branch !== '') out.branch = rec.branch;
     out.kind = rec.kind === 'code' || rec.kind === 'scratch' ? rec.kind : out.project !== undefined ? 'code' : 'scratch';
@@ -306,12 +311,12 @@ export class LiveRooms {
     };
   }
 
-  apply(line: HookLine): RoomState {
+  apply(line: HookLine): RoomState | undefined {
     if (typeof line.ts === 'number' && countsAsActivity(line) && !isStartingNote(line)) this.lastEvent.set(line.room, Math.max(this.lastEvent.get(line.room) ?? -Infinity, line.ts));
     this.promptSeen(line);
     const prev = this.rooms.get(line.room);
     const next = reduce(prev, line);
-    if (next === prev) return next;
+    if (next === undefined || next === prev) return next;
     this.rooms.set(line.room, next);
     if (prev === undefined || (prev.state === 'exit' && next.state !== 'exit')) this.firstSeen.set(line.room, typeof line.ts === 'number' ? line.ts : this.now());
     if (prev?.state === 'exit' && next.state === 'exit') return next;

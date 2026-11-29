@@ -18,11 +18,14 @@ export type HookEvent = (typeof HOOK_EVENTS)[number];
 
 // A wake's mark on a resumed Claude herdr does not show yet: only the still-starting guard reads it.
 export const UNSEEN_EVENT = 'MaitreUnseen';
+// Written once maître delivered an answer from the lounge to the block whose tool_use_id it names.
+export const ANSWERED_EVENT = 'MaitreAnswered';
 
 // Claude Code's own reminders (the idle one comes about a minute after Stop) are not the room doing
-// anything: they never reset the idle clock, make a couch stale or abort a close. Nor is maître's unseen mark.
+// anything: they never reset the idle clock, make a couch stale or abort a close. Nor are maître's unseen
+// mark and answered line.
 export function countsAsActivity(line: Pick<HookLine, 'event'>): boolean {
-  return line.event !== 'Notification' && line.event !== UNSEEN_EVENT;
+  return line.event !== 'Notification' && line.event !== UNSEEN_EVENT && line.event !== ANSWERED_EVENT;
 }
 
 export interface HookLine {
@@ -36,6 +39,8 @@ export interface HookLine {
   tool?: string;
   tool_use_id?: string;
   input?: unknown;
+  // The hook had to cut `input` to fit the line.
+  input_truncated?: boolean;
   response?: {
     agentId?: string;
     resolvedModel?: string;
@@ -61,4 +66,9 @@ export interface HookLine {
   run?: string;
   text?: string;
   options?: string[];
+  // On MaitreAnswered: what was answered ('no' for a permission is a denial), and the kind of block.
+  choice?: string;
+  kind?: 'permission' | 'question' | 'declared';
+  // On MaitreAnswered for a declared block: that block's identity (its since).
+  declared_since?: number;
 }

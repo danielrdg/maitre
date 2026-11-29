@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { UNSEEN_EVENT, type HookLine } from './events.js';
+import { ANSWERED_EVENT, UNSEEN_EVENT, type HookLine } from './events.js';
+import { safeBody, safeLine, unsafeBody, unsafeLine } from './text.js';
 
 export const BRIEF_HEADER = '# Brief from the maître reception';
 
@@ -12,10 +13,40 @@ export interface Block {
   kind: 'permission' | 'question';
   tool: string;
   detail: string;
+  input?: string;
+  truncated?: boolean;
   toolUseId?: string;
   // Set when a subagent asked: the main agent's Stop does not end a subagent's prompt.
   agentId?: string;
-  questions?: { question: string; options: { label: string; description?: string }[] }[];
+  questions?: { question: string; multiSelect?: boolean; options: { label: string; description?: string }[] }[];
+  // A declared block's identity: the ts of the `maitre status blocked` line that posted it.
+  since?: number;
+  // A declared block maître sent an answer to: shown without buttons until the room's own events clear it.
+  answered?: true;
+  // Set on the wire by LiveRooms on maître's own starting or trust note, which never gets buttons.
+  starting?: true;
+  // Set on the wire by LiveRooms when the question, a label or a description holds hidden, bidi or control
+  // characters (blockHidden): it is sent filtered, and gets no buttons.
+  hidden?: true;
+}
+
+// A question that could look like another on screen or in the lounge: two labels told apart only by an
+// invisible character, or one reversed by a bidi override. Never answered from the lounge.
+export function blockHidden(b: Block): boolean {
+  return (b.questions ?? []).some((q) => unsafeBody(q.question) || q.options.some((o) => unsafeLine(o.label) || unsafeBody(o.description ?? '')));
+}
+
+// The block as the lounge shows it: a hidden one filtered and marked, its detail always filtered. A plain block's
+// labels stay exactly as the room wrote them, since the page sends a label back as the answer.
+export function shownBlock(b: Block): Block {
+  const detail = safeLine(b.detail);
+  if (!blockHidden(b)) return detail === b.detail ? b : { ...b, detail };
+  const questions = b.questions!.map((q) => ({
+    ...q,
+    question: safeBody(q.question),
+    options: q.options.map((o) => ({ ...o, label: safeLine(o.label), ...(o.description !== undefined ? { description: safeBody(o.description) } : {}) })),
+  }));
+  return { ...b, detail, questions, hidden: true };
 }
 
 export interface RoomState {
@@ -40,6 +71,8 @@ export interface RoomState {
   queuePosition?: number;
   // A parked room shown in another state (dancing): it is still woken, it has no tab.
   parked?: true;
+  // A room maître opened, still open: only such a room is answered or written to from the lounge.
+  registered?: true;
   // From pr.json: url only when it is a GitHub PR URL.
   notice?: { kind: 'ci' | 'review' | 'merged' | 'closed'; text: string; url?: string };
 }
@@ -72,8 +105,9 @@ const MAX_STEPS = 5;
 const TASK_MAX = 120;
 const REPLY_MAX = 500;
 const DETAIL_MAX = 200;
+const INPUT_MAX = 4096;
 const STEP_INPUT_MAX = 80;
-const DECLARED_TOOL = 'maitre status';
+export const DECLARED_TOOL = 'maitre status';
 const WATCH = /\bgh (pr|run) (checks|watch)\b|--watch\b/;
 const PR_URL = /https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/;
 
@@ -117,9 +151,49 @@ function parseQuestions(input: unknown): NonNullable<Block['questions']> {
       if (!isObject(o) || typeof o.label !== 'string') continue;
       options.push(typeof o.description === 'string' ? { label: o.label, description: o.description } : { label: o.label });
     }
-    out.push({ question: q.question, options });
+    out.push(q.multiSelect === true ? { question: q.question, multiSelect: true, options } : { question: q.question, options });
   }
   return out;
+}
+
+type Part = [string, string | undefined];
+
+// Every value line is marked, so a value can never pass for a section header.
+function labelled(parts: Part[]): string | undefined {
+  if (parts.some(([, v]) => v === undefined)) return undefined;
+  return parts.map(([k, v]) => `${k}:\n${v!.split('\n').map((l) => `│ ${l}`).join('\n')}`).join('\n\n');
+}
+
+function editParts(e: unknown, prefix: string): Part[] {
+  const parts: Part[] = [[`${prefix}old_string`, field(e, 'old_string')], [`${prefix}new_string`, field(e, 'new_string')]];
+  if (isObject(e) && e.replace_all === true) parts.push([`${prefix}replace_all`, 'true']);
+  return parts;
+}
+
+function editsText(input: unknown): string | undefined {
+  const edits = isObject(input) && Array.isArray(input.edits) ? input.edits : undefined;
+  if (edits === undefined || edits.length === 0) return undefined;
+  return labelled(edits.flatMap((e, i) => editParts(e, `edit ${i + 1} `)));
+}
+
+function inputText(tool: string, input: unknown): string | undefined {
+  if (tool === 'Bash') return field(input, 'command');
+  if (tool === 'Edit') return labelled(editParts(input, ''));
+  if (tool === 'MultiEdit') return editsText(input);
+  if (tool === 'Write') return labelled([['file_path', field(input, 'file_path')], ['content', field(input, 'content')]]);
+  return undefined;
+}
+
+// What a permission would run, in full up to INPUT_MAX. The hook sends an input it could not keep whole
+// as a plain string, or with input_truncated.
+function blockInput(tool: string, ev: HookLine): { input: string; truncated: boolean } {
+  const raw = safeBody(inputText(tool, ev.input) ?? json(ev.input));
+  let input = raw;
+  if (raw.length > INPUT_MAX) {
+    input = raw.slice(0, INPUT_MAX);
+    if (/[\ud800-\udbff]$/.test(input)) input = input.slice(0, -1);
+  }
+  return { input, truncated: input !== raw || ev.input_truncated === true || typeof ev.input === 'string' };
 }
 
 function shortInput(input: unknown): string {
@@ -183,9 +257,24 @@ export function startingOnly(s: RoomState): boolean {
   return s.state === 'blocked' && s.block?.tool === DECLARED_TOOL && (s as Tracked)[TRACK]?.startingBlock === true;
 }
 
-export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState {
+// A MaitreAnswered line is the one line that never starts a room: with no state it gives none.
+export function reduce(prev: RoomState, ev: HookLine): RoomState;
+export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | undefined;
+export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | undefined {
   const event = str(ev.event) ?? '';
   if (event === UNSEEN_EVENT && prev !== undefined) return prev;
+  // An answer maître delivered: it clears only the hook block it names, and is nothing else.
+  if (event === ANSWERED_EVENT) {
+    if (prev === undefined) return undefined;
+    // A declared block maître answered stays up, marked, until the room's own events clear it.
+    if (ev.declared_since !== undefined) {
+      const b = prev.block;
+      if (b?.tool !== DECLARED_TOOL || b.since !== ev.declared_since || b.answered === true) return prev;
+      return { ...prev, block: { ...b, answered: true }, updatedAt: ev.ts };
+    }
+    const answered = str(ev.tool_use_id);
+    if (answered === undefined || answered === '' || prev.block?.toolUseId !== answered || prev.block.tool === DECLARED_TOOL) return prev;
+  }
   const session = prev === undefined ? undefined : sessionOf(prev, ev, event);
   if (session === 'stale') return prev!;
   // An exited room never comes back for its own session's late lines. SessionStart only fires on a
@@ -308,6 +397,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState {
               kind: 'permission',
               tool,
               detail: clip(field(ev.input, 'command') ?? field(ev.input, 'file_path') ?? json(ev.input), DETAIL_MAX),
+              ...blockInput(tool, ev),
             };
       if (match) block.toolUseId = match.id;
       const asker = match ? match.agentId : agentId;
@@ -342,6 +432,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState {
       const reply = [...(str(ev.last_message)?.trim() ?? '')];
       if (reply.length > 0) s.reply = reply.length <= REPLY_MAX ? reply.join('') : `${reply.slice(0, REPLY_MAX - 1).join('').trimEnd()}…`;
       dropMainBlock();
+      if (isDeclaredBlock() && s.block!.answered === true) delete s.block;
       dropHookWait();
       dropMainPending();
       s.state = held() ?? (typeof ev.background_running === 'number' && ev.background_running > 0 ? 'work' : s.prUrl ? 'whisky' : 'ready');
@@ -385,7 +476,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState {
         if (ev.starting === true) track.startingBlock = true;
         const raw: unknown[] = Array.isArray(ev.options) ? ev.options : [];
         const options = raw.filter((o): o is string => typeof o === 'string').map((label) => ({ label }));
-        s.block = { kind: 'question', tool: DECLARED_TOOL, detail: clip(text, DETAIL_MAX), questions: [{ question: text, options }] };
+        s.block = { kind: 'question', tool: DECLARED_TOOL, detail: clip(text, DETAIL_MAX), questions: [{ question: text, options }], since: ev.ts };
       } else {
         dropWait();
         if (ev.status === 'waiting') {
@@ -396,6 +487,17 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState {
       s.state = active();
       break;
     }
+
+    case ANSWERED_EVENT:
+      if (s.block !== undefined && s.block.toolUseId === id) {
+        // A permission denied from the lounge interrupts the agent that asked; the main one then waits as after Stop.
+        const denied = s.block.kind === 'permission' && ev.choice === 'no';
+        const main = s.block.agentId === undefined;
+        delete s.block;
+        if (denied) track.pending = track.pending.filter((p) => p.id !== id);
+        s.state = denied && main ? (held() ?? (s.prUrl ? 'whisky' : 'ready')) : active();
+      }
+      break;
 
     case 'SessionEnd':
     case 'MaitreExit':

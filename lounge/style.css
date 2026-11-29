@@ -89,6 +89,30 @@ body { margin: 0; overflow: hidden; display: grid; place-items: center; backgrou
 .panel .stuck .ro .k { display: inline-block; width: 1.4em; font-weight: 700; color: #ffd45c; }
 .panel .stuck .ro small { display: block; opacity: .75; margin: 2px 0 0 1.4em; font-size: max(10px, calc(12 * var(--px))); line-height: 1.2; }
 .panel .stuck .note { margin-top: calc(8 * var(--px)); color: #ffd45c; font-size: max(10px, calc(12 * var(--px))); }
+.panel .stuck .input { margin-top: calc(6 * var(--px)); padding: calc(5 * var(--px)) calc(7 * var(--px)); background: var(--ink); font: 400 max(10px, calc(12 * var(--px)))/1.35 monospace;
+                       white-space: pre-wrap; overflow-wrap: anywhere; max-height: max(12lh, calc(180 * var(--px))); overflow-y: auto; border: 2px solid #7a1c16; }
+.panel .opt:disabled { opacity: .5; cursor: default; } .panel .opt:disabled:hover { background: #3a160f; color: #f7e7c6; }
+.panel .opt:disabled:active { transform: none; box-shadow: 3px 3px 0 var(--ink); }
+.panel .other button:disabled, .panel .other input:disabled { opacity: .5; cursor: default; }
+.panel .term .opt.hot { background: var(--gold); color: var(--ink); outline: 2px solid #ffd45c; outline-offset: 2px; }
+/* The room panel's tabs, and its conversation: the user's turns in gold on the left, Claude's in cream. */
+.panel .tabs { display: flex; gap: calc(6 * var(--px)); margin: calc(4 * var(--px)) 0 calc(6 * var(--px)); }
+.panel .tab { flex: 1; cursor: pointer; padding: calc(5 * var(--px)) calc(6 * var(--px)); font: 600 max(10px, calc(12 * var(--px)))/1 var(--font-pixel);
+              color: #f7e7c6; background: #3a160f; border: 2px solid var(--gold); box-shadow: 2px 2px 0 var(--ink); }
+.panel .tab.on { background: var(--gold); color: var(--ink); }
+.panel .tab.alert:not(.on) { border-color: #ff5a4a; color: #ff9a8a; }
+.panel .turns { max-height: max(9lh, calc(210 * var(--px))); overflow-y: auto; display: flex; flex-direction: column; gap: calc(6 * var(--px)); padding-right: 2px; }
+.panel .turn { padding: calc(5 * var(--px)) calc(8 * var(--px)); border: 2px solid #6b3a22; background: #1a0b07; }
+.panel .turn b { display: block; font: max(8px, calc(9 * var(--px)))/1 var(--font-tag); letter-spacing: .06em; margin-bottom: calc(3 * var(--px)); color: #f7e7c6; opacity: .7; }
+.panel .turn .say { white-space: pre-wrap; overflow-wrap: anywhere; }
+.panel .turn.user { margin-right: 12%; border-color: var(--gold); background: #3a2408; }
+.panel .turn.user b { color: #ffd45c; opacity: 1; }
+.panel .turn.assistant { margin-left: 12%; }
+.panel .convo .note { margin-top: calc(6 * var(--px)); color: #ffd45c; font-size: max(10px, calc(12 * var(--px))); }
+.panel .other.msg { align-items: flex-end; }
+.panel .other textarea { flex: 1; min-width: 0; resize: vertical; font: 400 max(11px, calc(14 * var(--px)))/1.3 var(--font-pixel); background: var(--ink); color: #f7e7c6;
+                         border: 2px solid #6b3a22; padding: calc(5 * var(--px)) calc(7 * var(--px)); }
+.panel .other textarea:disabled { opacity: .5; cursor: default; }
 .panel .done { margin-top: calc(10 * var(--px)); padding: calc(8 * var(--px)) calc(10 * var(--px)); border: 2px solid #5fd39a; color: #c9f5dc; background: #10301f; }
 
 .panel.music { right: auto; top: auto; left: 20%; bottom: 30%; width: calc(340 * var(--px)); }

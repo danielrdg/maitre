@@ -500,8 +500,7 @@ export async function dispatchRouteDetailed(id: string, env: NodeJS.ProcessEnv =
       }
       return { room, lines: [...woken.lines, describeDelivery(room, sent)], needsYou: sent.result === 'unsent' };
     }
-    const sent = await deliverToRoom(room, text, env, opts);
-    return { room, lines: [describeDelivery(room, sent)], needsYou: sent.result === 'unsent' };
+    return deliverOrSay(room, text, env, opts);
   }
   const room = roomSlug(r.room.name);
   // Refused up front: a name already open would only wait in the queue to fail there.

@@ -33,6 +33,7 @@ const canned = {
   agent_get: () => ok('agent:get', { type: 'agent_info', agent }),
   agent_prompt: () => ok('agent:prompt', { type: 'agent_prompted', agent }),
   agent_send_keys: () => ok('agent:send-keys', { type: 'ok' }),
+  pane_send_text: () => ok('pane:send-text', { type: 'ok' }),
   pane_get: () => ok('pane:get', { type: 'pane_info', pane }),
   pane_run: () => '',
   pane_read: () => '$ echo hi\nhi\n$\n',
@@ -200,7 +201,7 @@ function resume(p, id, wenv) {
   if (process.env.FAKE_HERDR_RESUME_SCREEN) p.screen = process.env.FAKE_HERDR_RESUME_SCREEN;
 }
 
-// State: { next, workspaces: { <id>: { label, cwd, env } }, panes: { <id>: { ws, agent, trust?, screen?, ran? } } }.
+// State: { next, workspaces: { <id>: { label, cwd, env } }, panes: { <id>: { ws, agent, trust?, screen?, ran?, react?, sentText? } } }.
 // agent is 'shell' (bare shell, no agent) or an agent_status. FAKE_HERDR_FAIL_<key>=<code> fails that
 // subcommand without touching the state; any call fails while the file $FAKE_HERDR_FAIL_WHILE exists. FAKE_HERDR_ON_RUN sets what `pane run` starts: 'idle' (default),
 // 'trust' (blocked on the folder-trust dialog; FAKE_HERDR_TRUST_STICKY=1 ignores the keys) or 'shell' (nothing).
@@ -216,6 +217,16 @@ function runHook(script, payload, wenv) {
     input: JSON.stringify(payload),
     env: { ...process.env, MAITRE_ROOM: wenv.MAITRE_ROOM ?? '', MAITRE_HOME: wenv.MAITRE_HOME ?? '' },
   });
+}
+
+// A pane's `react` map: what a key (`agent send-keys`, by its keys joined with spaces) or any `pane send-text`
+// (key 'text') does: a new agent status, a new screen, and a room hook payload to run.
+function react(p, k, wenv) {
+  const r = p.react?.[k];
+  if (r === undefined) return;
+  if (r.agent !== undefined) p.agent = r.agent;
+  if (r.screen !== undefined) p.screen = r.screen;
+  if (r.hook !== undefined) runHook('maitre-hook.mjs', r.hook, wenv);
 }
 
 function sessionStart(p, wenv) {
@@ -399,8 +410,19 @@ function stateful(file) {
         p.agent = keys.join(' ') === 'down enter' ? 'idle' : 'shell';
         if (p.agent === 'idle') sessionStart(p, st.workspaces[p.ws].env ?? {});
       }
+      react(p, keys.join(' '), st.workspaces[p.ws].env ?? {});
       save();
       return { out: ok('agent:send-keys', { type: 'ok' }), code: 0 };
+    }
+    case 'pane_send_text': {
+      const p = st.panes[id];
+      if (!p) return fail('pane_not_found');
+      p.sentText = [...(p.sentText ?? []), rest[3]];
+      react(p, 'text', st.workspaces[p.ws].env ?? {});
+      save();
+      // FAKE_HERDR_SEND_TEXT_FAIL=1: the text is typed, then herdr answers with an error.
+      if (process.env.FAKE_HERDR_SEND_TEXT_FAIL === '1') return fail('send_text_failed');
+      return { out: ok('pane:send-text', { type: 'ok' }), code: 0 };
     }
     case 'agent_prompt': {
       const p = st.panes[id];

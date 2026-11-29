@@ -20,13 +20,15 @@ export function roomActivity(room: string, env: NodeJS.ProcessEnv = process.env)
   const lines = readEventsTail(room, env);
   if (lines.length === 0) return { state: 'none' };
   let state: RoomState | undefined;
-  let transcript: string | undefined;
+  // The newest transcript each session gave: a late line of the session before /clear names its old one.
+  const transcripts = new Map<string, string>();
   let lastEventAt: number | undefined;
   for (const l of lines) {
     state = reduce(state, l);
-    if (typeof l.transcript === 'string' && l.transcript !== '') transcript = l.transcript;
+    if (typeof l.transcript === 'string' && l.transcript !== '' && typeof l.session === 'string') transcripts.set(l.session, l.transcript);
     if (countsAsActivity(l)) lastEventAt = l.ts;
   }
+  const transcript = state === undefined ? undefined : transcripts.get(state.session);
   return {
     state: state?.state ?? 'none',
     ...(lastEventAt !== undefined ? { lastEventAt } : {}),

@@ -6,8 +6,10 @@ import { closerAlive, leftMinutes, noteClosing, ownsClosing, readClosing, releas
 import { settings } from './config.js';
 import { cleanEnv } from './env.js';
 import { tryFileLock } from './file-lock.js';
+import { warnOnce } from './floors.js';
 import { ensureServer, herdrSession, listWorkspaces } from './herdr.js';
 import { writeMinutes } from './minutes.js';
+import { appendOutcome, countBlocks } from './outcomes.js';
 import { maitreHome, roomSlug } from './paths.js';
 import { checkPending } from './pending.js';
 import { roomPr, type PrState } from './pr-state.js';
@@ -213,7 +215,16 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
     }
 
     stillMine();
-    patchRoom(rec, (fresh) => ({ ...withoutSeat(withoutPending(withoutCouch(fresh))), closedAt: fresh.closedAt ?? Date.now(), closedBy: by }), env);
+    let closesNow = false;
+    const closed = patchRoom(
+      rec,
+      (fresh) => {
+        closesNow = fresh.closedBy === undefined;
+        return { ...withoutSeat(withoutPending(withoutCouch(fresh))), closedAt: fresh.closedAt ?? Date.now(), closedBy: by };
+      },
+      env,
+    );
+    if (closesNow) recordOutcome(closed, env);
     return { minutes, worktreeRemoved, notes };
   } catch (err) {
     // Before the tab closed the room is not closed: its minutes go, unless another closer took the marker
@@ -229,6 +240,16 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
     throw err;
   } finally {
     releaseClosing(room, held.token, env);
+  }
+}
+
+// Never stops the close it records: the room is closed by now.
+function recordOutcome(rec: RoomRecord, env: NodeJS.ProcessEnv): void {
+  try {
+    const pr = rec.kind === 'code' ? (roomPr(rec, env)?.state ?? null) : null;
+    appendOutcome(rec, { pr, blocks: countBlocks(rec.room, env, rec.createdAt) }, env);
+  } catch (err) {
+    warnOnce(`could not record the outcome of ${rec.room}: ${message(err)}`);
   }
 }
 

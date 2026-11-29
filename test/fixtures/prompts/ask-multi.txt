@@ -1,0 +1,39 @@
+❯ Use the Write tool to create a new file poem.txt containing exactly two lines: roses, then
+  violets. Do nothing else.
+
+● Write(poem.txt)
+  ⎿  Rejected write to poem.txt
+      1 roses
+      2 violets
+
+❯ Use the AskUserQuestion tool to ask me which colour I prefer. One question, single choice,
+  exactly 3 options: Red, Green, Blue, each with a short description. Do nothing else.
+
+● Answered Claude's questions:
+  ⎿  · Qual cor você prefere? → Magenta please
+
+● Você escolheu Magenta, que não estava entre as opções. Anotei a preferência. Não fiz mais
+  nada.
+
+✻ Baked for 2s · done 15:15
+
+❯ In English: use the AskUserQuestion tool to ask me which fruits I like. One question with
+  multiSelect true, exactly 3 options: Apple, Banana, Cherry, each with a short description.
+  Do nothing else.
+─────────────────────────────────────────────────────────────────────────────────────────────
+←  ☐ Fruits  ✔ Submit  →
+
+Which fruits do you like?
+
+❯ 1. [ ] Apple
+         Crisp and sweet, one of the most common fruits.
+  2. [ ] Banana
+         Soft and naturally sweet, easy to eat.
+  3. [ ] Cherry
+         Small and juicy, with a tart or sweet flavor.
+  4. [ ] Type something
+     Submit
+─────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

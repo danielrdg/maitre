@@ -1,0 +1,39 @@
+
+● Update(note.txt)
+  ⎿  Rejected update to note.txt
+      1  first line
+      2 -fruit: apple
+      2 +fruit: banana
+      3  last line
+
+● Update(note.txt)
+  ⎿  Added 1 line, removed 1 line
+      1  first line
+      2 -fruit: apple
+      2 +fruit: cherry
+      3  last line
+
+● Li /tmp/x/note.txt e troquei apple por cherry, como você pediu depois de rejeitar banana. A
+  linha agora é fruit: cherry.
+
+✻ Churned for 5s · done 15:15
+
+❯ Use the Write tool to create a new file poem.txt containing exactly two lines: roses, then
+  violets. Do nothing else.
+
+● Write(poem.txt)
+
+─────────────────────────────────────────────────────────────────────────────────────────────
+ Create file
+ poem.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  1 roses
+  2 violets
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to create poem.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for
+      this session (shift+tab)
+   3. No
+
+ Esc to cancel · Tab to amend

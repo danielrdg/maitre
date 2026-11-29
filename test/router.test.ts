@@ -353,6 +353,23 @@ test('a dispatch whose request is left typed in the room needs you, and says to 
   assert.deepEqual(d, { room: 'nf-bug', lines: ["not confirmed: the request may be typed in nf-bug's input — check its tab and press Enter there"], needsYou: true });
 });
 
+test('a follow-up to a room with a draft in its input box is not sent and needs you, nothing typed', async () => {
+  writeIndex(PROJECTS);
+  await openRoom({ name: 'nf-bug', project: undefined, model: 'sonnet', taskType: 'change', brief: 'fix the NF bug' }, process.env, FAST);
+  writeRequest(14, 'also handle the cancelled notes');
+  mkdirSync(join(sb.home, 'reception', 'routes'), { recursive: true });
+  writeFileSync(routeFile(14), JSON.stringify({ route: { project: null, room: { kind: 'existing', name: 'nf-bug' }, taskType: 'change', model: 'sonnet', hasCode: true, confidence: 0.7 }, requestIds: ['14'] }));
+  const st = sb.state();
+  st.panes['w1:p1']!.screen = `${'─'.repeat(40)}\n❯\u00a0my own draft\n${'─'.repeat(40)}\n`;
+  sb.setState(st);
+  assert.deepEqual(await dispatchRouteDetailed('14', process.env, { confirmMs: 300 }), {
+    room: 'nf-bug',
+    lines: ['nf-bug: a draft sits in its input box; send or clear it in its tab', 'the request was not sent'],
+    needsYou: true,
+  });
+  assert.deepEqual(sb.calls().filter((c) => c[0] === 'agent' && c[1] === 'prompt'), []);
+});
+
 test('a dispatch that wakes a parked room and leaves the request typed there needs you too', async () => {
   writeIndex(PROJECTS);
   await openRoom({ name: 'nf-bug', project: undefined, model: 'sonnet', taskType: 'change', brief: 'fix the NF bug' }, process.env, FAST);

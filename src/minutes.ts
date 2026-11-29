@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
-import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readSync, fstatSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, fstatSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, isAbsolute, join, sep } from 'node:path';
 import type { RoomActivity } from './activity.js';
 import { settings } from './config.js';
 import { cleanEnv } from './env.js';
@@ -12,7 +12,7 @@ import { roomSlug } from './paths.js';
 import { roomPr } from './pr-state.js';
 import { reduce, type RoomState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
-import { UNSAFE_BODY } from './text.js';
+import { safeBody } from './text.js';
 import { ownFolder } from './vault.js';
 
 const TIMEOUT_MS = 60_000;
@@ -37,12 +37,48 @@ function textOf(content: unknown): string {
     .join('\n');
 }
 
-// The newest bytes of a (possibly huge) file, starting on a line boundary; '' when unreadable.
-function readTail(path: string, bytes: number): string {
+// Claude Code keeps a session's transcript as <session>.jsonl under its projects folder.
+function projectsDir(env: NodeJS.ProcessEnv): string {
+  const config = env.CLAUDE_CONFIG_DIR;
+  return join(config !== undefined && isAbsolute(config) ? config : join(env.HOME || homedir(), '.claude'), 'projects');
+}
+
+// The transcript path a room's events give, only when it is that session's own file in Claude Code's projects
+// folder (links resolved): a room's events must not point maître at any other file.
+function ownTranscript(path: string, session: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  if (session === undefined || session === '' || basename(path) !== `${session}.jsonl`) return undefined;
+  try {
+    const real = realpathSync(path);
+    return real.startsWith(realpathSync(projectsDir(env)) + sep) && basename(real) === `${session}.jsonl` ? real : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// What changes when the session's own transcript does: which file it is, its size and its time. undefined when
+// the path is not the session's own file (ownTranscript), or not a regular file.
+export function transcriptStamp(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const own = ownTranscript(path, session, env);
+  if (own === undefined) return undefined;
+  try {
+    const st = statSync(own);
+    return st.isFile() ? `${own}\0${st.dev}:${st.ino}\0${st.size}\0${st.mtimeMs}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The newest bytes of a session's (possibly huge) transcript, starting on a line boundary; '' when it is not
+// the session's own file, or unreadable. Never blocks: a FIFO or a device is not read.
+function readTail(path: string, bytes: number, session: string | undefined, env: NodeJS.ProcessEnv): string {
+  const own = ownTranscript(path, session, env);
+  if (own === undefined) return '';
   let fd: number | undefined;
   try {
-    fd = openSync(path, 'r');
-    const size = fstatSync(fd).size;
+    fd = openSync(own, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+    const st = fstatSync(fd);
+    if (!st.isFile()) return '';
+    const size = st.size;
     const start = Math.max(0, size - bytes);
     const buf = Buffer.alloc(size - start);
     let got = 0;
@@ -60,9 +96,15 @@ function readTail(path: string, bytes: number): string {
   }
 }
 
-export function transcriptExcerpt(path: string, maxChars = 40_000): string {
-  const turns: string[] = [];
-  for (const line of readTail(path, READ_BYTES).split('\n')) {
+export interface Turn {
+  who: 'user' | 'assistant';
+  text: string;
+}
+
+// The session's own words, oldest first, from the newest `bytes` of the session's transcript.
+export function transcriptTurns(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, bytes = READ_BYTES): Turn[] {
+  const turns: Turn[] = [];
+  for (const line of readTail(path, bytes, session, env).split('\n')) {
     if (line.trim() === '') continue;
     let obj: unknown;
     try {
@@ -75,9 +117,15 @@ export function transcriptExcerpt(path: string, maxChars = 40_000): string {
     if (obj.isMeta === true || obj.isSidechain === true) continue;
     const text = textOf(obj.message.content).trim();
     if (text === '') continue;
-    turns.push(`${obj.type === 'user' ? 'User' : 'Assistant'}: ${text}`);
+    turns.push({ who: obj.type, text });
   }
-  const all = turns.join('\n\n');
+  return turns;
+}
+
+export function transcriptExcerpt(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, maxChars = 40_000): string {
+  const all = transcriptTurns(path, session, env)
+    .map((t) => `${t.who === 'user' ? 'User' : 'Assistant'}: ${t.text}`)
+    .join('\n\n');
   return all.length > maxChars ? all.slice(all.length - maxChars) : all;
 }
 
@@ -206,7 +254,7 @@ export async function writeMinutes(
   const { rec, activity, closedBy, looseEnds, ignoredGone, why } = input;
   const now = Date.now();
   let body: string | undefined;
-  const excerpt = activity.transcript !== undefined ? transcriptExcerpt(activity.transcript) : '';
+  const excerpt = activity.transcript !== undefined ? transcriptExcerpt(activity.transcript, activity.session, env) : '';
   if (excerpt !== '') {
     try {
       body = parseResult(await callHaiku(buildPrompt(rec, excerpt), env));
@@ -424,7 +472,7 @@ const MIN_CONTINUED_BYTES = 200;
 // between fences it cannot close, its control and bidi characters replaced. Never longer than `note`,
 // `body` and two fences of `fenceFor(body)`.
 export function fencedData(note: string, body: string): string {
-  const clean = body.replace(/\r\n?/g, '\n').replace(UNSAFE_BODY, '?').trimEnd();
+  const clean = safeBody(body.replace(/\r\n?/g, '\n')).trimEnd();
   const fence = fenceFor(clean);
   return [note, fence, clean, fence].join('\n');
 }

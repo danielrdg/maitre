@@ -69,6 +69,11 @@ test('roomToAgents fills the panel info from the room', () => {
   assert.deepEqual(main.info, { task: 'Fix the flaky test', steps: ['Read a.ts', 'Ran the suite'], where: 'r1', since: 1_000_000, live: true });
 });
 
+test('roomToAgents carries the registered flag only when the server sends it as true', () => {
+  assert.equal(roomToAgents(room({ registered: true })).main.info.registered, true);
+  for (const registered of [undefined, false, 'yes', 1]) assert.equal('registered' in roomToAgents(room({ registered })).main.info, false, String(registered));
+});
+
 test('roomToAgents carries the project (scratch when the kind has none) and the kind, subagents included', () => {
   const sub = [{ id: 'a', type: 'Explore', model: 'haiku' }];
   const code = roomToAgents(room({ project: 'webshop', kind: 'code', subagents: sub }));
@@ -101,7 +106,7 @@ test('subagents become slot agents labeled "<room> ↳ <type>" with their model 
 });
 
 test('a blocked question room yields read-only options and no answer controls', () => {
-  const { main } = roomToAgents(room({ state: 'blocked', block: QUESTION }));
+  const { main } = roomToAgents(room({ state: 'blocked', block: QUESTION, registered: true }));
   const m = panelModel({ ...main, look: { model: main.model } }, 'en', 1_000_000);
   assert.equal(m.block.readOnly, true);
   assert.equal(m.block.reason, null, 'the questions carry the text; detail is only a clipped copy of the first');
@@ -125,7 +130,7 @@ test('a blocked question room yields read-only options and no answer controls', 
 });
 
 test('a permission block shows the tool and the raw detail', () => {
-  const { main } = roomToAgents(room({ state: 'blocked', block: { kind: 'permission', tool: 'Bash', detail: 'rm -rf `pwd`/build' } }));
+  const { main } = roomToAgents(room({ state: 'blocked', block: { kind: 'permission', tool: 'Bash', detail: 'rm -rf `pwd`/build' }, registered: true }));
   const m = panelModel({ ...main, look: { model: main.model } }, 'pt-BR', 1_000_000);
   assert.equal(m.block.intro, 'Pedindo permissão pra usar Bash');
   assert.equal(m.block.note, 'Responda no terminal da sala');

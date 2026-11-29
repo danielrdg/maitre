@@ -13,7 +13,7 @@ The starting point is firstmate, which the author uses day to day. maître makes
 - **One room per topic.** firstmate is built around a single liaison: you talk only to the first mate ([README](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/README.md?plain=1#L44)). maître gives each topic its own room, so unrelated requests never share a context.
 - **Cleanup on idle time.** firstmate tears a task down after it ships or reports, refusing dirty worktrees and unlanded work ([architecture](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/docs/architecture.md?plain=1#L469)). maître keeps that never-lose-work rule and also closes rooms that sit idle with nothing pending.
 - **A small, typed core.** At firstmate commit `64254de4`, the shell scripts under [`bin/`](https://github.com/kunchenguid/firstmate/tree/64254de47a2989add6412949e98c36e3964b24aa/bin) total about 145 thousand lines, and `AGENTS.md`, imported by `CLAUDE.md` ([CLAUDE.md](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/CLAUDE.md?plain=1#L2)), is about 7,350 words. maître aims for a TypeScript core with unit tests and a reception contract capped at 1,500 words.
-- **Routing that learns.** firstmate documents dispatch profiles and an optional typed resolver ([architecture](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/docs/architecture.md?plain=1#L367-L371)). maître records each room's outcome and feeds it back to the router.
+- **Routing that learns.** firstmate documents dispatch profiles and an optional typed resolver ([architecture](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/docs/architecture.md?plain=1#L367-L371)). maître records each room's outcome and shows it with `maitre stats`; suggestions for the routing table come later, and nothing rewrites the table by itself.
 
 maître has to be simple to open (one command), keep each conversation in its own place with an automatic name, save tokens by routing the right model per task, clean up what is no longer needed without asking, and show all of it in a lounge that is pretty, light and alive, something you can leave open all day.
 
@@ -25,7 +25,7 @@ The repo is a product for other people too. Whoever clones it must get a complet
 - `maitre` in a terminal opens everything: herdr in the `maitre` session, the reception and the lounge.
 - Every request goes through the reception, which sends it to an existing room or creates a new one, named after the topic.
 - The reception finds the project by itself from an index of repositories. It only asks when it is ambiguous.
-- Model routing per task, with outcomes recorded so routing improves with use.
+- Model routing per task, with each room's outcome recorded so the table can be tuned with evidence.
 - Automatic cleanup: a room idle for 4 h with nothing pending closes on its own and leaves minutes.
 - A real-time lounge that shows states, alerts when someone needs the user, and lets the user answer right there.
 - Anyone clones, runs `./setup` (or `maitre setup`), says where their repos live and starts using it. Everything personal (state, memory, local config) stays out of git.
@@ -168,7 +168,7 @@ A was chosen.
 ### 6.2 Life of a request
 
 1. The user writes in the reception.
-2. The reception runs `maitre route "<request>"`. The router is a short Haiku call (`claude -p --model haiku`, JSON output, with flags that cut inherited context; see spike 0) with four inputs: the project index, the open rooms (name and one-line summary), recent minutes from the vault, and the routing outcome summary. It returns `{project, room: existing|new, name, task_type, has_code, confidence, question?}`. Haiku **does not pick the model**: code maps `task_type` to a model with the table in section 6.3.
+2. The reception runs `maitre route "<request>"`. The router is a short Haiku call (`claude -p --model haiku`, JSON output, with flags that cut inherited context; see spike 0) with three inputs: the project index, the open rooms (name and one-line summary), and recent minutes from the vault. It returns `{project, room: existing|new, name, task_type, has_code, confidence, question?}`. Haiku **does not pick the model**: code maps `task_type` to a model with the table in section 6.3.
 3. When `question` is set (ambiguous), the reception asks the user and routes again.
 4. If the room exists: `maitre room send <room> "<request>"` delivers the text via `herdr agent prompt`.
 5. If the room is new: `maitre room open`.
@@ -186,7 +186,10 @@ The reception's context grows only with these short exchanges. It can be restart
 
 - **Base table** in `config/routing.json`: task type to model, applied by code.
 - **Inside the room:** reading and gathering go to a Haiku subagent. Fable is the advisor: it uses the account's advisor tool if available, otherwise a subagent with `model: fable`.
-- **Learning:** each room records, when it closes, the initial model, model switches, tokens, duration, whether it had to redo work, and the outcome (merged, abandoned). `maitre stats` summarizes this. The summary goes into the router's prompt.
+- **Learning (M5b1, done):** each room records, when it closes, what its outcome line holds (§6.5): the task type and model, how it closed, its PR state, blocks, parks and wakes. `maitre stats [--days <n>]` (default 90) reads the file and prints three tables, `Routed`, `Opened by hand` and `Origin unknown` (the line has no origin: M5a lines, and rooms opened before M5b1 and closed after), one row per task type and model: rooms, code rooms, PRs, merged, closed, open, no PR, merge rate, no-PR share, parked share, median blocks and median minutes open. A row under 5 rooms shows its counts and `too few to read`; a task type the router guessed is marked `?`. Numbers only, no request text and no `--json`.
+  - **The router does not read it.** The earlier plan put a summary of outcomes into the router's prompt. The owner approved dropping it: the router picks only the task type, so a summary can only bend that choice, and that corrupts the data it is drawn from. `buildRouterPrompt` returns what it did before.
+  - **Not recorded yet:** tokens, model switches and redo are later.
+  - **Suggestions (M5b2):** an optional `routing.learn` for suggesting a table change from this record; nothing writes `config/routing.json`.
 - **Guarantee:** the router never downgrades the model of a room in progress unless the user asks.
 
 ### 6.4 States for the lounge
@@ -291,9 +294,12 @@ The key recipes come from the [M5a spike](spikes/2026-11-28-m5a-prompts.md) of t
 - **Rooms opened by hand** (`maitre room run`) are not registered, so the routes answer them `no room named …`: they are answered in their terminal. The lounge is told which rooms are registered (`registered: true` on a room it opened and has not closed), and only those get answer buttons, the Conversation tab and the message field; a hand-run room's block is shown read-only with a note saying why, and its desktop notification offers only Open lounge. A room the lounge has no record for yet, or only an earlier opening's closed one (`closedBy` set, with lines after its close: a name opened again keeps the old record until the new one is written), is not taken for hand-run while it is still starting (sent without a `kind`, for up to 10 s from its first event, or from when a record it had goes missing; a room maître opens gets its `room.json` in that window): its panel shows its block read-only without the hand-run note, and its desktop notification waits, so a block raised then is notified once, with buttons, when the record lands, or with Open lounge only once the 10 s are over. Its panel has no Open in terminal button either: the terminal route finds a room's tab from its record, and a hand-run room has none (it runs in whatever terminal the user started it in, herdr or not), so a note says so instead. Nothing in its events names a pane the route could trust.
 - **Permissions for other tools** (WebFetch, MultiEdit, NotebookEdit, an MCP tool, …) are shown read-only, with Open in terminal in a registered room: the panel offers Yes and No only for Bash, Edit and Write, the tools the route answers.
 - **Outcome record.**
-  - Every close path (the janitor, `maitre room close`, a merged or closed PR) appends one line to `state/outcomes.jsonl`, opened for append with mode 0600.
+  - Every close path (the janitor, `maitre room close`, a merged or closed PR) appends one line to `state/outcomes.jsonl`, opened for append with mode 0600 and `O_NOFOLLOW`, through one shared appender. A line over 2 KB is refused. Past 1 MB the file is renamed to `outcomes.jsonl.1` under a lock (the older `.1` is deleted), so it holds about 1,700 to 3,400 lines; while another process holds the lock, the line goes to the current file. A failed append is a warning, never a failed close.
+  - The v2 line adds `v: 2`, `typeGuessed`, `tableModel` (the table's model, which can differ from the model the room ran on), `via` (`route` or `hand`; `null` for a room opened before M5b1), `closedFinalAt`, `closedHow` (`hand`, `idle`, `stopped`, `merged` or `pr-closed`), `lastEventAt`, `parks`, `wakes`, `parkedMs`, `resumedGapMs` and `stoppedAtCloseMs`. It holds no request text, transcript, branch or PR link. M5a's v1 lines stay readable.
+  - The update line: a closed code room's PR is followed for 14 days after its final close (about every 15 minutes, with no lounge event, notice or auto-wake; 10 failed `gh` or `git` calls end it, and so does a merge), and each change of state appends `{v: 2, update: "pr", room, createdAt, pr, prSeenAt}`. The reader joins it to its close by room and `createdAt`; the newest one wins. A room with no PR on file has one looked up by branch.
+  - The reader takes at most the newest 1.5 MiB of each of `outcomes.jsonl` and its `.1`, skips lines over 4 KB or malformed, and counts what it skipped.
   - The fields are `room`, `project`, `kind`, `taskType`, `model`, `createdAt`, `closedAt`, `closedBy`, `pr` and `blocks`, the number of blocks in the room's `events.jsonl` during this opening of the room (a reopened name keeps its folder and the lines of earlier openings), maître's own starting notes left out. An opening's first lines can come up to a minute before its record is written (its tab's start and the folder-trust wait), or after it, so its blocks are counted from a minute before the record's `createdAt`, and after its last `SessionStart` or starting note in that minute; wakes are included.
-  - M5b will read it.
+  - `maitre stats` reads it (§6.3). The router does not.
 
 ### 6.6 Janitor
 
@@ -453,7 +459,7 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
 |---|---|---|
 | Who you talk to | One liaison, the first mate, which dispatches and supervises the crew ([README](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/README.md?plain=1#L44)) | A reception that sends each topic to its own named room; any room can be talked to directly (M2a) |
 | Cleaning up | Teardown after a task ships or reports, refusing dirty worktrees and unlanded work ([architecture](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/docs/architecture.md?plain=1#L469)) | The same never-lose-work rule, plus a janitor that closes rooms idle for 4 h with nothing pending and writes minutes (M3a) |
-| Choosing a model | A static crew harness or dispatch profiles, with an optional typed resolver ([architecture](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/docs/architecture.md?plain=1#L367-L371)) | A routing table applied by code, with each room's outcome fed back to the router (M2a, M5) |
+| Choosing a model | A static crew harness or dispatch profiles, with an optional typed resolver ([architecture](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/docs/architecture.md?plain=1#L367-L371)) | A routing table applied by code, with each room's outcome recorded and shown by `maitre stats` (M2a, M5b1); tokens, model switches and redo are later |
 | Always-loaded instructions | `AGENTS.md`, imported by `CLAUDE.md` ([CLAUDE.md](https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/CLAUDE.md?plain=1#L2)): about 7,350 words | A reception contract capped at 1,500 words (M2a) |
 | Watching the agents | The session backend's panes; shipmate, a separate project, adds a dashboard refreshed every 30 seconds where you can also answer decisions and queue tasks ([shipmate](https://github.com/bpsanti/shipmate/blob/78f90de2cb78f00cf482326ba9a15ef9ef229439/README.md?plain=1#L7-L8)) | A built-in lounge updated live over SSE (M1) |
 
@@ -472,7 +478,8 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
 - **M4 · Building (done):** the facade, a themed floor per project with its theme button and `projects.<name>.theme`, the lobby + terrace, the elevator and the multi-project demo (§6.8, §7.1).
 - **M5 · Answer from the lounge, and routing that learns**, split in two by the owner on 28-11-2026:
   - **M5a · Answer from the lounge (done):** panel answers to a single question, to a Bash, Edit or Write permission ("Yes, this time" and "No" only) and to declared blocks, each one sent only after the prompt on screen is matched; the conversation tab and the message field; desktop notifications with buttons; and the outcome record on every close (§6.5, §6.8.1, §7.1).
-  - **M5b · Routing that learns:** the router reads a short, bounded summary of `state/outcomes.jsonl` per task type inside its data fence; an optional `routing.learn` lets maître suggest a table change; nothing rewrites `config/routing.json` on its own.
+  - **M5b1 · The record (done):** the v2 outcome line, the 14-day PR follow-up, the rotation at 1 MB, and `maitre stats [--days <n>]` (§6.3, §6.5). The router's prompt is unchanged.
+  - **M5b2 · Suggestions:** an optional `routing.learn` lets maître suggest a table change from the record; nothing writes `config/routing.json`.
 
 ## 7.1 Designer's decisions (open to review)
 
@@ -543,7 +550,7 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
   - The block carries the tool's input, filtered and capped at 4 KB: the Bash command, Edit's `old_string`/`new_string`, Write's content.
   - An input cut at the cap offers no approve button, only "No" and "Open in terminal".
   - To make room for it, the hook keeps up to 4096 bytes of `tool_input` for `PreToolUse` and `PermissionRequest` only, so those two event lines grow (R43).
-- **The outcome record starts in M5a.** One line per close, on every close path, with `blocks` counted at close. maître's own starting notes are not counted. Parked and woken counts are left to M5b.
+- **The outcome record starts in M5a.** One line per close, on every close path, with `blocks` counted at close. maître's own starting notes are not counted. Parked and woken counts arrived with M5b1 (§6.5).
 - **Free text uses `herdr pane send-text`.** herdr has no `agent send-text`.
 - **A "No" from the lounge rests the room** (R44). `MaitreAnswered {choice: "no"}` on a permission sends the room to `ready` at the bar, because the denial fires no hook that would.
 - **Invisible characters.**

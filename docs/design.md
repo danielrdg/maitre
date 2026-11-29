@@ -267,7 +267,7 @@ The key recipes come from the [M5a spike](spikes/2026-11-28-m5a-prompts.md) of t
   - Every digit is read from the pane, never assumed: the option's digit, the first "Yes" for `yes-once`, and the row labelled `No` for `no`. A digit alone selects and confirms.
   - **Free text:**
     1. the digit of "Type something.";
-    2. a re-read that the field has focus;
+    2. a re-read that the field has focus and is empty: its row holds "Type something." alone, its own label, whatever its colour (the dark theme draws it dim while focused, other themes may not). A draft that reads exactly "Type something." is taken for the empty field; the text then lands after it, the step-4 re-read finds the field holding more than the text, and no Enter is pressed ("typed but not sent");
     3. `herdr pane send-text <pane> <text>`, with the text as an argv item;
     4. a re-read that the field holds the text;
     5. Enter.

@@ -262,6 +262,16 @@ test('a label wrapped onto a second row is never matched: the row could as well 
   assert.ok(!sameOptions(options, [BLOCK[0]!, { ...BLOCK[1]!, label, description: 'long label A natural, calming colour.' }, BLOCK[2]!]), 'nor a label ending at the edge');
 });
 
+test('freeTextField reads its own label on its row as the empty field, dim or in any colour', () => {
+  const pt = { question: 'Qual cor você prefere?', options: PT };
+  const focused = screen('ask-single-pt-type-focused');
+  assert.ok(focused.includes('\x1b[2mType something.'), 'the capture draws it dim');
+  for (const sgr of ['38;2;102;102;102', '90', '0']) {
+    assert.deepEqual(freeTextField(focused.replace('\x1b[2mType something.', `\x1b[${sgr}mType something.`)), { focused: true, typed: '', ...pt }, sgr);
+  }
+  assert.deepEqual(freeTextField(readFileSync(`${DIR}ask-single-pt-type-focused.txt`, 'utf8')), { focused: true, typed: '', ...pt }, 'no colour at all');
+});
+
 test('freeTextField tells the focused empty field, a typed draft and an unfocused field apart, with its question', () => {
   const pt = { question: 'Qual cor você prefere?', options: PT };
   assert.deepEqual(freeTextField(screen('ask-single-pt-type-focused')), { focused: true, typed: '', ...pt });

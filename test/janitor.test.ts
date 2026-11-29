@@ -1462,7 +1462,7 @@ function blocks(room: string, n: number): void {
 }
 
 // The full v2 line of a room opened through openRoom directly (no via, no table model), never parked.
-// `lastEventAt`: read before the close; the fake herdr's /exit writes a SessionEnd after it.
+// `lastEventAt`: as read before the close. The fake herdr's /exit writes no event, unlike a real Claude's SessionEnd.
 function outcomeOf(room: string, closedBy: 'janitor' | 'user', closedHow: string, pr: string | null, n: number, lastEventAt: number | undefined) {
   const rec = readRoom(room)!;
   return {
@@ -1504,6 +1504,20 @@ test('an idle close appends one outcome line with the blocks of its events, and 
   assert.equal(statSync(outcomesFile()).mode & 0o777, 0o600);
   await janitorTick();
   assert.equal(outcomes().length, 1);
+});
+
+test("an outcome line's lastEventAt is read before the tab closes: a SessionEnd written by the close does not count", async () => {
+  project();
+  await open('a', 'proj');
+  blocks('a', 1);
+  age('a', 5 * HOURS);
+  writeRoom({ ...readRoom('a')!, createdAt: readRoom('a')!.createdAt - 6 * HOURS });
+  const last = roomActivity('a').lastEventAt;
+  process.env.FAKE_CLAUDE_STDOUT = JSON.stringify({ type: 'result', is_error: false, result: SUMMARY });
+  const decisions = await forTests.janitorTick(process.env, { afterTabClosed: () => event('a', 'SessionEnd') });
+  assert.deepEqual(decisions, [{ room: 'a', decision: 'close', reasons: ['idle, nothing pending'] }]);
+  assert.ok(roomActivity('a').lastEventAt! > last!, 'the SessionEnd landed');
+  assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', 'idle', null, 2, last)]);
 });
 
 test("an outcome line counts only its own opening's blocks, not those of an earlier room of the same name", async () => {

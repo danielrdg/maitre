@@ -22,6 +22,7 @@ export interface RoomRecord {
   herdr?: { session: string; workspaceId: string; paneId: string };
   createdAt: number;
   closedAt?: number;
+  closedFinalAt?: number;
   closedBy?: 'janitor' | 'user';
   couch?: { since: number; reasons: string[] };
   // A room found not running with something pending: why the janitor leaves it alone (a dead room is

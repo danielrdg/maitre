@@ -1,4 +1,4 @@
-import { appendFileSync, chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { HookLine } from './events.js';
 import { tryFileLock } from './file-lock.js';
@@ -6,7 +6,7 @@ import { maitreHome, roomDir, roomSlug } from './paths.js';
 import type { PrState } from './pr-state.js';
 import { MODEL } from './room-open.js';
 import { isStartingNote } from './room-state.js';
-import { tallyOf, type RoomRecord } from './rooms.js';
+import { addTally, tallyOf, type RoomRecord } from './rooms.js';
 import { isTaskType } from './task-types.js';
 
 export const OUTCOMES = {
@@ -103,24 +103,15 @@ export function countBlocks(room: string, env: NodeJS.ProcessEnv = process.env, 
   return count;
 }
 
-// One line per closed room. `rec` is the record as its close wrote it (closedAt and closedBy set).
-export function appendOutcome(rec: RoomRecord, extra: { pr: string | null; blocks: number }, env: NodeJS.ProcessEnv = process.env): void {
-  const line = {
-    room: rec.room,
-    project: typeof rec.project === 'string' ? rec.project : null,
-    kind: rec.kind,
-    taskType: typeof rec.taskType === 'string' ? rec.taskType : null,
-    model: rec.model,
-    createdAt: rec.createdAt,
-    closedAt: rec.closedAt,
-    closedBy: rec.closedBy,
-    pr: extra.pr,
-    blocks: extra.blocks,
-  };
-  const file = outcomesFile(env);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  appendFileSync(file, JSON.stringify(line) + '\n', { mode: 0o600 });
-  chmodSync(file, 0o600);
+// The record as a close leaves it, and how long its Claude had been stopped: since its park, or since the
+// room was found dead.
+export function finalClose(fresh: RoomRecord, by: 'janitor' | 'user', now: number, stopped: boolean): { record: RoomRecord; stoppedAtCloseMs: number } {
+  const { seat, pending: _p, couch: _c, ...rest } = fresh;
+  const releasedAt = num(seat?.releasedAt);
+  let record: RoomRecord = { ...rest, closedAt: fresh.closedAt ?? now, closedFinalAt: now, closedBy: by };
+  if (releasedAt !== null) record = addTally(record, { parkedMs: now - releasedAt });
+  const since = releasedAt ?? num(fresh.closedAt) ?? now;
+  return { record, stoppedAtCloseMs: stopped ? Math.max(0, now - since) : 0 };
 }
 
 export type CloseHow = 'hand' | 'idle' | 'stopped' | 'merged' | 'pr-closed';

@@ -4,9 +4,9 @@ import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appendOutcome, appendOutcomeLine, buildCloseLine, buildUpdateLine, countBlocks, OUTCOMES, outcomesFile, type CloseFacts } from '../src/outcomes.js';
+import { appendOutcomeLine, buildCloseLine, buildUpdateLine, countBlocks, finalClose, OUTCOMES, outcomesFile, type CloseFacts } from '../src/outcomes.js';
 import { roomDir } from '../src/paths.js';
-import type { RoomRecord } from '../src/rooms.js';
+import { tallyOf, type RoomRecord } from '../src/rooms.js';
 
 function home(): { env: NodeJS.ProcessEnv; done: () => void } {
   const dir = mkdtempSync(join(tmpdir(), 'maitre-outcomes-'));
@@ -36,37 +36,37 @@ const lines = (env: NodeJS.ProcessEnv) =>
     .filter((l) => l !== '')
     .map((l) => JSON.parse(l) as Record<string, unknown>);
 
-test('appendOutcome writes one line with exactly the outcome fields, in state/outcomes.jsonl, mode 0600', () => {
-  const h = home();
-  try {
-    appendOutcome(REC, { pr: 'MERGED', blocks: 3 }, h.env);
-    assert.equal(outcomesFile(h.env), join(h.env.MAITRE_HOME!, 'state', 'outcomes.jsonl'));
-    assert.deepEqual(lines(h.env), [
-      { room: 'a', project: 'proj', kind: 'code', taskType: 'change', model: 'sonnet', createdAt: 1000, closedAt: 5000, closedBy: 'janitor', pr: 'MERGED', blocks: 3 },
-    ]);
-    assert.equal(statSync(outcomesFile(h.env)).mode & 0o777, 0o600);
+test('finalClose adds the final park and the stopped time, never negative', () => {
+  const now = 1_000_000;
+  const { closedAt: _a, closedBy: _b, ...open } = REC;
+  const fresh: RoomRecord = { ...open, pending: { since: 1, reasons: ['y'] }, seat: { releasedAt: now - 10, session: 's1' }, tally: { parks: 1, wakes: 0, parkedMs: 100, resumedGapMs: 0 } };
 
-    const { project: _p, taskType: _t, ...bare } = REC;
-    appendOutcome({ ...bare, taskType: undefined as unknown as string, kind: 'scratch', closedBy: 'user' }, { pr: null, blocks: 0 }, h.env);
-    const all = lines(h.env);
-    assert.equal(all.length, 2, 'appended, never rewritten');
-    assert.deepEqual(all[1], { room: 'a', project: null, kind: 'scratch', taskType: null, model: 'sonnet', createdAt: 1000, closedAt: 5000, closedBy: 'user', pr: null, blocks: 0 });
-  } finally {
-    h.done();
-  }
-});
+  const parked = finalClose(fresh, 'janitor', now, true);
+  assert.equal(parked.stoppedAtCloseMs, 10);
+  assert.equal(tallyOf(parked.record).parkedMs, 110);
+  assert.equal(tallyOf(parked.record).parks, 1);
+  assert.deepEqual(
+    [parked.record.seat, parked.record.pending, parked.record.couch, parked.record.closedAt, parked.record.closedFinalAt, parked.record.closedBy],
+    [undefined, undefined, undefined, now, now, 'janitor'],
+  );
+  assert.equal(parked.record.run, REC.run, 'every other field stays');
+  assert.equal(fresh.seat?.releasedAt, now - 10, 'pure: the record given is left as it was');
 
-test('an outcomes file left readable by others is made 0600 again', () => {
-  const h = home();
-  try {
-    mkdirSync(join(h.env.MAITRE_HOME!, 'state'), { recursive: true });
-    writeFileSync(outcomesFile(h.env), '');
-    chmodSync(outcomesFile(h.env), 0o644);
-    appendOutcome(REC, { pr: null, blocks: 0 }, h.env);
-    assert.equal(statSync(outcomesFile(h.env)).mode & 0o777, 0o600);
-  } finally {
-    h.done();
-  }
+  const dead = finalClose({ ...open, closedAt: now - 20 }, 'user', now, true);
+  assert.equal(dead.stoppedAtCloseMs, 20);
+  assert.equal(dead.record.closedAt, now - 20, 'an earlier closedAt is kept');
+  assert.equal(dead.record.closedFinalAt, now);
+  assert.equal(dead.record.closedBy, 'user');
+  assert.equal(tallyOf(dead.record).parkedMs, 0);
+
+  assert.equal(finalClose(open, 'janitor', now, true).stoppedAtCloseMs, 0, 'neither a seat nor a closedAt');
+  const running = finalClose(fresh, 'janitor', now, false);
+  assert.equal(running.stoppedAtCloseMs, 0, 'not stopped');
+  assert.equal(tallyOf(running.record).parkedMs, 110);
+
+  const ahead = finalClose({ ...open, seat: { releasedAt: now + 5, session: 's1' } }, 'janitor', now, true);
+  assert.equal(ahead.stoppedAtCloseMs, 0);
+  assert.equal(tallyOf(ahead.record).parkedMs, 0);
 });
 
 test("countBlocks counts permission requests and the room's own blocked statuses, not maître's notes", () => {

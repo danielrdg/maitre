@@ -861,7 +861,7 @@ export async function closeRoomTab(
   rec: RoomRecord,
   env: NodeJS.ProcessEnv = process.env,
   opts: { exitTimeoutMs?: number; by?: 'janitor' | 'user' } = {},
-): Promise<void> {
+): Promise<RoomLiveness> {
   await ensureServer(env);
   const workspaces = await listWorkspaces();
   const live = await probeRoom(rec, workspaces, env);
@@ -881,6 +881,7 @@ export async function closeRoomTab(
     }
   }
   await closeRoomTabs(rec, workspaces);
+  return live;
 }
 
 // For a close by hand, before its minutes are written: the same input check closeRoomTab makes again.

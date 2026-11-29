@@ -4,6 +4,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { roomActivity } from '../src/activity.js';
 import { closingFile, isClosing, processStart, releaseClosing, takeClosing } from '../src/closing.js';
 import { closeRoom, closeWithMinutes, forTests, janitorLog, janitorTick } from '../src/janitor.js';
 import { writeMinutes } from '../src/minutes.js';
@@ -14,6 +15,7 @@ import { writeIndex, type Project } from '../src/projects.js';
 import { checkInput, closeRoomTab, openRoom, sendToRoom } from '../src/room-open.js';
 import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { openingFile } from '../src/queue.js';
+import { park } from '../src/seats.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
@@ -1459,9 +1461,33 @@ function blocks(room: string, n: number): void {
   event(room, 'Stop', { transcript: transcript() });
 }
 
-function outcomeOf(room: string, closedBy: 'janitor' | 'user', pr: string | null, n: number) {
+// The full v2 line of a room opened through openRoom directly (no via, no table model), never parked.
+// `lastEventAt`: read before the close; the fake herdr's /exit writes a SessionEnd after it.
+function outcomeOf(room: string, closedBy: 'janitor' | 'user', closedHow: string, pr: string | null, n: number, lastEventAt: number | undefined) {
   const rec = readRoom(room)!;
-  return { room, project: 'proj', kind: 'code', taskType: 'change', model: 'sonnet', createdAt: rec.createdAt, closedAt: rec.closedAt, closedBy, pr, blocks: n };
+  return {
+    v: 2,
+    room,
+    project: 'proj',
+    kind: 'code',
+    taskType: 'change',
+    model: 'sonnet',
+    tableModel: null,
+    via: null,
+    createdAt: rec.createdAt,
+    closedAt: rec.closedAt,
+    closedFinalAt: rec.closedFinalAt,
+    closedBy,
+    closedHow,
+    lastEventAt,
+    pr,
+    blocks: n,
+    parks: 0,
+    wakes: 0,
+    parkedMs: 0,
+    resumedGapMs: 0,
+    stoppedAtCloseMs: 0,
+  };
 }
 
 test('an idle close appends one outcome line with the blocks of its events, and a later tick none', async () => {
@@ -1471,9 +1497,10 @@ test('an idle close appends one outcome line with the blocks of its events, and 
   age('a', 5 * HOURS);
   // Opened before its lines, which age() moved back in time.
   writeRoom({ ...readRoom('a')!, createdAt: readRoom('a')!.createdAt - 6 * HOURS });
+  const last = roomActivity('a').lastEventAt;
   process.env.FAKE_CLAUDE_STDOUT = JSON.stringify({ type: 'result', is_error: false, result: SUMMARY });
   assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: ['idle, nothing pending'] }]);
-  assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', null, 3)]);
+  assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', 'idle', null, 3, last)]);
   assert.equal(statSync(outcomesFile()).mode & 0o777, 0o600);
   await janitorTick();
   assert.equal(outcomes().length, 1);
@@ -1487,16 +1514,18 @@ test("an outcome line counts only its own opening's blocks, not those of an earl
   event('a', 'MaitreExit', {}, 30);
   await open('a', 'proj');
   blocks('a', 1);
+  const last = roomActivity('a').lastEventAt;
   await closeRoom('a', process.env, { exitTimeoutMs: 2000 });
-  assert.deepEqual(outcomes(), [outcomeOf('a', 'user', null, 2)]);
+  assert.deepEqual(outcomes(), [outcomeOf('a', 'user', 'hand', null, 2, last)]);
 });
 
 test('a close by hand appends one outcome line; closing the closed room again appends none', async () => {
   project();
   await open('a', 'proj');
   blocks('a', 1);
+  const last = roomActivity('a').lastEventAt;
   await closeRoom('a', process.env, { exitTimeoutMs: 2000 });
-  assert.deepEqual(outcomes(), [outcomeOf('a', 'user', null, 2)]);
+  assert.deepEqual(outcomes(), [outcomeOf('a', 'user', 'hand', null, 2, last)]);
   await closeRoom('a', process.env, { exitTimeoutMs: 200 });
   assert.equal(outcomes().length, 1);
 });
@@ -1507,11 +1536,64 @@ test('a merged or a closed PR closes its room with the PR state in the outcome l
   const b = await open('b', 'proj');
   pr(a, { state: 'MERGED', dance: { until: Date.now() - 1 } });
   pr(b, { state: 'CLOSED' });
+  const last = { a: roomActivity('a').lastEventAt, b: roomActivity('b').lastEventAt };
   assert.deepEqual(await janitorTick(), [
     { room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] },
     { room: 'b', decision: 'close', reasons: [`PR closed without merge: ${PR_URL}`] },
   ]);
-  assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', 'MERGED', 0), outcomeOf('b', 'janitor', 'CLOSED', 0)]);
+  assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', 'merged', 'MERGED', 0, last.a), outcomeOf('b', 'janitor', 'pr-closed', 'CLOSED', 0, last.b)]);
+});
+
+test('closedHow is stopped for a dead room, and for one whose folder is gone', async () => {
+  project();
+  await open('a', 'proj');
+  age('a', 5 * HOURS);
+  killTabs();
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: ['not running, nothing pending'] }]);
+  const b = await open('b', 'proj');
+  age('b', 5 * HOURS);
+  rmSync(b.dir, { recursive: true });
+  killTabs();
+  assert.deepEqual(await janitorTick(), [{ room: 'b', decision: 'close', reasons: ['not running, its folder is already gone'] }]);
+  const lines = outcomes();
+  assert.deepEqual(lines.map((l) => [l.room, l.closedBy, l.closedHow]), [['a', 'janitor', 'stopped'], ['b', 'janitor', 'stopped']]);
+  for (const l of lines) assert.equal(l.stoppedAtCloseMs, l.closedFinalAt - l.closedAt, 'stopped since the tick found it dead');
+});
+
+test("closedFinalAt is the close's own time, even when closedAt was stamped days earlier", async () => {
+  project();
+  await open('a', 'proj');
+  age('a', 5 * HOURS);
+  killTabs();
+  const closedAt = Date.now() - 3 * 24 * HOURS;
+  writeRoom({ ...readRoom('a')!, closedAt });
+  const before = Date.now();
+  assert.equal((await janitorTick())[0].decision, 'close');
+  const [line] = outcomes();
+  assert.equal(line.closedAt, closedAt);
+  assert.ok(line.closedFinalAt >= before);
+  assert.equal(readRoom('a')!.closedFinalAt, line.closedFinalAt);
+  assert.ok(line.stoppedAtCloseMs >= 3 * 24 * HOURS);
+  assert.equal(line.closedHow, 'stopped');
+});
+
+test('park, merge, then a janitor close while parked', async () => {
+  project();
+  const a = await open('a', 'proj');
+  pr(a);
+  assert.deepEqual(await park(a, process.env, { now: () => Date.now() + HOURS, releaseMs: 1 }), { result: 'parked', reason: 'parked' });
+  const releasedAt = readRoom('a')!.seat!.releasedAt;
+  const last = roomActivity('a').lastEventAt;
+  pr(a, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] }]);
+  const [line] = outcomes();
+  assert.equal(line.closedHow, 'merged');
+  assert.equal(line.parks, 1);
+  assert.ok(line.parkedMs > 0);
+  assert.equal(line.parkedMs, line.stoppedAtCloseMs);
+  assert.equal(line.parkedMs, line.closedFinalAt - releasedAt);
+  assert.equal(line.lastEventAt, last);
+  assert.equal(readRoom('a')!.seat, undefined);
 });
 
 test('an outcome that cannot be written never stops the close', async () => {

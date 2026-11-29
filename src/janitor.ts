@@ -9,7 +9,7 @@ import { tryFileLock } from './file-lock.js';
 import { warnOnce } from './floors.js';
 import { ensureServer, herdrSession, listWorkspaces } from './herdr.js';
 import { writeMinutes } from './minutes.js';
-import { appendOutcome, countBlocks } from './outcomes.js';
+import { appendOutcomeLine, buildCloseLine, countBlocks, finalClose, type CloseFacts, type CloseHow } from './outcomes.js';
 import { maitreHome, roomSlug } from './paths.js';
 import { checkPending } from './pending.js';
 import { roomPr, type PrState } from './pr-state.js';
@@ -36,6 +36,8 @@ export interface CloseDeps {
   ignoredGone?: string[];
   // Why the janitor closes the room, for its minutes (a merged or closed PR).
   why?: string;
+  // How the room came to close, for its outcome line; by default, by hand or idle.
+  cause?: CloseHow;
   exitTimeoutMs?: number;
   writeMinutes?: typeof writeMinutes;
   heartbeatMs?: number;
@@ -180,7 +182,7 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
       if ((now.lastEventAt ?? -Infinity) > (snapshot.lastEventAt ?? -Infinity) || !sameRoom(readRoom(room, env), rec)) throw new RoomBecameActive(room);
     }
     stillMine();
-    await closeRoomTab(rec, env, { exitTimeoutMs: deps.exitTimeoutMs, by });
+    const stopped = (await closeRoomTab(rec, env, { exitTimeoutMs: deps.exitTimeoutMs, by })) === 'not running';
     tabClosed = true;
     await hooks.afterTabClosed?.();
 
@@ -216,15 +218,18 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
 
     stillMine();
     let closesNow = false;
+    let stoppedAtCloseMs = 0;
     const closed = patchRoom(
       rec,
       (fresh) => {
         closesNow = fresh.closedBy === undefined;
-        return { ...withoutSeat(withoutPending(withoutCouch(fresh))), closedAt: fresh.closedAt ?? Date.now(), closedBy: by };
+        const f = finalClose(fresh, by, Date.now(), stopped);
+        stoppedAtCloseMs = f.stoppedAtCloseMs;
+        return f.record;
       },
       env,
     );
-    if (closesNow) recordOutcome(closed, env);
+    if (closesNow) recordOutcome(closed, { closedHow: deps.cause ?? (janitor ? 'idle' : 'hand'), lastEventAt: snapshot.lastEventAt, stoppedAtCloseMs }, env);
     return { minutes, worktreeRemoved, notes };
   } catch (err) {
     // Before the tab closed the room is not closed: its minutes go, unless another closer took the marker
@@ -244,10 +249,10 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
 }
 
 // Never stops the close it records: the room is closed by now.
-function recordOutcome(rec: RoomRecord, env: NodeJS.ProcessEnv): void {
+function recordOutcome(rec: RoomRecord, facts: Pick<CloseFacts, 'closedHow' | 'lastEventAt' | 'stoppedAtCloseMs'>, env: NodeJS.ProcessEnv): void {
   try {
     const pr = rec.kind === 'code' ? (roomPr(rec, env)?.state ?? null) : null;
-    appendOutcome(rec, { pr, blocks: countBlocks(rec.room, env, rec.createdAt) }, env);
+    appendOutcomeLine(buildCloseLine(rec, { ...facts, closedFinalAt: rec.closedFinalAt!, pr, blocks: countBlocks(rec.room, env, rec.createdAt) }), env);
   } catch (err) {
     warnOnce(`could not record the outcome of ${rec.room}: ${message(err)}`);
   }
@@ -307,7 +312,7 @@ async function closeOpen(
   opts.writing?.();
   let r: ClosedRoom | CloseSkipped;
   try {
-    r = await closeWithMinutes(rec, 'user', env, { exitTimeoutMs: opts.exitTimeoutMs });
+    r = await closeWithMinutes(rec, 'user', env, { exitTimeoutMs: opts.exitTimeoutMs, cause: 'hand' });
   } catch (err) {
     if (err instanceof ClosingTakenOver) logDecision({ room: slug, decision: 'error', reasons: ['closed by hand: another closer took over its close'] }, env);
     throw err;
@@ -415,7 +420,7 @@ const SKIPPED: Record<CloseSkipped, string> = { busy: 'being closed', opening: '
 
 // The pending check, then the close. `why` is the decision's reason and, with `minutes`, the minutes' too.
 // undefined: something is pending and the room may give up its seat (its couch is written all the same).
-async function closeIfClean(s: Seen, t: Tick, why: string, opts: { waitDead: boolean; minutes?: string }): Promise<JanitorDecision | undefined> {
+async function closeIfClean(s: Seen, t: Tick, why: string, opts: { waitDead: boolean; minutes?: string; cause?: CloseHow }): Promise<JanitorDecision | undefined> {
   const { env, dryRun } = t;
   const { running, activity, marker, notes } = s;
   let rec = s.rec;
@@ -450,7 +455,8 @@ async function closeIfClean(s: Seen, t: Tick, why: string, opts: { waitDead: boo
 
   let r: ClosedRoom | CloseSkipped;
   try {
-    r = await closeWith(rec, 'janitor', env, { ...t.close, activity, ignoredGone, ...(opts.minutes !== undefined ? { why: opts.minutes } : {}) }, t.hooks);
+    const cause = opts.cause ?? (running ? 'idle' : 'stopped');
+    r = await closeWith(rec, 'janitor', env, { ...t.close, activity, ignoredGone, cause, ...(opts.minutes !== undefined ? { why: opts.minutes } : {}) }, t.hooks);
   } catch (err) {
     if (err instanceof RoomBecameActive || (err instanceof CloseStopped && err.kind === 'active')) return out('skip', [...notes, 'room became active']);
     if (err instanceof CloseStopped) return running ? couch(rec, t, notes, [err.reason]) : out('skip', [...notes, err.reason]);
@@ -469,7 +475,8 @@ async function prEnded(s: Seen, pr: PrState, t: Tick): Promise<JanitorDecision |
   if (pr.state === 'MERGED' && pr.dance !== undefined && t.now < pr.dance.until) return out('skip', [...notes, 'dancing']);
   if (running && (live !== 'idle' || !RESTING.has(activity.state))) return out('skip', [...notes, 'not idle']);
   const label = pr.state === 'MERGED' ? 'PR merged' : 'PR closed without merge';
-  return closeIfClean(s, t, `${label}: ${pr.url}`, { waitDead: rec.seat === undefined, minutes: `${label}: ${pr.url}` });
+  const cause = pr.state === 'MERGED' ? 'merged' : 'pr-closed';
+  return closeIfClean(s, t, `${label}: ${pr.url}`, { waitDead: rec.seat === undefined, minutes: `${label}: ${pr.url}`, cause });
 }
 
 async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {

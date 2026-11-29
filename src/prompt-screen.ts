@@ -94,7 +94,9 @@ const bare = (s: string): string => s.replace(/\s+/g, '');
 const inOrder = (digits: string[]): boolean => digits.every((d, k) => d === String(k + 1));
 // The most columns s can take: a character outside ASCII may be drawn two wide.
 const cols = (s: string): number => [...s].reduce((n, ch) => n + (ch.codePointAt(0)! < 0x80 ? 1 : 2), 0);
-const fitsAfter = (row: string, next: string, width: number): boolean => cols(row) + 1 + cols(next.trim().split(/\s+/)[0]!) <= width - WRAP_MARGIN;
+// Words end at U+0020 only: a wrapper may keep a no-break or other space inside the word it moves.
+const fitsAfter = (row: string, next: string, width: number): boolean =>
+  cols(row.replace(/ +$/, '')) + 1 + cols(next.replace(/^ +/, '').split(' ')[0]!) <= width - WRAP_MARGIN;
 
 function rowsOf(screen: string): Row[] {
   return screen.split('\n').map((l) => {
@@ -241,7 +243,7 @@ function question(rows: Row[], b: Box): Parsed | undefined {
   const options = groups.slice(0, -1).map((g) => ({
     digit: g.m[2]!,
     rows: [(g.m[3] ?? '').trim(), ...g.sub.map((r) => r.text.trim())],
-    fits: g.sub.length === 0 || fitsAfter(rows[g.at]!.text, g.sub[0]!.text, width),
+    fits: g.sub.length === 0 || fitsAfter(plainOf(rows[g.at]!.cells), plainOf(g.sub[0]!.cells), width),
   }));
   if (options.some((o) => o.rows[0] === '' || /^\[[ ✔]\]/.test(o.rows[0]!))) return undefined;
 

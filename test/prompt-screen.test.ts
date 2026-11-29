@@ -187,6 +187,18 @@ test("a label row that ends near the box's edge leaves its next row unread", () 
   assert.equal(optionsOf(drawn(`Red ${'é'.repeat(37)}`, 'wine'))[0]!.fits, true);
 });
 
+test('the next word is measured up to a plain space only: a no-break or other space does not end it', () => {
+  for (const sp of ['\u00a0', '\u3000', '\u2007', '\u202f']) {
+    const s = drawn('Red', `wine${sp}${'y'.repeat(85)}`);
+    assert.equal(optionsOf(s)[0]!.rows[1], `wine${sp}${'y'.repeat(85)}`);
+    assert.equal(optionsOf(s)[0]!.fits, false, JSON.stringify(sp));
+  }
+  assert.equal(optionsOf(drawn('Red', `wine ${'y'.repeat(85)}`))[0]!.fits, true, 'a plain space ends it');
+  // The label row is measured with any trailing space other than U+0020 still in it.
+  assert.equal(optionsOf(drawn(`Red ${'a'.repeat(74)}`, 'wine'))[0]!.fits, true);
+  assert.equal(optionsOf(drawn(`Red ${'a'.repeat(74)}\u3000`, 'wine'))[0]!.fits, false);
+});
+
 const rows = (s: string): string[] => s.split('\n');
 
 test('the feedback survey is never a prompt, alone or under one', () => {

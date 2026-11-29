@@ -12,6 +12,7 @@ import { writeIndex, type Project } from '../src/projects.js';
 import { closeRoom } from '../src/janitor.js';
 import { closingFile, releaseClosing, takeClosing } from '../src/closing.js';
 import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
+import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
@@ -173,6 +174,21 @@ test('maitre room open of a worktree room prints the warning and the trust quest
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, 'opened x in proj on opus — answer the folder-trust question in its tab\n');
   assert.equal(r.stderr, 'maitre: warning: reopened existing worktree on maitre/x\n');
+});
+
+test("maitre room open records via hand, the table's model for a known type, null for any other", () => {
+  const known = cli(['room', 'open', 'k', '--model', 'haiku', '--task', 'change', '--brief', 'b']);
+  assert.equal(known.status, 0, known.stderr);
+  const a = readRoom('k');
+  assert.equal(a?.via, 'hand');
+  assert.equal(a?.tableModel, modelFor('change'));
+  assert.ok(!('typeGuessed' in a!));
+  const other = cli(['room', 'open', 'o', '--model', 'haiku', '--task', 'refactor', '--brief', 'b']);
+  assert.equal(other.status, 0, other.stderr);
+  const b = readRoom('o');
+  assert.equal(b?.via, 'hand');
+  assert.equal(b?.tableModel, null);
+  assert.ok(!('typeGuessed' in b!));
 });
 
 test('an unresolved trust dialog still registers the room and rings the lounge', async () => {

@@ -116,6 +116,33 @@ test('parseRoute accepts the claude envelope or bare JSON and picks the model fr
   assert.equal(parseRoute(envelope('```json\n' + JSON.stringify(NEW_ROOM) + '\n```'), PROJECTS, []).model, 'opus');
 });
 
+test("parseRoute flags a coerced task type with typeGuessed, and only then", () => {
+  const guessed = parseRoute(JSON.stringify({ ...NEW_ROOM, taskType: 'mystery' }), PROJECTS, []);
+  assert.equal(guessed.typeGuessed, true);
+  assert.equal(guessed.taskType, 'change');
+  assert.equal(guessed.model, 'sonnet');
+  const valid = parseRoute(JSON.stringify(NEW_ROOM), PROJECTS, []);
+  assert.ok(!('typeGuessed' in valid));
+});
+
+test("a routed open records via route and the route's model as tableModel", async () => {
+  writeIndex(PROJECTS);
+  writeRequest(21, 'build the thing');
+  mkdirSync(join(sb.home, 'reception', 'routes'), { recursive: true });
+  const stored = { project: null, room: { kind: 'new', name: 'built' }, taskType: 'build', model: 'opus', hasCode: true, confidence: 0.9 };
+  writeFileSync(routeFile(21), JSON.stringify({ route: stored, requestIds: ['21'] }));
+  await dispatchRouteDetailed('21', process.env, { confirmMs: 300 });
+  const rec = readRoom('built');
+  assert.equal(rec?.via, 'route');
+  assert.equal(rec?.tableModel, 'opus');
+  assert.ok(!('typeGuessed' in rec!));
+
+  writeRequest(22, 'guess the thing');
+  writeFileSync(routeFile(22), JSON.stringify({ route: { ...stored, room: { kind: 'new', name: 'guessed' }, typeGuessed: true }, requestIds: ['22'] }));
+  await dispatchRouteDetailed('22', process.env, { confirmMs: 300 });
+  assert.equal(readRoom('guessed')?.typeGuessed, true);
+});
+
 test('modelFor maps each task type and falls back to sonnet', () => {
   assert.deepEqual(['simple', 'explore', 'change', 'build', 'decide'].map((t) => modelFor(t)), ['haiku', 'sonnet', 'sonnet', 'opus', 'opus']);
   assert.equal(modelFor('mystery'), 'sonnet');

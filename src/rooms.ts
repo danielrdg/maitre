@@ -30,6 +30,9 @@ export interface RoomRecord {
   // Set on every open since rooms could be woken, and on a room found running: a room closed by hand
   // before M3a has only closedAt, like one whose Claude died, and is never offered for waking.
   resumable?: true;
+  via?: 'route' | 'hand';
+  tableModel?: string | null;
+  typeGuessed?: true;
 }
 
 function roomFile(room: string, env: NodeJS.ProcessEnv): string {

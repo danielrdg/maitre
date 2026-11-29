@@ -137,6 +137,9 @@ export async function openQueued(entry: QueueEntry, env: NodeJS.ProcessEnv = pro
       taskType: r.taskType,
       brief: withMinutes(readRequests(entry.requestIds, env), r.continues, r.project, env),
       fromQueue: entry.queuedAt,
+      via: 'route',
+      tableModel: r.model,
+      typeGuessed: r.typeGuessed === true,
     },
     env,
   );

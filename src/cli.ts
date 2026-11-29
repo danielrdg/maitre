@@ -21,7 +21,8 @@ import { attach, runReception, startMaitre } from './reception.js';
 import { parseSetupArgs, runSetup, type SetupOptions } from './setup.js';
 import { recordRoomExit, reservedFlag, runRoom } from './room-run.js';
 import { wakeRoom } from './wake.js';
-import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './router.js';
+import { describeRoute, dispatchRoute, isRequestId, modelFor, routeRequests } from './router.js';
+import { isTaskType } from './task-types.js';
 import { STATUSES, runStatus, type RoomStatus } from './status.js';
 
 export interface LoungeArgs {
@@ -300,9 +301,15 @@ async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-sen
       }
     }
     const release = await reserve(args.name);
+    let tableModel: string | null = null;
+    try {
+      if (isTaskType(args.taskType)) tableModel = modelFor(args.taskType);
+    } catch {
+      tableModel = null;
+    }
     let rec;
     try {
-      rec = await openRoom({ name: args.name, project: args.project, model: args.model, taskType: args.taskType, brief });
+      rec = await openRoom({ name: args.name, project: args.project, model: args.model, taskType: args.taskType, brief, via: 'hand', tableModel });
     } finally {
       release();
     }

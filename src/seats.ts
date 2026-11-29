@@ -1,7 +1,9 @@
 import { isQuiet, roomActivity, type RoomActivity } from './activity.js';
 import { ownsClosing, releaseClosing, takeClosing } from './closing.js';
 import { settings } from './config.js';
+import { warnOnce } from './floors.js';
 import { ensureServer } from './herdr.js';
+import { message } from './pending.js';
 import { roomPr, type PrState } from './pr-state.js';
 import { isOpening } from './queue.js';
 import { CloseStopped, closeRoomTab, probeRoom, unsentInput } from './room-open.js';
@@ -53,9 +55,14 @@ export async function park(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env
     const mine = seat!;
     patchRoom(target, (r) => (r.seat?.releasedAt === mine.releasedAt && r.seat.session === mine.session ? withoutSeat(r) : r), env);
   };
+  // A statistic: it never changes what the park reports.
   const count = () => {
     const mine = seat!;
-    patchRoom(target, (r) => (r.seat?.releasedAt === mine.releasedAt && r.seat.session === mine.session ? addTally(r, { parks: 1 }) : r), env);
+    try {
+      patchRoom(target, (r) => (r.seat?.releasedAt === mine.releasedAt && r.seat.session === mine.session ? addTally(r, { parks: 1 }) : r), env);
+    } catch (err) {
+      warnOnce(`could not count the park of ${room}: ${message(err)}`);
+    }
   };
   try {
     if (isOpening(room, env)) return skip('being opened');

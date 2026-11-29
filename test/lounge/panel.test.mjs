@@ -284,6 +284,29 @@ test('a room maître did not open (run by hand) shows its block read-only, with 
   assert.equal(panelModel(liveAgent('api')).conversation, true, 'a registered room has the tab');
 });
 
+test('a room run by hand has no Open in terminal, which the server could not find: a note says why instead', () => {
+  // As the lounge gets one once its start grace is over: on the scratch floor, with no record behind it.
+  const handRun = (b) => {
+    const a = b ? blockedRoom(b) : liveAgent('api');
+    delete a.info.registered;
+    Object.assign(a.info, { project: 'scratch', kind: 'scratch' });
+    return a;
+  };
+  for (const b of [undefined, hookQuestion(), permission(), declared()]) {
+    const name = b?.tool ?? 'not blocked';
+    const m = panelModel(handRun(b));
+    assert.equal('terminal' in m, false, name);
+    const root = clickDoc();
+    renderPanel(root, m, () => {}, { onTerminal: async () => null, onRoomAnswer: () => {} });
+    assert.ok(!buttons(root).some(n => n.textContent === t('panel.openTerminal')), name);
+    assert.ok(textOf(root).includes(b ? t('panel.handRun') : t('panel.handRunIdle')), name);
+  }
+  assert.equal(panelModel(handRun(), 'pt-BR').handRun, t('panel.handRunIdle', 'pt-BR'));
+  assert.notEqual(t('panel.handRunIdle', 'pt-BR'), t('panel.handRunIdle'));
+  assert.equal(panelModel(liveAgent('api')).terminal, true, 'a registered room keeps it');
+  assert.equal('handRun' in panelModel(liveAgent('api')), false);
+});
+
 test('the permission input is rendered as text in its box, never as markup', () => {
   const root = clickDoc();
   const input = '<img src=x onerror=alert(1)>\n`rm` -rf /';

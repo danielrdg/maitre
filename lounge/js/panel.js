@@ -99,7 +99,8 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     minutes: info.minutes ?? 0,
     tokens: info.tokens ?? '—',
     ...usageFor(info, lang, now),
-    ...(room === undefined ? {} : parked ? { wake: true, room } : { terminal: true, room }),
+    // The server finds a room's tab by its record: a room run by hand has none, and opens in its own terminal.
+    ...(room === undefined ? {} : parked ? { wake: true, room } : registered ? { terminal: true, room } : { room, ...(b ? {} : { handRun: t('panel.handRunIdle', lang) }) }),
     ...(registered ? { conversation: true } : {}),
     ...waitLine(agent, info, lang),
     ...noticeFor(info, lang),
@@ -275,6 +276,7 @@ export function renderPanel(root, model, onAnswer, {
   const liveBlockShown = model.block?.live && onRoomAnswer;
   const state = liveBlockShown && answerState?.key === model.block.key ? answerState : null;
   if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, state?.open === true));
+  if (model.handRun) root.append(el(doc, 'div', 'note', model.handRun));
   if (answerNote?.lines.length && !state) root.append(fillLines(doc, el(doc, 'div', answerNote.failed ? 'termerr' : 'woke'), answerNote.lines));
   if (model.wake && onWake) root.append(wakeRow(doc, lang, onWake, { waking, result: wakeResult }));
   // A woken room leaves the couch before the wake answers: its lines (a question in its tab, a fresh

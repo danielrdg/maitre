@@ -60,10 +60,8 @@ function cellOf(taskType: Cell['taskType'], guessed: boolean, model: string, os:
   if (cell.tooFew) return cell;
   if (merged + closedUnmerged >= OUTCOMES.sample) cell.mergeRate = merged / (merged + closedUnmerged);
   if (code.length > 0) cell.noPrShare = codeNoPr / code.length;
-  if (v2.length > 0) {
-    cell.parkedShare = v2.filter((o) => (o.parks ?? 0) >= 1).length / v2.length;
-    cell.medianBlocks = median(v2.map((o) => o.blocks));
-  }
+  if (v2.length > 0) cell.parkedShare = v2.filter((o) => (o.parks ?? 0) >= 1).length / v2.length;
+  cell.medianBlocks = median(os.map((o) => o.blocks));
   if (spans.length >= OUTCOMES.sample) cell.medianOpenMin = median(spans) / 60_000;
   return cell;
 }

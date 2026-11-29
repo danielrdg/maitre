@@ -97,6 +97,16 @@ test('summarize matches a hand-computed fixture', () => {
   assert.equal(s.to, NOW - DAY);
 });
 
+test('M5a lines count toward median blocks, which they carry, but not toward the parked share or the span', () => {
+  const v1 = [1, 2, 3, 4, 9].map((blocks) => out({ v: 1, via: null, tableModel: null, blocks, ...span(10) }));
+  const [cell] = summarize(v1, { now: NOW, days: 90 }).unknown;
+  assert.equal(cell!.rooms, 5);
+  assert.equal(cell!.v2, 0);
+  assert.equal(cell!.medianBlocks, 3);
+  assert.equal(cell!.parkedShare, undefined);
+  assert.equal(cell!.medianOpenMin, undefined);
+});
+
 test('the window counts closedFinalAt, else closedAt, else createdAt', () => {
   const old = NOW - 200 * DAY;
   const os = [

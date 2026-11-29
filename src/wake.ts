@@ -31,7 +31,7 @@ import {
 } from './room-open.js';
 import { UNSEEN_EVENT, type HookLine } from './events.js';
 import { isStartingNote } from './room-state.js';
-import { patchRoom, readRoom, type RoomRecord } from './rooms.js';
+import { addTally, patchRoom, readRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
 import { trustDialogShown, trustScope } from './trust.js';
 import { ownedDir } from './vault.js';
@@ -336,7 +336,13 @@ function keep(rec: RoomRecord, ws: { workspaceId: string; paneId: string }, run:
 function record(rec: RoomRecord, ws: { workspaceId: string; paneId: string }, run: string, env: NodeJS.ProcessEnv): void {
   const next = patchRoom(
     rec,
-    ({ seat: _s, closedAt: _c, pending: _p, ...r }) => ({ ...r, herdr: { session: herdrSession(env), workspaceId: ws.workspaceId, paneId: ws.paneId }, resumable: true, run }),
+    ({ seat, closedAt, pending: _p, ...r }) => {
+      const now = Date.now();
+      const parkedAt = seat?.releasedAt;
+      const gap = typeof parkedAt === 'number' ? now - parkedAt : typeof closedAt === 'number' ? now - closedAt : 0;
+      const woken = { ...r, herdr: { session: herdrSession(env), workspaceId: ws.workspaceId, paneId: ws.paneId }, resumable: true as const, run };
+      return addTally(woken, { wakes: 1, resumedGapMs: gap, parkedMs: typeof parkedAt === 'number' ? gap : 0 });
+    },
     env,
   );
   if (next.herdr?.workspaceId !== ws.workspaceId) throw new Error(`${rec.room} changed while it was being woken`);

@@ -14,7 +14,7 @@ import { isOpening, openingFile } from '../src/queue.js';
 import { BRIEF_HEADER, MAX_BRIEF_BYTES, STARTING_TEXT, TRUST_BLOCKED_TEXT, listRoomRows, openRoom, probeRoom, sendToRoom } from '../src/room-open.js';
 import { LiveRooms } from '../src/live-api.js';
 import type { HookLine } from '../src/events.js';
-import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
+import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { roomActivity } from '../src/activity.js';
 import { parkedState, wakeRoom, wakeSession, type WakeDeps } from '../src/wake.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
@@ -1068,4 +1068,53 @@ test('a room whose last close did not finish is not offered as parked: room list
   const live = new LiveRooms(process.env);
   for (const l of readFileSync(eventsFile('a'), 'utf8').split('\n').filter((x) => x !== '')) live.apply(JSON.parse(l) as HookLine);
   assert.notEqual(live.snapshot().find((r) => r.room === 'a')?.state, 'parked', 'the lounge shows no Wake button for it');
+});
+
+test('a wake of a parked room adds one wake and the parked gap to parkedMs and resumedGapMs', async () => {
+  await open('a');
+  parkByHand('a');
+  const start = Date.now();
+  await wakeRoom('a', process.env, QUICK);
+  const t = tallyOf(readRoom('a')!);
+  const elapsed = Date.now() - start;
+  assert.equal(t.wakes, 1);
+  assert.equal(t.parkedMs, t.resumedGapMs);
+  assert.ok(t.parkedMs >= 60_000 && t.parkedMs < 60_000 + elapsed + 1000, String(t.parkedMs));
+});
+
+test('a wake of a dead room the janitor saw stopped adds only resumedGapMs', async () => {
+  await open('a');
+  const rec = readRoom('a')!;
+  writeRoom({ ...rec, closedAt: Date.now() - 30_000 });
+  killTabs();
+  await wakeRoom('a', process.env, QUICK);
+  const t = tallyOf(readRoom('a')!);
+  assert.equal(t.wakes, 1);
+  assert.equal(t.parkedMs, 0);
+  assert.ok(t.resumedGapMs >= 30_000);
+});
+
+test('a wake of a room with neither a seat nor a closedAt only adds a wake', async () => {
+  await open('a');
+  killTabs();
+  await wakeRoom('a', process.env, QUICK);
+  assert.deepEqual(tallyOf(readRoom('a')!), { parks: 0, wakes: 1, parkedMs: 0, resumedGapMs: 0 });
+});
+
+test('a malformed tally, or a seat released in the future, never throws or goes negative', async () => {
+  await open('a');
+  const zeros = { parks: 0, wakes: 1, parkedMs: 0, resumedGapMs: 0 };
+  for (const tally of ['x', { parks: '2' }]) {
+    const parked = parkByHand('a');
+    writeRoom({ ...parked, tally } as unknown as RoomRecord);
+    await wakeRoom('a', process.env, QUICK);
+    const t = tallyOf(readRoom('a')!);
+    assert.deepEqual({ ...t, parkedMs: 0, resumedGapMs: 0 }, zeros, 'the bad field reads as zero');
+    assert.ok(t.parkedMs >= 60_000 && t.parkedMs === t.resumedGapMs, 'only the 60 s gap of the seat is added');
+    killTabs();
+  }
+  const parked = parkByHand('a');
+  writeRoom({ ...parked, tally: undefined, seat: { releasedAt: Date.now() + 60_000, session: 's1' } });
+  await wakeRoom('a', process.env, QUICK);
+  assert.deepEqual(tallyOf(readRoom('a')!), zeros);
 });

@@ -14,7 +14,7 @@ import { closingFile, releaseClosing, takeClosing } from '../src/closing.js';
 import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
 import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
-import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
+import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -1025,4 +1025,12 @@ test('room list shows a PR notice, filtered and clipped, until the room\'s next 
   assert.match(rows.a!, /^coffee; PR review: New comment from \?rev x+…$/);
   assert.ok(rows.a!.length < 140, rows.a);
   assert.equal(rows.b, 'work', 'read: a real prompt after it');
+});
+
+test('a reopen starts the tally at zero', async () => {
+  const rec = await openScratch();
+  writeRoom({ ...rec, closedAt: Date.now(), closedBy: 'user', tally: { parks: 3, wakes: 2, parkedMs: 5000, resumedGapMs: 6000 } } as RoomRecord);
+  sb.setState({ ...sb.state(), workspaces: {}, panes: {} });
+  await openScratch();
+  assert.deepEqual(tallyOf(readRoom('x')!), { parks: 0, wakes: 0, parkedMs: 0, resumedGapMs: 0 });
 });

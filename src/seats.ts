@@ -5,7 +5,7 @@ import { ensureServer } from './herdr.js';
 import { roomPr, type PrState } from './pr-state.js';
 import { isOpening } from './queue.js';
 import { CloseStopped, closeRoomTab, probeRoom, unsentInput } from './room-open.js';
-import { parked, patchRoom, readRoom, sameRoom, type RoomRecord } from './rooms.js';
+import { addTally, parked, patchRoom, readRoom, sameRoom, type RoomRecord } from './rooms.js';
 
 export interface ParkDeps {
   now?: () => number;
@@ -53,6 +53,10 @@ export async function park(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env
     const mine = seat!;
     patchRoom(target, (r) => (r.seat?.releasedAt === mine.releasedAt && r.seat.session === mine.session ? withoutSeat(r) : r), env);
   };
+  const count = () => {
+    const mine = seat!;
+    patchRoom(target, (r) => (r.seat?.releasedAt === mine.releasedAt && r.seat.session === mine.session ? addTally(r, { parks: 1 }) : r), env);
+  };
   try {
     if (isOpening(room, env)) return skip('being opened');
     const current = readRoom(room, env);
@@ -96,9 +100,11 @@ export async function park(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env
         after = 'unknown';
       }
       if (after !== 'not running') unseat();
+      else count();
       if (err instanceof CloseStopped) return skip(err.kind === 'active' ? 'room became active' : err.reason);
       throw err;
     }
+    count();
     return { result: 'parked', reason: 'parked' };
   } finally {
     releaseClosing(room, held.token, env);

@@ -4,6 +4,13 @@ import { readJson, writeJsonAtomic } from './config.js';
 import { withFileLock } from './file-lock.js';
 import { maitreHome, roomDir } from './paths.js';
 
+export interface Tally {
+  parks: number;
+  wakes: number;
+  parkedMs: number;
+  resumedGapMs: number;
+}
+
 export interface RoomRecord {
   room: string;
   project?: string;
@@ -33,6 +40,7 @@ export interface RoomRecord {
   via?: 'route' | 'hand';
   tableModel?: string | null;
   typeGuessed?: true;
+  tally?: Tally;
 }
 
 function roomFile(room: string, env: NodeJS.ProcessEnv): string {
@@ -104,4 +112,17 @@ export function parked(v: unknown): Parked | undefined {
 // event after it was set. The janitor's resting states.
 export function couchHolds(c: Parked, state: string, lastEventAt: number | undefined): boolean {
   return (state === 'ready' || state === 'coffee' || state === 'whisky') && (lastEventAt ?? -Infinity) <= c.since;
+}
+
+const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+export function tallyOf(rec: Pick<RoomRecord, 'tally'>): Tally {
+  const t: Partial<Record<keyof Tally, unknown>> = typeof rec.tally === 'object' && rec.tally !== null ? rec.tally : {};
+  return { parks: count(t.parks), wakes: count(t.wakes), parkedMs: count(t.parkedMs), resumedGapMs: count(t.resumedGapMs) };
+}
+
+export function addTally(rec: RoomRecord, d: Partial<Tally>): RoomRecord {
+  const t = tallyOf(rec);
+  const add = (k: keyof Tally): number => t[k] + Math.max(0, count(d[k]));
+  return { ...rec, tally: { parks: add('parks'), wakes: add('wakes'), parkedMs: add('parkedMs'), resumedGapMs: add('resumedGapMs') } };
 }

@@ -7,13 +7,13 @@ import { FloorError, setTheme } from './floors.js';
 import { HerdrError, focusWorkspace, herdrSession, listWorkspaces } from './herdr.js';
 import type { LoungeAuth } from './lounge-server.js';
 import { roomSlug } from './paths.js';
-import { NO_MATCH, answerRoom, type Answer, type AnswerResult } from './answer.js';
+import { HIDDEN_QUESTION, NO_MATCH, answerRoom, type Answer, type AnswerResult } from './answer.js';
 import { isClosing } from './closing.js';
 import { ANSWERED_EVENT } from './events.js';
 import { roomActivity } from './activity.js';
 import { transcriptStamp, transcriptTurns, type Turn } from './minutes.js';
 import { LOUNGE_LOCK_WAIT_MS, StaleDelivery, deliverToRoom, describeDelivery, isRecord, probeRoom, readEventsTail, roomEventsFile, roomLabel, type Delivered } from './room-open.js';
-import { DECLARED_TOOL, reduce, startingOnly, type Block, type RoomState } from './room-state.js';
+import { DECLARED_TOOL, blockHidden, reduce, startingOnly, type Block, type RoomState } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { dispatchRouteDetailed, isRequestId, readRequests, routeRequests, storedRequestIds } from './router.js';
 import { storeRequest } from './requests.js';
@@ -519,7 +519,8 @@ export async function answerBlock(room: string, body: unknown, env: NodeJS.Proce
     if (startingOnly(s!)) return { status: 409, error: OWN_NOTE };
     if (a.toolUseId !== undefined || block.since === undefined || a.blockSince !== block.since) return moved;
     if ('choice' in a && !(block.questions?.[0]?.options ?? []).some((o) => o.label === a.choice)) return moved;
-    const refused = 'choice' in a ? declaredRefusal(a.choice) : unsafeLine(a.text) ? HIDDEN_TEXT : undefined;
+    // As plan() refuses a hook question: its labels could look like each other, whichever is picked.
+    const refused = ('choice' in a ? declaredRefusal(a.choice) : unsafeLine(a.text) ? HIDDEN_TEXT : undefined) ?? (blockHidden(block) ? HIDDEN_QUESTION : undefined);
     if (refused !== undefined) out = { ok: false, lines: [refused] };
     else out = await declaredAnswer(room, rec, block, 'choice' in a ? { choice: 'option', text: a.choice } : { choice: 'text', text: a.text }, env, fns);
   } else if (a.blockSince !== undefined) {

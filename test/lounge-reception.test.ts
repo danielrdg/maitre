@@ -1397,6 +1397,30 @@ test('answer: a declared label, or declared free text, holding hidden, control, 
   assert.deepEqual(d.calls, []);
 });
 
+test('answer: a declared block whose question or another option holds hidden characters takes no answer, even a plain one', async () => {
+  answerRoomFixture();
+  const d = deliverSpy();
+  const port = await startAnswer({ deliver: d.deliver });
+  const cases: [string, string, string[]][] = [
+    ['the question', 'Ready to \u202epihs?', ['Ship it', 'Wait']],
+    ['the question', 'Ready\u200b to ship?', ['Ship it', 'Wait']],
+    ['another option', 'Ready to ship?', ['Ship it', 'Wa\u200bit']],
+  ];
+  let ts = SINCE;
+  for (const [name, text, options] of cases) {
+    ts += 1000;
+    hookLines('p', { event: 'SessionStart' }, { event: 'Stop' });
+    hookLines('p', { event: 'MaitreStatus', status: 'blocked', text, options, session: '', ts });
+    for (const body of [{ choice: 'Ship it', blockSince: ts }, { text: 'ok', blockSince: ts }]) {
+      const res = await answerPost(port, 'p', body);
+      assert.equal(res.status, 200, res.body);
+      assert.deepEqual(res.json, { kind: 'notSent', lines: ['this question holds hidden or control characters; answer in the tab'], needsYou: true, open: true }, `${name}: ${JSON.stringify(body)}`);
+    }
+  }
+  assert.deepEqual(d.calls, []);
+  assert.ok(!readFileSync(roomEventsFile('p'), 'utf8').includes('MaitreAnswered'));
+});
+
 // --- conversation and message
 
 const convoGet = (port: number, room: string, extra: Parameters<typeof call>[2] = {}) =>

@@ -205,7 +205,10 @@ export function blockNotifier(env: NodeJS.ProcessEnv, deps: NotifierDeps): Block
     hold(show(room, block, registered).catch((err: unknown) => warn(`maitre: notification for ${room}: ${(err instanceof Error ? err.message : String(err)).split('\n')[0]}`)));
   };
 
+  // A room sent with no kind and no record is still starting: maître may not have written its record yet. Its
+  // block waits, unremembered, for the next send, once the record lands or the lounge's start grace ends.
   const roomUpdate = (room: RoomState): void => {
+    if (room.registered !== true && room.kind === undefined) return;
     if (room.state === 'blocked' && room.block !== undefined) notifyBlock(room.room, room.block, room.registered === true);
   };
 

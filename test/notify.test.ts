@@ -163,8 +163,9 @@ test('a permission, a multiSelect question, a multi question and maître\'s own 
 
 test('a room maître did not open (run by hand) gets only Open lounge, from its state as the lounge sends it', async () => {
   const { n, calls } = make();
+  // Past its start grace, a room with no record comes with kind scratch.
   const state = (room: string, block: Block, registered?: true): RoomState =>
-    ({ room, session: 's', model: 'sonnet', state: 'blocked', since: 1, updatedAt: 1, task: '', steps: [], subagents: [], block, ...(registered ? { registered } : {}) }) as RoomState;
+    ({ room, session: 's', model: 'sonnet', state: 'blocked', since: 1, updatedAt: 1, task: '', steps: [], subagents: [], block, kind: 'scratch', ...(registered ? { registered } : {}) }) as RoomState;
   n.roomUpdate(state('by-hand', question()));
   n.roomUpdate(state('by-hand-too', declared(['Ship it'], 2000)));
   n.roomUpdate(state('opened', question({ toolUseId: 'toolu_opened' }), true));
@@ -600,6 +601,46 @@ test('watching the lounge: blocks there at the start are never notified, a new b
   await tick();
   assert.equal(calls.length, 1);
   assert.equal(calls[0]!.args.at(-2), 'maître · new');
+});
+
+test('a block of a room still starting (no record, no kind yet) waits: notified once its record lands, with its buttons', async () => {
+  sb = herdrSandbox();
+  let clock = 1_010;
+  const live = new LiveRooms(process.env, { warn: () => {}, now: () => clock });
+  const { n, calls } = make();
+  n.watch(live);
+  for (const l of hookQuestion('fresh')) live.apply(l);
+  live.refresh();
+  await tick();
+  assert.equal(calls.length, 0, 'not while maître may still be writing its record');
+  clock += 2_000;
+  roomFixture('fresh');
+  live.refresh();
+  await until(() => calls.length === 1);
+  assert.deepEqual(actionsOf(calls[0]!.args), ['--action=o1=Green', '--action=o2=Blue', '--action=open=Open lounge']);
+  live.refresh();
+  for (const l of lines('fresh', { event: 'Notification', message: 'still waiting' })) live.apply(l);
+  await tick();
+  assert.equal(calls.length, 1, 'never twice');
+});
+
+test('a block of a room that never gets a record is notified once its start grace ends, with Open lounge only', async () => {
+  sb = herdrSandbox();
+  let clock = 1_010;
+  const live = new LiveRooms(process.env, { warn: () => {}, now: () => clock });
+  const { n, calls } = make();
+  n.watch(live);
+  for (const l of hookQuestion('by-hand')) live.apply(l);
+  live.refresh();
+  await tick();
+  assert.equal(calls.length, 0);
+  clock = 1_000 + 10_000;
+  live.refresh();
+  await until(() => calls.length === 1);
+  assert.deepEqual(actionsOf(calls[0]!.args), ['--action=open=Open lounge']);
+  live.refresh();
+  await tick();
+  assert.equal(calls.length, 1, 'never twice');
 });
 
 // --- the lounge service itself

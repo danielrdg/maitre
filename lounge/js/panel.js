@@ -81,7 +81,9 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
   const parked = room !== undefined && info.parked === true;
   // Only a room maître opened is answered, written to or read from the lounge: the server has no other.
   const registered = room !== undefined && info.registered === true;
-  const handRun = room !== undefined && !registered ? t('panel.handRun', lang) : undefined;
+  // A room sent without a kind is still starting, and its record may not be written yet: not called hand-run.
+  const placed = info.kind === 'code' || info.kind === 'scratch';
+  const handRun = room !== undefined && !registered && placed ? t('panel.handRun', lang) : undefined;
   const block = !b ? undefined : b.kind ? liveBlock(b, lang, registered && !parked, handRun) : {
     reason: b.reason,
     options: b.options.map((o, i) => ({ key: 'ABC'[i], text: o.text, detail: o.detail, recommended: !!o.recommended })),
@@ -100,7 +102,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     tokens: info.tokens ?? '—',
     ...usageFor(info, lang, now),
     // The server finds a room's tab by its record: a room run by hand has none, and opens in its own terminal.
-    ...(room === undefined ? {} : parked ? { wake: true, room } : registered ? { terminal: true, room } : { room, ...(b ? {} : { handRun: t('panel.handRunIdle', lang) }) }),
+    ...(room === undefined ? {} : parked ? { wake: true, room } : registered ? { terminal: true, room } : { room, ...(b || !placed ? {} : { handRun: t('panel.handRunIdle', lang) }) }),
     ...(registered ? { conversation: true } : {}),
     ...waitLine(agent, info, lang),
     ...noticeFor(info, lang),

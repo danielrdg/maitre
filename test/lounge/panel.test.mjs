@@ -260,6 +260,7 @@ test('a room maître did not open (run by hand) shows its block read-only, with 
   const unregistered = b => {
     const a = blockedRoom(b);
     delete a.info.registered;
+    Object.assign(a.info, { project: 'scratch', kind: 'scratch' });
     return a;
   };
   for (const b of [hookQuestion(), permission(), declared()]) {
@@ -305,6 +306,26 @@ test('a room run by hand has no Open in terminal, which the server could not fin
   assert.notEqual(t('panel.handRunIdle', 'pt-BR'), t('panel.handRunIdle'));
   assert.equal(panelModel(liveAgent('api')).terminal, true, 'a registered room keeps it');
   assert.equal('handRun' in panelModel(liveAgent('api')), false);
+});
+
+test('a room still starting (no record, no kind yet) is not called run by hand: its block waits read-only, without a terminal', () => {
+  const starting = (b) => {
+    const a = b ? blockedRoom(b) : liveAgent('api');
+    delete a.info.registered;
+    return a;
+  };
+  for (const b of [hookQuestion(), permission(), declared()]) {
+    const m = panelModel(starting(b));
+    assert.equal(m.block.readOnly, true, b.tool);
+    assert.equal(m.block.note, t('panel.answerInTerminal'), b.tool);
+    assert.equal('terminal' in m, false, b.tool);
+    const root = clickDoc();
+    renderPanel(root, m, () => {}, { onTerminal: async () => null, onRoomAnswer: () => {} });
+    assert.ok(!textOf(root).includes(t('panel.handRun')), b.tool);
+  }
+  const idle = panelModel(starting());
+  assert.equal('handRun' in idle, false);
+  assert.equal('terminal' in idle, false);
 });
 
 test('the permission input is rendered as text in its box, never as markup', () => {

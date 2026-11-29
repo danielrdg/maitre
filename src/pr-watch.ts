@@ -246,7 +246,7 @@ function limiter(n: number): <T>(fn: () => Promise<T>) => Promise<T> {
   };
 }
 
-// What a follow-up check saw: nothing to do, the state it last saw, or a change and how pr.json takes it.
+// What a follow-up check saw: nothing to ask gh, the state it last saw, or a change and how pr.json takes it.
 type Seen = 'nothing' | 'same' | { state: PrState['state']; write: () => void };
 
 class Watch {
@@ -384,11 +384,15 @@ class Watch {
     try {
       seen = await this.look(rec);
     } catch {
-      this.patchFollow(rec, (f) => ({ lastAt: this.now, failures: f.failures + 1 }));
+      this.patchFollow(rec, (f) =>
+        f.lastFailAt !== undefined && this.now - f.lastFailAt < OUTCOMES.followFailGapMs
+          ? { lastAt: this.now }
+          : { lastAt: this.now, failures: f.failures + 1, lastFailAt: this.now },
+      );
       return;
     }
-    if (seen === 'nothing') return;
-    if (seen === 'same' || !this.record(rec, seen.state, this.now, seen.write)) this.patchFollow(rec, () => ({ lastAt: this.now }));
+    if (seen === 'nothing') this.patchFollow(rec, () => ({ lastAt: this.now }));
+    else if (seen === 'same' || !this.record(rec, seen.state, this.now, seen.write)) this.patchFollow(rec, () => ({ lastAt: this.now, failures: 0 }));
   }
 
   // Throws on a gh or git failure.
@@ -414,7 +418,13 @@ class Watch {
     try {
       found = await this.findPr(rec, repos, seek, reject);
     } finally {
-      if (changed) writeJsonAtomic(prSeekFile(rec.room, this.env), seek);
+      if (changed) {
+        try {
+          writeJsonAtomic(prSeekFile(rec.room, this.env), seek);
+        } catch (err) {
+          warnOnce(`could not save the PR search of ${rec.room}: ${message(err)}`);
+        }
+      }
     }
     if (found === undefined) return 'same';
     const { url, view } = found;
@@ -439,7 +449,7 @@ class Watch {
       warnOnce(`could not record the PR of ${rec.room}: ${message(err)}`);
       return false;
     }
-    const after = this.patchFollow(rec, () => ({ lastAt: now, lastState: state, ...(state === 'MERGED' ? { done: true as const } : {}) }));
+    const after = this.patchFollow(rec, () => ({ lastAt: now, lastState: state, failures: 0, ...(state === 'MERGED' ? { done: true as const } : {}) }));
     if (followOf(after).lastAt === now) write();
     return true;
   }
@@ -455,9 +465,15 @@ class Watch {
           ...(f.lastAt !== undefined ? { lastAt: f.lastAt } : {}),
           ...(f.lastState !== undefined ? { lastState: f.lastState } : {}),
           ...(f.failures > 0 ? { failures: f.failures } : {}),
+          ...(f.lastFailAt !== undefined ? { lastFailAt: f.lastFailAt } : {}),
           ...(f.done ? { done: true } : {}),
         };
-        return { ...r, follow: { ...kept, ...change(f) } };
+        const next: Follow = { ...kept, ...change(f) };
+        if (!next.failures) {
+          delete next.failures;
+          delete next.lastFailAt;
+        }
+        return { ...r, follow: next };
       },
       this.env,
     );
@@ -593,20 +609,17 @@ export async function prTick(env: NodeJS.ProcessEnv = process.env, deps: PrTickD
     const watch = new Watch(env, now, gh, clock);
     const all = listRooms(env);
     const rooms = all.filter(watched);
+    // Open rooms first: the limiter is FIFO, so their gh calls are not queued behind the follow-ups.
+    const checks = rooms.map(async (rec) => {
+      try {
+        return await watch.room(rec);
+      } catch (err) {
+        return [{ room: rec.room, kind: 'error', text: shownText(`could not check PR: ${message(err)}`, TEXT_MAX) } satisfies PrEvent];
+      }
+    });
     // A closed room's follow-up never becomes an event, nor does its failure.
     const follows = all.filter((rec) => followed(rec, now)).map((rec) => watch.follow(rec).catch(() => undefined));
-    const [results] = await Promise.all([
-      Promise.all(
-        rooms.map(async (rec) => {
-          try {
-            return await watch.room(rec);
-          } catch (err) {
-            return [{ room: rec.room, kind: 'error', text: shownText(`could not check PR: ${message(err)}`, TEXT_MAX) } satisfies PrEvent];
-          }
-        }),
-      ),
-      Promise.all(follows),
-    ]);
+    const [results] = await Promise.all([Promise.all(checks), Promise.all(follows)]);
     return results.flat();
   } catch {
     return [];

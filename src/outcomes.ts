@@ -14,6 +14,7 @@ import { isTaskType } from './task-types.js';
 export const OUTCOMES = {
   followMs: 14 * 24 * 60 * 60 * 1000,
   followFailures: 10,
+  followFailGapMs: 60 * 60 * 1000,
   rotateBytes: 1024 * 1024,
   readCapBytes: 1.5 * 1024 * 1024,
   readLineBytes: 4096,

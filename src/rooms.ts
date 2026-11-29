@@ -12,11 +12,13 @@ export interface Tally {
   resumedGapMs: number;
 }
 
-// The PR follow-up after the close: the last check, the PR state it saw, the gh or git failures so far.
+// The PR follow-up after the close: the last check, the PR state it saw, the gh or git failures counted since the
+// last successful check (at most one an hour), and when the last one was counted.
 export interface Follow {
   lastAt?: number;
   lastState?: PrState['state'];
   failures?: number;
+  lastFailAt?: number;
   done?: true;
 }
 
@@ -141,14 +143,14 @@ export function addTally(rec: RoomRecord, d: Partial<Tally>): RoomRecord {
 const PR_STATES: readonly string[] = ['OPEN', 'MERGED', 'CLOSED'];
 
 // A hand-edited follow can hold anything: what is not a finite number or a PR state is dropped.
-export function followOf(rec: Pick<RoomRecord, 'follow'>): { lastAt?: number; lastState?: PrState['state']; failures: number; done: boolean } {
+export function followOf(rec: Pick<RoomRecord, 'follow'>): { lastAt?: number; lastState?: PrState['state']; failures: number; lastFailAt?: number; done: boolean } {
   const f: Partial<Record<keyof Follow, unknown>> = typeof rec.follow === 'object' && rec.follow !== null && !Array.isArray(rec.follow) ? rec.follow : {};
-  const lastAt = f.lastAt;
-  const lastState = f.lastState;
+  const { lastAt, lastState, lastFailAt } = f;
   return {
     ...(typeof lastAt === 'number' && Number.isFinite(lastAt) ? { lastAt } : {}),
     ...(typeof lastState === 'string' && PR_STATES.includes(lastState) ? { lastState: lastState as PrState['state'] } : {}),
     failures: Math.max(0, count(f.failures)),
+    ...(typeof lastFailAt === 'number' && Number.isFinite(lastFailAt) ? { lastFailAt } : {}),
     done: f.done === true,
   };
 }

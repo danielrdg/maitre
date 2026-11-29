@@ -35,7 +35,7 @@ interface World {
   env: NodeJS.ProcessEnv;
   room(name: string, opts?: { origin?: string; extra?: Partial<RoomRecord> }): RoomRecord;
   // A closed room in its worktree, its close line seeded; with `prState`, a pr.json of URL_A of that opening.
-  // closedFinalAt: null leaves it out. `baseline`: the follow-up's baseline a close writes; left out, a room closed before it did.
+  // closedFinalAt: null leaves it out. `baseline`: the follow-up's baseline a close writes (done on MERGED); left out, a room closed before it did.
   closed(name: string, opts?: { prState?: PrState['state']; closedFinalAt?: number | null; closedAt?: number; kind?: RoomRecord['kind']; dir?: string; baseline?: PrState['state'] | null }): RoomRecord;
   data(d: { view?: Record<string, GhView>; list?: Record<string, unknown[]> }): void;
   fail(...keys: string[]): void;
@@ -87,7 +87,7 @@ async function withWorld(fn: (w: World) => Promise<void>): Promise<void> {
             ...(finalAt !== null ? { closedFinalAt: finalAt } : {}),
             ...(opts.kind !== undefined ? { kind: opts.kind } : {}),
             ...(opts.dir !== undefined ? { dir: opts.dir } : {}),
-            ...(opts.baseline !== undefined ? { follow: { lastState: opts.baseline } } : {}),
+            ...(opts.baseline !== undefined ? { follow: { lastState: opts.baseline, ...(opts.baseline === 'MERGED' ? { done: true as const } : {}) } } : {}),
           },
         });
         if (opts.prState !== undefined) writePr(name, { url: URL_A, number: 7, state: opts.prState, headRefName: rec.branch!, seenAt: rec.createdAt + MIN, failing: [] }, env);
@@ -1095,6 +1095,16 @@ test('a pr.json an adopt wrote after a close line of no PR is recorded by the fo
       assert.equal(readOutcomes(w.env).outcomes[0]!.pr, state);
     });
   }
+});
+
+test('a room whose close line recorded MERGED is never followed', async () => {
+  await withWorld(async (w) => {
+    w.closed('alpha', { prState: 'MERGED', baseline: 'MERGED' });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(w.calls(), []);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastState: 'MERGED', done: true });
+    assert.deepEqual(updates(w.env), []);
+  });
 });
 
 test('a room closed before the baseline was recorded compares against pr.json, as before', async () => {

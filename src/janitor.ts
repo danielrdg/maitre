@@ -43,9 +43,11 @@ export interface CloseDeps {
   heartbeatMs?: number;
 }
 
-// For tests only (forTests): a step between closing the tab and the rest of the close.
+// For tests only (forTests): a step between closing the tab and the rest of the close, and one between the
+// closing patch and the close line.
 interface Hooks {
   afterTabClosed?: () => void | Promise<void>;
+  afterClosed?: () => void;
 }
 
 // Why a close did not start: another closer holds the marker, the room is being opened, its record was
@@ -219,7 +221,7 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
     stillMine();
     let closesNow = false;
     let stoppedAtCloseMs = 0;
-    let pr: PrState['state'] | null | undefined;
+    let pr: PrState['state'] | null = null;
     const closed = patchRoom(
       rec,
       (fresh) => {
@@ -228,10 +230,11 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
         stoppedAtCloseMs = f.stoppedAtCloseMs;
         if (!closesNow) return f.record;
         pr = closingPr(fresh, env);
-        return pr !== undefined && fresh.kind === 'code' ? { ...f.record, follow: { lastState: pr } } : f.record;
+        return fresh.kind === 'code' ? { ...f.record, follow: { lastState: pr, ...(pr === 'MERGED' ? { done: true as const } : {}) } } : f.record;
       },
       env,
     );
+    hooks.afterClosed?.();
     if (closesNow) recordOutcome(closed, { closedHow: deps.cause ?? (janitor ? 'idle' : 'hand'), lastEventAt: snapshot.lastEventAt, stoppedAtCloseMs }, pr, env);
     return { minutes, worktreeRemoved, notes };
   } catch (err) {
@@ -252,12 +255,12 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
 }
 
 // Read once, in the closing patch, for both the close line and the follow-up's baseline: a poll or an adopt still
-// in flight can write pr.json right after. Undefined when it could not be read; the line then tries again.
-function closingPr(rec: RoomRecord, env: NodeJS.ProcessEnv): PrState['state'] | null | undefined {
+// in flight can write pr.json right after.
+function closingPr(rec: RoomRecord, env: NodeJS.ProcessEnv): PrState['state'] | null {
   try {
     return rec.kind === 'code' ? (roomPr(rec, env)?.state ?? null) : null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
@@ -265,11 +268,10 @@ function closingPr(rec: RoomRecord, env: NodeJS.ProcessEnv): PrState['state'] | 
 function recordOutcome(
   rec: RoomRecord,
   facts: Pick<CloseFacts, 'closedHow' | 'lastEventAt' | 'stoppedAtCloseMs'>,
-  read: PrState['state'] | null | undefined,
+  pr: PrState['state'] | null,
   env: NodeJS.ProcessEnv,
 ): void {
   try {
-    const pr = read !== undefined ? read : rec.kind === 'code' ? (roomPr(rec, env)?.state ?? null) : null;
     appendOutcomeLine(buildCloseLine(rec, { ...facts, closedFinalAt: rec.closedFinalAt!, pr, blocks: countBlocks(rec.room, env, rec.createdAt) }), env);
   } catch (err) {
     warnOnce(`could not record the outcome of ${rec.room}: ${message(err)}`);

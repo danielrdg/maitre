@@ -1556,6 +1556,21 @@ test('a merged or a closed PR closes its room with the PR state in the outcome l
     { room: 'b', decision: 'close', reasons: [`PR closed without merge: ${PR_URL}`] },
   ]);
   assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', 'merged', 'MERGED', 0, last.a), outcomeOf('b', 'janitor', 'pr-closed', 'CLOSED', 0, last.b)]);
+  assert.deepEqual(readRoom('a')!.follow, { lastState: 'MERGED' });
+  assert.deepEqual(readRoom('b')!.follow, { lastState: 'CLOSED' });
+});
+
+test("the closing patch records the close line's PR as the follow-up's baseline, null for none, and none for a scratch room", async () => {
+  project();
+  const a = await open('a', 'proj');
+  await open('b', 'proj');
+  await open('s');
+  pr(a);
+  for (const room of ['a', 'b', 's']) await closeRoom(room, process.env, { exitTimeoutMs: 2000 });
+  assert.deepEqual(outcomes().map((l) => [l.room, l.pr]), [['a', 'OPEN'], ['b', null], ['s', null]]);
+  assert.deepEqual(readRoom('a')!.follow, { lastState: 'OPEN' });
+  assert.deepEqual(readRoom('b')!.follow, { lastState: null });
+  assert.equal(readRoom('s')!.follow, undefined);
 });
 
 test('closedHow is stopped for a dead room, and for one whose folder is gone', async () => {
@@ -1618,5 +1633,6 @@ test('an outcome that cannot be written never stops the close', async () => {
   assert.ok(!('dequeued' in closed));
   assert.equal(closed.closedBy, 'user');
   assert.equal(readRoom('a')!.closedBy, 'user');
+  assert.deepEqual(readRoom('a')!.follow, { lastState: null });
   assert.deepEqual(sb.state().workspaces, {});
 });

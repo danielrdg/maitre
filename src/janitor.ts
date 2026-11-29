@@ -219,17 +219,20 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
     stillMine();
     let closesNow = false;
     let stoppedAtCloseMs = 0;
+    let pr: PrState['state'] | null | undefined;
     const closed = patchRoom(
       rec,
       (fresh) => {
         closesNow = fresh.closedBy === undefined;
         const f = finalClose(fresh, by, Date.now(), stopped);
         stoppedAtCloseMs = f.stoppedAtCloseMs;
-        return f.record;
+        if (!closesNow) return f.record;
+        pr = closingPr(fresh, env);
+        return pr !== undefined && fresh.kind === 'code' ? { ...f.record, follow: { lastState: pr } } : f.record;
       },
       env,
     );
-    if (closesNow) recordOutcome(closed, { closedHow: deps.cause ?? (janitor ? 'idle' : 'hand'), lastEventAt: snapshot.lastEventAt, stoppedAtCloseMs }, env);
+    if (closesNow) recordOutcome(closed, { closedHow: deps.cause ?? (janitor ? 'idle' : 'hand'), lastEventAt: snapshot.lastEventAt, stoppedAtCloseMs }, pr, env);
     return { minutes, worktreeRemoved, notes };
   } catch (err) {
     // Before the tab closed the room is not closed: its minutes go, unless another closer took the marker
@@ -248,10 +251,25 @@ async function closeWith(rec: RoomRecord, by: 'janitor' | 'user', env: NodeJS.Pr
   }
 }
 
-// Never stops the close it records: the room is closed by now.
-function recordOutcome(rec: RoomRecord, facts: Pick<CloseFacts, 'closedHow' | 'lastEventAt' | 'stoppedAtCloseMs'>, env: NodeJS.ProcessEnv): void {
+// Read once, in the closing patch, for both the close line and the follow-up's baseline: a poll or an adopt still
+// in flight can write pr.json right after. Undefined when it could not be read; the line then tries again.
+function closingPr(rec: RoomRecord, env: NodeJS.ProcessEnv): PrState['state'] | null | undefined {
   try {
-    const pr = rec.kind === 'code' ? (roomPr(rec, env)?.state ?? null) : null;
+    return rec.kind === 'code' ? (roomPr(rec, env)?.state ?? null) : null;
+  } catch {
+    return undefined;
+  }
+}
+
+// Never stops the close it records: the room is closed by now.
+function recordOutcome(
+  rec: RoomRecord,
+  facts: Pick<CloseFacts, 'closedHow' | 'lastEventAt' | 'stoppedAtCloseMs'>,
+  read: PrState['state'] | null | undefined,
+  env: NodeJS.ProcessEnv,
+): void {
+  try {
+    const pr = read !== undefined ? read : rec.kind === 'code' ? (roomPr(rec, env)?.state ?? null) : null;
     appendOutcomeLine(buildCloseLine(rec, { ...facts, closedFinalAt: rec.closedFinalAt!, pr, blocks: countBlocks(rec.room, env, rec.createdAt) }), env);
   } catch (err) {
     warnOnce(`could not record the outcome of ${rec.room}: ${message(err)}`);

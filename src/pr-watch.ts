@@ -399,10 +399,12 @@ class Watch {
   private async look(rec: RoomRecord): Promise<Seen> {
     const pr = readPr(rec.room, this.env);
     if (pr !== undefined && ownsPr(rec, pr)) {
-      if (pr.state === 'MERGED') return 'nothing';
+      const { lastState } = followOf(rec);
+      const last = lastState === undefined ? pr.state : lastState;
+      if (pr.state === 'MERGED') return last === 'MERGED' ? 'nothing' : { state: 'MERGED', write: () => undefined };
       const out = await this.gh(['pr', 'view', pr.url, '--json', 'state'], isDir(rec.dir) ? rec.dir : roomDir(rec.room, this.env));
       const state = parseViewState(out);
-      if (state === (followOf(rec).lastState ?? pr.state)) return 'same';
+      if (state === last) return 'same';
       return { state, write: () => patchPr(rec.room, (now) => (ownsPr(rec, now) ? { ...now, state, seenAt: this.now } : undefined), this.env) };
     }
     if (typeof rec.branch !== 'string' || rec.branch === '' || !isDir(rec.dir)) return 'nothing';

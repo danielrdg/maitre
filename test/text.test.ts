@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fencedData } from '../src/minutes.js';
 import { shownText } from '../src/pending.js';
 import { blockHidden, shownBlock, type Block } from '../src/room-state.js';
-import { unsafeBody, unsafeLine } from '../src/text.js';
+import { safeBody, safeLine, unsafeBody, unsafeLine } from '../src/text.js';
 
 const INVISIBLE = ['​', '‌', '‍', '‎', '‏', '؜', ' ', ' ', '\u2060', '\u2061', '\u2064', '\ufeff', '\u00ad', '\u180e', '\u{E0001}', '\u{E0041}', '\u{E007F}'];
 
@@ -114,4 +114,24 @@ test('two labels told apart only by a joiner or a variation selector look alike:
   const plain = asked('\u{1F468}\u200d\u{1F4BB}', '\u{1F44D}', 'Red wine', 'Redwine');
   assert.equal(blockHidden(plain), false);
   assert.equal(shownBlock(plain), plain);
+});
+
+test('a string is flagged hidden exactly when its shown form holds a ?, variation selectors around a joiner included', () => {
+  const tricky = [
+    '\u{1F44D}\ufe0f\ufe0f\u200d\u{1F525}',
+    '\u{1F44D}\u200d\ufe0f\u{1F525}',
+    '\u{1F44D}\ufe0f\u{1F3FD}\u200d\u{1F44D}',
+    '\u{1F44D}\u{E0100}\u200d\u{1F525}',
+  ];
+  for (const t of tricky) {
+    assert.equal(shownText(t, 20).includes('?'), false, JSON.stringify(t));
+    assert.equal(unsafeLine(t), false, JSON.stringify(t));
+    assert.equal(unsafeBody(t), false, JSON.stringify(t));
+    assert.equal(blockHidden(asked(`Go ${t}`, 'No')), false, JSON.stringify(t));
+  }
+  const all = [...tricky, ...JOINED, 'a\u200db', '\u200d\u{1F468}', '\u{1F468}\u200d', 'a\ufe0f\u200db', '\u{1F468}\ufe0f\u200d\u200d\u{1F4BB}', 'x\u202ey', 'I \u2764\ufe0f it'];
+  for (const t of all) {
+    assert.equal(unsafeLine(t), safeLine(t).includes('?'), JSON.stringify(t));
+    assert.equal(unsafeBody(t), safeBody(t).includes('?'), JSON.stringify(t));
+  }
 });

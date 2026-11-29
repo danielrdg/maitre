@@ -213,6 +213,22 @@ test('route runs the exact claude argv, with the request only in argv and no ses
   assert.deepEqual([call.env.ANTHROPIC_BASE_URL, call.env.CLAUDE_CONFIG_DIR], ['https://gw', '/cfg']);
 });
 
+test('the router prompt is identical with outcomes.jsonl seeded', async () => {
+  writeIndex(PROJECTS);
+  const env = reply(envelope(NEW_ROOM));
+  await route('fix the invoice bug', env);
+  const seeded = join(sb.home, 'state', 'outcomes.jsonl');
+  mkdirSync(join(sb.home, 'state'), { recursive: true });
+  const line = (room: string) => JSON.stringify({ v: 2, room, project: 'backend', kind: 'code', taskType: 'build', model: 'opus', tableModel: 'opus', via: 'route', createdAt: 1, closedHow: 'merged', pr: 'MERGED', blocks: 0 }) + '\n';
+  writeFileSync(seeded, line('seeded-a') + line('seeded-b'));
+  writeFileSync(`${seeded}.1`, line('seeded-c'));
+  await route('fix the invoice bug', env);
+  const calls = claudeCalls();
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].argv[1], calls[1].argv[1]);
+  assert.deepEqual(calls[0].argv, calls[1].argv);
+});
+
 test('route fails with one RouterError line when claude is missing, exits non-zero, times out or answers garbage', async () => {
   const none = join(sb.dir, 'empty');
   mkdirSync(none);

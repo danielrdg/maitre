@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { roomToAgents, diffRooms, lookFor, createLiveCast, LiveSource, createBell, titleFor } from '../../lounge/js/live.js';
+import { roomToAgents, diffRooms, lookFor, createLiveCast, LiveSource, createBell, titleFor, singleRoom } from '../../lounge/js/live.js';
 import { STATE_KEYS, t } from '../../lounge/js/i18n.js';
 import { MODEL } from '../../lounge/js/sprites.js';
 import { panelModel, renderPanel } from '../../lounge/js/panel.js';
@@ -521,6 +521,45 @@ test('LiveSource drops junk floors and survives a snapshot without them', () => 
   assert.deepEqual(floors, [[good, { project: 'd', floor: 4, theme: 'tiki', locked: false }]]);
   assert.deepEqual(src.floors, floors[0]);
   src.stop();
+});
+
+test('LiveSource tells an old server (a snapshot with no floors field at all) from a building with no floor open', () => {
+  const calls = [];
+  const src = new LiveSource('api/events', r => calls.push(['rooms', r.length]), () => {},
+    { EventSource: FakeEventSource, onFloors: f => calls.push(['floors', f.length]), onOldServer: old => calls.push(['old', old]) });
+  src.start();
+  const es = FakeEventSource.last;
+  es.emit('snapshot', JSON.stringify({ rooms: [room({ room: 'a' })] }));
+  assert.deepEqual(calls, [['old', true], ['rooms', 1]], 'told before the rooms land');
+  calls.length = 0;
+  es.emit('snapshot', JSON.stringify({ rooms: [room({ room: 'a' })], floors: [] }));
+  assert.deepEqual(calls, [['old', false], ['floors', 0], ['rooms', 1]], 'floors present but empty: the building');
+  calls.length = 0;
+  es.emit('snapshot', JSON.stringify({ rooms: [] }));
+  es.emit('floors', JSON.stringify([{ project: 'api', floor: 1, theme: 'deco', locked: false }]));
+  assert.deepEqual(calls, [['old', true], ['rooms', 0], ['old', false], ['floors', 1]], 'a floors event comes only from a server that has them');
+  src.stop();
+});
+
+test('singleRoom: an old server puts everyone in the one room; a new one brings the building back, each room seated in its place', () => {
+  const F = [{ project: 'api', floor: 1, theme: 'deco', locked: false }];
+  const { rng, fxRng } = makeRngs(7);
+  const world = createWorld({ rng, fxRng, floors: F });
+  world.here = 'floor:api'; world.view = 'floor:api';
+  const rooms = [room({ room: 'a', project: 'api', kind: 'code' }), room({ room: 'b', project: 'api', kind: 'code', state: 'blocked' })];
+  createLiveCast(world, {}).snapshot(rooms);
+  const before = [...world.agents];
+  assert.deepEqual(before.map(a => a.place), ['floor:api', 'lobby']);
+  const gone = singleRoom(world, true);
+  assert.deepEqual(gone, before, 'the building\'s agents are handed back to be cleared');
+  assert.deepEqual(world.agents, []);
+  assert.equal('floors' in world || 'here' in world || 'view' in world, false, 'the single-room world');
+  createLiveCast(world, {}).snapshot(rooms);
+  assert.deepEqual(world.agents.map(a => [a.liveId, a.place, a.walking]), [['a', undefined, false], ['b', undefined, false]], 'seated in the one room');
+  assert.deepEqual(singleRoom(world, false, F).length, 2);
+  assert.deepEqual(world.floors, F);
+  createLiveCast(world, {}).snapshot(rooms);
+  assert.deepEqual(world.agents.map(a => [a.liveId, a.place, a.walking]), [['a', 'floor:api', false], ['b', 'lobby', false]], 'back in the building');
 });
 
 test('LiveSource still works without an onFloors callback', () => {

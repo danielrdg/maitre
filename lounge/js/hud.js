@@ -84,12 +84,15 @@ export function themeButtonModel(floor, { busy = null, error = null } = {}, lang
   if (!floor) return null;
   const vars = { n: floor.floor, name: t(`theme.${THEME_IDS.includes(floor.theme) ? floor.theme : 'hall'}`, lang) };
   const locked = floor.locked === true;
+  // One save at a time: another floor's save in flight would drop this floor's click.
+  const waiting = !locked && busy !== null && busy !== floor.project;
   return {
     project: floor.project,
     text: t(locked ? 'theme.buttonLocked' : 'theme.button', lang, vars),
-    note: locked ? t(floor.project === SCRATCH ? 'theme.scratch' : 'theme.config', lang) : null,
+    note: locked ? t(floor.project === SCRATCH ? 'theme.scratch' : 'theme.config', lang) : waiting ? t('theme.wait', lang) : null,
     next: locked ? null : nextTheme(floor.theme),
-    disabled: locked || busy === floor.project,
+    waiting,
+    disabled: locked || busy !== null,
     error: error?.project === floor.project ? t('theme.failed', lang, { message: error.message }) : null,
   };
 }
@@ -136,7 +139,7 @@ export function renderViews(root, model, lang = 'en') {
   root.append(row, lift);
   const th = model.theme;
   if (th) {
-    const b = el(doc, 'button', 'themebtn' + (th.note ? ' locked' : ''), th.text);
+    const b = el(doc, 'button', 'themebtn' + (th.waiting ? ' wait' : th.note ? ' locked' : ''), th.text);
     b.type = 'button';
     if (th.disabled) b.disabled = true;
     if (th.note) { b.append(el(doc, 'small', null, th.note)); b.setAttribute('aria-label', `${th.text} · ${th.note}`); }

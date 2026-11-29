@@ -25,6 +25,8 @@ export function viewOfKey(nav, key) {
 }
 // Kept fractional, so small wheel deltas add up; the facade rounds it when it draws.
 export const clampScroll = (nav, v) => Math.min(facadeLayout(nav.floors, 0).maxScroll, Math.max(0, +v || 0));
+// The least scroll that shows the roof whole (its shaft cap stands 10 px above it), so the most below it shows too.
+export const roofScroll = nav => clampScroll(nav, 10 - facadeLayout(nav.floors, 0).levels.at(-1).y);
 // The lift button to light: where the car is going, else the level on screen, else where it stands.
 export const liftHere = nav => (nav.lift.moving ? nav.lift.to : keyOfView(nav) ?? nav.lift.at);
 
@@ -44,6 +46,8 @@ export function show(nav, v) {
 
 // The user did something here (opened the reception, typed, clicked the canvas): the first floors no longer move them.
 export function userActs(nav) { nav.userMoved = true; }
+// A canvas click counts too, except the one that only turned the sound on ("click anywhere") and hit nothing.
+export function canvasClicked(nav, { armedSound = false, hit = null } = {}) { if (!armedSound || hit) userActs(nav); }
 
 export function floorButton(nav) {
   const p = floorOf(nav, nav.lastFloor) ? nav.lastFloor : nav.floors[0]?.project;

@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { THEME_IDS, THEMES, musicFor, themeOf, nextTheme } from '../../lounge/js/themes.js';
 import { STYLE_IDS } from '../../lounge/js/music.js';
@@ -20,7 +20,10 @@ function fakeCanvas() {
   });
   return { width: 0, height: 0, getContext: () => ctx, calls };
 }
-globalThis.document ??= { createElement: () => fakeCanvas() };
+// The sprites need a document for their canvases: lent for this file's tests only.
+const ownDocument = !('document' in globalThis);
+before(() => { if (ownDocument) globalThis.document = { createElement: () => fakeCanvas() }; });
+after(() => { if (ownDocument) delete globalThis.document; });
 
 const shape = th => Object.fromEntries(Object.entries(th).map(([k, v]) => [k, Array.isArray(v) ? `array:${v.length}` : typeof v]));
 

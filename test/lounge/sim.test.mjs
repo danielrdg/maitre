@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWorld, stepWorld, demoActions, makeRngs, STEP } from '../../lounge/js/sim.js';
+import { createWorld, stepWorld, demoActions, makeRngs, STEP, onScreen } from '../../lounge/js/sim.js';
 import { renderFrame } from '../../lounge/js/scene.js';
 
 // Just enough of a 2D canvas for renderFrame and the sprite builder to run in Node.
@@ -8,7 +8,8 @@ function fakeCanvas() {
   const ctx = new Proxy({
     getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
     createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }),
-    createRadialGradient: () => ({ addColorStop() {} }),
+    gradients: 0,
+    createRadialGradient: () => { ctx.gradients++; return { addColorStop() {} }; },
   }, {
     get: (t, k) => (k in t ? t[k] : () => {}),
     set: (t, k, v) => { t[k] = v; return true; },
@@ -163,6 +164,61 @@ for (const here of [null, 'floor:docs', 'lobby']) test(`demo merge dances on the
   assert.equal(nw.place, 'lobby');
   assert.equal(front.state, 'coffee');
   assert.equal(front.place, `floor:${front.info.project}`, 'the front room went up to its floor');
+});
+
+test('onScreen: the single room shows everything; the building only the place in view, the terrace with the lobby', () => {
+  assert.equal(onScreen(createWorld(), 'floor:api'), true);
+  assert.equal(onScreen(createWorld(), null), true);
+  const world = createWorld({ floors: [] });
+  world.view = 'floor:api';
+  assert.equal(onScreen(world, 'floor:api'), true);
+  assert.equal(onScreen(world, 'floor:docs'), false);
+  assert.equal(onScreen(world, null), false, 'nowhere in particular is nowhere in the building');
+  world.view = 'lobby';
+  assert.equal(onScreen(world, 'lobby'), true);
+  assert.equal(onScreen(world, 'terrace'), true);
+  world.view = 'facade';
+  assert.equal(onScreen(world, 'lobby'), false, 'the facade draws no popup at room coordinates');
+});
+
+test('demo merge: "MERGE!" and the fireworks belong to the merged room\'s floor, and show only while it is in view', async () => {
+  const { world } = await demoWorld();
+  const w = world.agents.find(a => a.state === 'whisky');
+  world.view = world.here = 'floor:docs';
+  const pops = [];
+  const act = demoActions(world, { later: () => {}, popup: (x, y, key, small, place) => pops.push({ key, place }) });
+  let t = 1;
+  act.merge(t);
+  assert.deepEqual(pops, [{ key: 'pop.merge', place: w.place }]);
+  const sparks = () => world.particles.parts.filter(p => p.k === 'spark').length;
+  for (let i = 0; i < 60; i++) { t += STEP; stepWorld(world, STEP, t); }
+  assert.equal(sparks(), 0, 'no fireworks over another floor');
+  const ctx = fakeCanvas().getContext('2d');
+  renderFrame(ctx, fakeCanvas(), world, t);
+  const away = ctx.gradients;
+  world.view = world.here = w.place;
+  for (let i = 0; i < 60; i++) { t += STEP; stepWorld(world, STEP, t); }
+  assert.ok(sparks() > 0, 'fireworks on its own floor');
+  ctx.gradients = 0;
+  renderFrame(ctx, fakeCanvas(), world, t);
+  assert.equal(ctx.gradients, away + 1, 'and the window glows only there');
+});
+
+test('demo block with the reception full says so in the view on screen, whichever it is', async () => {
+  for (const view of ['lobby', 'floor:docs', 'facade']) {
+    const { world } = await demoWorld();
+    world.view = view;
+    const pops = [];
+    const act = demoActions(world, { later: () => {}, popup: (x, y, key, small, place) => pops.push({ key, place }) });
+    act.block(0); act.block(0);
+    assert.deepEqual(pops, [{ key: 'pop.receptionFull', place: view }], view);
+    assert.equal(onScreen(world, pops[0].place), true, `${view}: shown`);
+  }
+  const { world } = await demoWorld();
+  const pops = [];
+  demoActions(world, { later: () => {}, popup: (x, y, key, small, place) => pops.push(place) }).block(0);
+  demoActions(world, { later: () => {}, popup: (x, y, key, small, place) => pops.push(place) }).block(0);
+  assert.deepEqual(pops, ['lobby'], 'before any view is set: the lobby, where the bell is');
 });
 
 test('with a seed, the demo building runs the same twice', async () => {

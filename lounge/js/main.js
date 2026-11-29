@@ -14,9 +14,9 @@ import { hudModel, renderHud, renderHelp, viewsModel, renderViews, chipModel, ch
 import { STEPS, demoFloors } from './demo.js';
 import { FLOOR, LOBBY } from './places.js';
 import { defaultView } from './building.js';
-import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs } from './views.js';
-import { STEP, makeRngs, createWorld, stepWorld, ringNow, demoActions } from './sim.js';
-import { createLiveCast, createBell, titleFor, LiveSource } from './live.js';
+import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs, canvasClicked, roofScroll } from './views.js';
+import { STEP, makeRngs, createWorld, stepWorld, ringNow, demoActions, onScreen } from './sim.js';
+import { createLiveCast, createBell, titleFor, LiveSource, singleRoom } from './live.js';
 import { receptionSession, openTerminal, wakeRoom, sendAnswer, answerTimeout, sendMessage, fetchConversation, oneWakeAtATime, loungePlacement } from './reception.js';
 import { conversationFeed } from './conversation.js';
 import { saveFloorTheme, themeSwitch, withSavedTheme } from './floors-api.js';
@@ -62,7 +62,8 @@ export function boot(doc = document) {
   const at = (el, [x, y]) => { el.style.display = ''; el.style.left = pct(x, W); el.style.top = pct(y, H); };
 
   // The demo is a building of made-up projects with floors of its own; the live lounge gets its floors from the server.
-  const building = !capture;
+  // A live lounge whose server is older than the building falls back to the single room (see startLive).
+  let building = !capture;
   const world = createWorld({ demo, rng, fxRng, ...(building ? { floors: demo ? demoFloors() : [] } : {}) });
   const { agents } = world;
   let floors = world.floors ?? [];
@@ -81,6 +82,8 @@ export function boot(doc = document) {
   const sfx = createSfx({ rng: fxRng, makeCtx: makeAudio });
   if (capture) sfx.setOn(false);
   const music = new MusicController(makeAudio);
+  music.setHidden(doc.hidden === true);
+  doc.addEventListener('visibilitychange', () => music.setHidden(doc.hidden === true));
 
   // ---------- HTML overlays ----------
   let showNames = true;
@@ -135,28 +138,32 @@ export function boot(doc = document) {
   }
 
   // In capture mode the pop animation is scrubbed to simulation time instead of playing.
-  // A held popup is a balloon that stays until the returned function removes it.
-  const pops = new Set();
+  // A held popup is a balloon that stays until the returned function removes it. The others are the
+  // view's own, at its coordinates: a view change takes them away (`passing`).
+  const pops = new Set(), passing = new Set();
   function popup(x, y, text, small, hold = false) {
     const el = doc.createElement('div'); el.className = 'pop' + (small ? ' small' : '') + (hold ? ' say' : ''); el.textContent = text;
     el.style.left = pct(x, W); el.style.top = pct(y, H);
     stage.appendChild(el);
     if (hold) return () => el.remove();
     if (capture) { el.style.animationPlayState = 'paused'; el.dataset.born = String(simTime); pops.add(el); }
-    later(() => { el.remove(); pops.delete(el); }, 1.9);
+    passing.add(el);
+    later(() => { el.remove(); pops.delete(el); passing.delete(el); }, 1.9);
   }
   const scrubPops = () => { for (const el of pops) el.style.animationDelay = `${-(simTime - Number(el.dataset.born))}s`; };
 
   // ---------- simulation ----------
   const hooks = {
     sfx, later,
-    popup: (x, y, key, small) => popup(x, y, tr(key), small),
+    popup: (x, y, key, small, place) => { if (onScreen(world, place)) popup(x, y, tr(key), small); },
     onGone: a => { tags.get(a.uid)?.remove(); tags.delete(a.uid); if (panelFor === a) closePanel(); },
   };
   const actions = demoActions(world, hooks);
 
   // ---------- the building: views, the lift, the chip ----------
   const nav = createNav(floors, building ? (demo ? defaultView(floors) : { view: 'lobby' }) : { view: 'classic' });
+  // The demo's building is taller than the stage: it opens on the roof and as many floors as fit under it.
+  if (demo) nav.scroll = roofScroll(nav);
   // When lift doors last opened at a level, by its key: the user's arrival or an agent stepping in or out.
   const doorsAt = new Map();
   let carOpenAt = -9;
@@ -164,7 +171,12 @@ export function boot(doc = document) {
 
   function setView(v) {
     show(nav, v);
-    world.here = v.view === 'floor' ? `floor:${v.project}` : null;
+    if (building) {
+      world.here = v.view === 'floor' ? `floor:${v.project}` : null;
+      world.view = world.here ?? v.view;
+    }
+    for (const el of passing) el.remove();
+    passing.clear();
     world.hitboxes = [];
     world.particles.parts.length = 0; world.particles.tableCards.length = 0;
     tip.style.display = 'none';
@@ -420,12 +432,14 @@ export function boot(doc = document) {
     return null;
   }
 
+  // True for the gesture that armed the sound.
   function arm() {
-    if (capture) return;
+    if (capture) return false;
     music.onGesture();
-    if (!sfx.arm()) return;
+    if (!sfx.arm()) return false;
     hint.style.display = 'none';
     if (agents.some(a => a.state === 'blocked')) ringNow(world, nowSec(), sfx);
+    return true;
   }
 
   cv.addEventListener('mousemove', e => {
@@ -450,8 +464,9 @@ export function boot(doc = document) {
     nav.scroll = clampScroll(nav, nav.scroll - e.deltaY * px * 0.25);
   }, { passive: false });
   cv.addEventListener('click', e => {
-    arm(); userActs(nav);
+    const armedSound = arm();
     const [x, y] = toCanvas(e); const h = hitAt(x, y);
+    canvasClicked(nav, { armedSound, hit: h });
     if (!h) return;
     if (h.kind === 'lever') { if (!isSpinning(h.ref)) { startSpin(h.ref, nowSec(), true, rng); sfx.thunk(); } return; }
     sfx.pop();
@@ -562,7 +577,7 @@ export function boot(doc = document) {
 
   // ---------- live rooms ----------
   function startLive() {
-    const cast = createLiveCast(world);
+    let cast = createLiveCast(world);
     // Shares world.ding with the render loop, so a visible tab never rings twice.
     const bell = createBell({ ding: world.ding, ring: () => { world.ringUntil = nowSec() + 1; sfx.ding(); } });
     win.setInterval(() => bell.tick(nowSec()), 1000);
@@ -572,6 +587,24 @@ export function boot(doc = document) {
     const offline = doc.createElement('div'); offline.className = 'notice'; offline.style.display = 'none';
     offline.textContent = tr('live.disconnected');
     stage.appendChild(offline);
+    const oldNote = doc.createElement('div'); oldNote.className = 'oldserver'; oldNote.style.display = 'none';
+    oldNote.textContent = tr('live.oldServer');
+    stage.appendChild(oldNote);
+    // A server older than the building (`npm run build` without a restart) sends no floors: the single room,
+    // everyone in it, as before the building. A snapshot with floors brings the building back.
+    let oldServer = false;
+    const onOldServer = old => {
+      if (old === oldServer) return;
+      oldServer = old;
+      for (const a of singleRoom(world, old, floors)) hooks.onGone(a);
+      cast = createLiveCast(world);
+      building = !old;
+      oldNote.style.display = old ? '' : 'none';
+      viewsEl.style.display = old ? 'none' : '';
+      chipEl.style.display = 'none';
+      flushLabels();
+      setView(old ? { view: 'classic' } : { view: 'lobby' });
+    };
     const refresh = touched => {
       empty.style.display = cast.ids().length || bell.disconnected ? 'none' : '';
       offline.style.display = bell.disconnected ? '' : 'none';
@@ -585,7 +618,7 @@ export function boot(doc = document) {
     new LiveSource('api/events',
       rooms => { bell.snapshot(rooms, nowSec()); refresh(cast.snapshot(rooms)); },
       room => { bell.room(room, nowSec()); refresh(cast.room(room)); },
-      { onClosed: () => { bell.disconnect(); refresh([]); }, onFloors }).start();
+      { onClosed: () => { bell.disconnect(); refresh([]); }, onFloors, onOldServer }).start();
   }
 
   // ---------- corner controls ----------

@@ -177,6 +177,58 @@ test('odd entries in floors.json are dropped with a warning; the next number fol
   assert.deepEqual(short(openFloors(['api'], h.env, h.warn)), [['api', 5, 'casino', false]]);
 });
 
+test('duplicate floor numbers: the first entry keeps its number, the rest follow the highest, one warning, written back', () => {
+  const h = home();
+  mkdirSync(join(h.env.MAITRE_HOME!, 'state'), { recursive: true });
+  writeFileSync(
+    h.file,
+    '{"webshop":{"floor":2,"theme":"hall"},"api":{"floor":2,"theme":"casino"},"mobile":{"floor":5,"theme":"deco"},"docs":{"floor":2,"theme":"tiki"}}',
+  );
+  const want = { webshop: { floor: 2, theme: 'hall' }, api: { floor: 6, theme: 'casino' }, mobile: { floor: 5, theme: 'deco' }, docs: { floor: 7, theme: 'tiki' } };
+  assert.deepEqual(readFloors(h.env, h.warn), want);
+  assert.equal(h.warnings.length, 1, h.warnings.join('\n'));
+  assert.match(h.warnings[0]!, /floors\.json.*api.*docs/);
+  assert.deepEqual(stored(h.file), want, 'written back');
+  const written = readFileSync(h.file, 'utf8');
+  const stamp = statSync(h.file).mtimeMs;
+  const state = readdirSync(join(h.env.MAITRE_HOME!, 'state')).sort();
+  assert.deepEqual(readFloors(h.env, h.warn), want);
+  assert.equal(readFileSync(h.file, 'utf8'), written, 'a second read leaves the file alone');
+  assert.equal(statSync(h.file).mtimeMs, stamp);
+  assert.deepEqual(readdirSync(join(h.env.MAITRE_HOME!, 'state')).sort(), state, 'and backs nothing up again');
+  const floors = openFloors(['webshop', 'api', 'mobile', 'docs'], h.env, h.warn);
+  assert.deepEqual(floors.map((f) => f.floor), [2, 5, 6, 7], 'every floor its own number');
+  assert.deepEqual(readFloors(h.env, h.warn), want);
+  assert.equal(h.warnings.length, 1, 'no second warning');
+});
+
+test('the write-back of renumbered floors keeps the hand-edited file, odd entries and all, as floors.json.bad-<time>', () => {
+  const h = home();
+  const state = join(h.env.MAITRE_HOME!, 'state');
+  mkdirSync(state, { recursive: true });
+  const original = '{"webshop":{"floor":1,"theme":"hall"},"api":{"floor":1,"theme":"casino"},"docs":{"floor":"3","theme":"disco"}}';
+  writeFileSync(h.file, original);
+  assert.deepEqual(readFloors(h.env, h.warn), { webshop: { floor: 1, theme: 'hall' }, api: { floor: 2, theme: 'casino' } });
+  const kept = readdirSync(state).filter((f) => /^floors\.json\.bad-\d+$/.test(f));
+  assert.equal(kept.length, 1, readdirSync(state).join(', '));
+  assert.equal(readFileSync(join(state, kept[0]!), 'utf8'), original, 'the odd docs entry survives in the backup');
+  assert.ok(h.warnings.some((w) => w.includes(kept[0]!)), `the warning names the backup: ${h.warnings.join(' | ')}`);
+  assert.deepEqual(stored(h.file), { webshop: { floor: 1, theme: 'hall' }, api: { floor: 2, theme: 'casino' } });
+});
+
+test('duplicate floor numbers that cannot be written back still read renumbered, with a warning', () => {
+  const h = home();
+  const state = join(h.env.MAITRE_HOME!, 'state');
+  mkdirSync(state, { recursive: true });
+  writeFileSync(h.file, '{"webshop":{"floor":1,"theme":"hall"},"api":{"floor":1,"theme":"casino"}}');
+  // A directory where the atomic write's temp file would go makes the write fail without touching the file.
+  mkdirSync(join(state, `floors.json.${process.pid}.tmp`), { recursive: true });
+  const blocked = readdirSync(state).length;
+  assert.deepEqual(readFloors(h.env, h.warn), { webshop: { floor: 1, theme: 'hall' }, api: { floor: 2, theme: 'casino' } });
+  assert.ok(h.warnings.some((w) => w.includes('cannot write')), h.warnings.join('\n'));
+  assert.equal(readdirSync(state).length, blocked);
+});
+
 test('setTheme stores the theme in floors.json only; unknown project or theme, or a locked one, throw FloorError', () => {
   const h = home();
   config(h.env, { projects: { api: { theme: 'garden' } } });

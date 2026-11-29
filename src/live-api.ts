@@ -181,10 +181,13 @@ export class LiveRooms {
     const block = reduced.block === undefined ? undefined : shownBlock(startingOnly(reduced) ? { ...reduced.block, starting: true as const } : reduced.block);
     const state = block === reduced.block ? reduced : { ...reduced, block };
     const rec = this.record(state.room);
+    // A record that went away starts a fresh grace, from the first time it is missed.
+    if (!rec && state.state !== 'exit' && !this.firstSeen.has(state.room)) this.firstSeen.set(state.room, this.now());
     const starting = this.now() - (this.firstSeen.get(state.room) ?? -Infinity) < START_GRACE_MS;
     if (!rec) return starting ? state : { ...state, kind: 'scratch' };
     // A closed record seen with lines after its close is an earlier opening's: this one may not have written its own yet.
     if (rec.closedBy !== undefined && starting) return state;
+    this.firstSeen.delete(state.room);
     const out: RoomState = { ...state };
     // As the answer, message and conversation routes read the registry; a hand-run room has no record.
     if (isRecord(rec) && rec.closedBy === undefined) out.registered = true;
@@ -327,6 +330,7 @@ export class LiveRooms {
     if (prev === undefined || reopens || (prev.state === 'exit' && next.state !== 'exit')) this.firstSeen.set(line.room, typeof line.ts === 'number' ? line.ts : this.now());
     if (prev?.state === 'exit' && next.state === 'exit') return next;
     this.emit(this.present(line.room)!);
+    if (next.state === 'exit') this.firstSeen.delete(line.room);
     return next;
   }
 

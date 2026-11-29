@@ -33,10 +33,10 @@ export interface Block {
 // Joiners and variation selectors: kept between emoji, yet a joiner that forms no known emoji draws as the two alone.
 const JOINS = /[\u200d\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/gu;
 
-// Two labels that read the same once their joiners and variation selectors are dropped.
+// Two different labels that read the same once their joiners and variation selectors are dropped.
 const lookalike = (q: { options: { label: string }[] }): boolean => {
-  const labels = q.options.map((o) => o.label.replace(JOINS, ''));
-  return new Set(labels).size !== labels.length;
+  const raw = new Set(q.options.map((o) => o.label));
+  return new Set([...raw].map((l) => l.replace(JOINS, ''))).size < raw.size;
 };
 
 // A question that could look like another on screen or in the lounge: two labels told apart only by an

@@ -114,6 +114,9 @@ test('two labels told apart only by a joiner or a variation selector look alike:
   const plain = asked('\u{1F468}\u200d\u{1F4BB}', '\u{1F44D}', 'Red wine', 'Redwine');
   assert.equal(blockHidden(plain), false);
   assert.equal(shownBlock(plain), plain);
+  // The same label twice holds nothing hidden: that is plan()'s own refusal (no digit can be trusted), not this one.
+  assert.equal(blockHidden(asked('Yes', 'Yes', 'No')), false);
+  assert.equal(blockHidden(asked('\u{1F44D}\u200d\u{1F44D}', '\u{1F44D}\u{1F44D}', '\u{1F44D}\u{1F44D}')), true, 'a lookalike beside a repeat');
 });
 
 test('a string is flagged hidden exactly when its shown form holds a ?, variation selectors around a joiner included', () => {

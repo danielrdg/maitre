@@ -1,9 +1,24 @@
-import { appendFileSync, chmodSync, closeSync, mkdirSync, openSync, readSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { HookLine } from './events.js';
-import { maitreHome, roomDir } from './paths.js';
+import { tryFileLock } from './file-lock.js';
+import { maitreHome, roomDir, roomSlug } from './paths.js';
+import type { PrState } from './pr-state.js';
+import { MODEL } from './room-open.js';
 import { isStartingNote } from './room-state.js';
-import type { RoomRecord } from './rooms.js';
+import { tallyOf, type RoomRecord } from './rooms.js';
+import { isTaskType } from './task-types.js';
+
+export const OUTCOMES = {
+  followMs: 14 * 24 * 60 * 60 * 1000,
+  followFailures: 10,
+  rotateBytes: 1024 * 1024,
+  readCapBytes: 1.5 * 1024 * 1024,
+  readLineBytes: 4096,
+  writeLineBytes: 2048,
+  sample: 5,
+  projectChars: 100,
+} as const;
 
 const READ_CHUNK = 64 * 1024;
 // Hook lines are capped far below this, as in the event tail: a longer line is not ours.
@@ -106,4 +121,93 @@ export function appendOutcome(rec: RoomRecord, extra: { pr: string | null; block
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   appendFileSync(file, JSON.stringify(line) + '\n', { mode: 0o600 });
   chmodSync(file, 0o600);
+}
+
+export type CloseHow = 'hand' | 'idle' | 'stopped' | 'merged' | 'pr-closed';
+
+export interface CloseFacts {
+  closedHow: CloseHow;
+  closedFinalAt: number;
+  lastEventAt?: number;
+  pr: PrState['state'] | null;
+  blocks: number;
+  stoppedAtCloseMs: number;
+}
+
+const HOWS: readonly string[] = ['hand', 'idle', 'stopped', 'merged', 'pr-closed'];
+const PR_STATES: readonly string[] = ['OPEN', 'MERGED', 'CLOSED'];
+
+const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const modelOf = (v: unknown): string | null => (typeof v === 'string' && MODEL.test(v) ? v : null);
+const prOf = (v: unknown): PrState['state'] | null => (typeof v === 'string' && PR_STATES.includes(v) ? (v as PrState['state']) : null);
+
+// A hand-edited record can hold anything: every field is bounded here so the line always fits writeLineBytes.
+function slugged(room: unknown): string {
+  try {
+    return typeof room === 'string' ? roomSlug(room) : '';
+  } catch {
+    return '';
+  }
+}
+
+export function buildCloseLine(rec: RoomRecord, f: CloseFacts): Record<string, unknown> {
+  const tally = tallyOf(rec);
+  return {
+    v: 2,
+    room: slugged(rec.room),
+    project: typeof rec.project === 'string' ? Array.from(rec.project).slice(0, OUTCOMES.projectChars).join('') : null,
+    kind: rec.kind === 'code' ? 'code' : 'scratch',
+    taskType: isTaskType(rec.taskType) ? rec.taskType : 'other',
+    ...(rec.typeGuessed === true ? { typeGuessed: true } : {}),
+    model: modelOf(rec.model),
+    tableModel: modelOf(rec.tableModel),
+    via: rec.via === 'route' || rec.via === 'hand' ? rec.via : null,
+    createdAt: num(rec.createdAt),
+    closedAt: num(rec.closedAt),
+    closedFinalAt: num(f.closedFinalAt),
+    closedBy: rec.closedBy === 'janitor' || rec.closedBy === 'user' ? rec.closedBy : null,
+    closedHow: HOWS.includes(f.closedHow) ? f.closedHow : null,
+    lastEventAt: num(f.lastEventAt),
+    pr: prOf(f.pr),
+    blocks: num(f.blocks),
+    parks: tally.parks,
+    wakes: tally.wakes,
+    parkedMs: tally.parkedMs,
+    resumedGapMs: tally.resumedGapMs,
+    stoppedAtCloseMs: num(f.stoppedAtCloseMs),
+  };
+}
+
+export function buildUpdateLine(u: { room: string; createdAt: number; pr: PrState['state']; prSeenAt: number }): Record<string, unknown> {
+  return { v: 2, update: 'pr', room: slugged(u.room), createdAt: num(u.createdAt), pr: prOf(u.pr), prSeenAt: num(u.prSeenAt) };
+}
+
+// Throws on a refusal or an I/O error; the caller warns. O_NOFOLLOW: a symlink planted as the file is never written through.
+export function appendOutcomeLine(obj: object, env: NodeJS.ProcessEnv = process.env, opts: { rotateBytes?: number } = {}): void {
+  const buf = Buffer.from(JSON.stringify(obj) + '\n', 'utf8');
+  if (buf.length > OUTCOMES.writeLineBytes) throw new Error('outcome line over 2 KB');
+  const file = outcomesFile(env);
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const rotateBytes = opts.rotateBytes ?? OUTCOMES.rotateBytes;
+  const big = (): boolean => {
+    try {
+      const st = lstatSync(file);
+      return st.isFile() && st.size > rotateBytes;
+    } catch {
+      return false;
+    }
+  };
+  // One rotation at a time; while another process holds the lock, the line goes to the current file.
+  if (big()) {
+    tryFileLock(`${file}.lock`, () => {
+      if (big()) renameSync(file, `${file}.1`);
+    }, { waitMs: 200 });
+  }
+  const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    fchmodSync(fd, 0o600);
+    if (writeSync(fd, buf) !== buf.length) throw new Error('outcome line not fully written');
+  } finally {
+    closeSync(fd);
+  }
 }

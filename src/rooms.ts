@@ -3,12 +3,21 @@ import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './config.js';
 import { withFileLock } from './file-lock.js';
 import { maitreHome, roomDir } from './paths.js';
+import type { PrState } from './pr-state.js';
 
 export interface Tally {
   parks: number;
   wakes: number;
   parkedMs: number;
   resumedGapMs: number;
+}
+
+// The PR follow-up after the close: the last check, the PR state it saw, the gh or git failures so far.
+export interface Follow {
+  lastAt?: number;
+  lastState?: PrState['state'];
+  failures?: number;
+  done?: true;
 }
 
 export interface RoomRecord {
@@ -42,6 +51,7 @@ export interface RoomRecord {
   tableModel?: string | null;
   typeGuessed?: true;
   tally?: Tally;
+  follow?: Follow;
 }
 
 function roomFile(room: string, env: NodeJS.ProcessEnv): string {
@@ -126,4 +136,19 @@ export function addTally(rec: RoomRecord, d: Partial<Tally>): RoomRecord {
   const t = tallyOf(rec);
   const add = (k: keyof Tally): number => t[k] + Math.max(0, count(d[k]));
   return { ...rec, tally: { parks: add('parks'), wakes: add('wakes'), parkedMs: add('parkedMs'), resumedGapMs: add('resumedGapMs') } };
+}
+
+const PR_STATES: readonly string[] = ['OPEN', 'MERGED', 'CLOSED'];
+
+// A hand-edited follow can hold anything: what is not a finite number or a PR state is dropped.
+export function followOf(rec: Pick<RoomRecord, 'follow'>): { lastAt?: number; lastState?: PrState['state']; failures: number; done: boolean } {
+  const f: Partial<Record<keyof Follow, unknown>> = typeof rec.follow === 'object' && rec.follow !== null && !Array.isArray(rec.follow) ? rec.follow : {};
+  const lastAt = f.lastAt;
+  const lastState = f.lastState;
+  return {
+    ...(typeof lastAt === 'number' && Number.isFinite(lastAt) ? { lastAt } : {}),
+    ...(typeof lastState === 'string' && PR_STATES.includes(lastState) ? { lastState: lastState as PrState['state'] } : {}),
+    failures: Math.max(0, count(f.failures)),
+    done: f.done === true,
+  };
 }

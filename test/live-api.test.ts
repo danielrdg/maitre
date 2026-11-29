@@ -1180,6 +1180,32 @@ test('LiveRooms: a reopened name whose old record is still closed on disk is sta
   assert.equal(opened.kind, 'code');
 });
 
+test('LiveRooms: a name reopened after a close this lounge saw, with no exit line, is starting again', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
+  const clock = [1_000];
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => clock[0]! });
+  writeRoomRecord({ ...REC }, env);
+  rooms.apply(at('r1', 'SessionStart', 1_000));
+  rooms.apply(at('r1', 'Stop', 5_000));
+  // Closed with its Claude killed hard, or across a reboot: no exit line.
+  writeRoomRecord({ ...REC, closedAt: 60_000, closedBy: 'janitor' }, env);
+  clock[0] = 60_000;
+  rooms.refresh();
+  assert.deepEqual(rooms.snapshot(), []);
+  clock[0] = 100_000;
+  rooms.apply(at('r1', 'MaitreStatus', 100_000, { status: 'blocked', text: 'starting', options: [], starting: true }));
+  clock[0] = 102_000;
+  rooms.apply(at('r1', 'SessionStart', 102_000, { session: 's2' }));
+  clock[0] = 105_000;
+  const starting = rooms.snapshot().find((r) => r.room === 'r1')!;
+  assert.equal(starting.kind, undefined, 'its grace counts from the new opening');
+  assert.equal(starting.registered, undefined);
+  writeRoomRecord({ ...REC }, env);
+  const opened = rooms.snapshot().find((r) => r.room === 'r1')!;
+  assert.equal(opened.registered, true);
+  assert.equal(opened.kind, 'code');
+});
+
 test('LiveRooms: a name run by hand over a closed record is placed once the grace ends, still unregistered', () => {
   const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
   const clock = [1_000];

@@ -315,13 +315,16 @@ export class LiveRooms {
   }
 
   apply(line: HookLine): RoomState | undefined {
+    const before = this.rooms.get(line.room);
+    // A closed room's line after its close is a new opening, with or without an exit line (a hard kill, a reboot).
+    const reopens = before !== undefined && typeof line.ts === 'number' && this.closed(before) && line.ts > (this.record(line.room)?.closedAt ?? Infinity);
     if (typeof line.ts === 'number' && countsAsActivity(line) && !isStartingNote(line)) this.lastEvent.set(line.room, Math.max(this.lastEvent.get(line.room) ?? -Infinity, line.ts));
     this.promptSeen(line);
     const prev = this.rooms.get(line.room);
     const next = reduce(prev, line);
     if (next === undefined || next === prev) return next;
     this.rooms.set(line.room, next);
-    if (prev === undefined || (prev.state === 'exit' && next.state !== 'exit')) this.firstSeen.set(line.room, typeof line.ts === 'number' ? line.ts : this.now());
+    if (prev === undefined || reopens || (prev.state === 'exit' && next.state !== 'exit')) this.firstSeen.set(line.room, typeof line.ts === 'number' ? line.ts : this.now());
     if (prev?.state === 'exit' && next.state === 'exit') return next;
     this.emit(this.present(line.room)!);
     return next;

@@ -1156,6 +1156,43 @@ test('LiveRooms: a registered room whose record lands within the grace never pas
   assert.equal(JSON.parse(readFileSync(join(env.MAITRE_HOME, 'state', 'floors.json'), 'utf8')).scratch, undefined, 'no scratch number');
 });
 
+test('LiveRooms: a reopened name whose old record is still closed on disk is starting, not hand-run, until its new record lands', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
+  const clock = [1_000];
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => clock[0]! });
+  writeRoomRecord({ ...REC, closedAt: 500, closedBy: 'janitor' }, env);
+  const wire: RoomState[] = [];
+  rooms.on((r) => wire.push(r));
+  rooms.apply(at('r1', 'SessionStart', 1_000, { session: 's2' }));
+  rooms.refresh();
+  clock[0] = 9_000;
+  rooms.refresh();
+  const starting = rooms.snapshot().find((r) => r.room === 'r1')!;
+  assert.equal(starting.kind, undefined, 'still starting: no floor, no hand-run');
+  assert.equal(starting.registered, undefined);
+  assert.equal(starting.project, undefined, "not the old opening's project");
+  assert.ok(wire.every((r) => r.kind === undefined), `kinds sent: ${wire.map((r) => r.kind)}`);
+  // The new opening writes its record over the closed one.
+  writeRoomRecord({ ...REC }, env);
+  rooms.refresh();
+  const opened = rooms.snapshot().find((r) => r.room === 'r1')!;
+  assert.equal(opened.registered, true);
+  assert.equal(opened.kind, 'code');
+});
+
+test('LiveRooms: a name run by hand over a closed record is placed once the grace ends, still unregistered', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
+  const clock = [1_000];
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => clock[0]! });
+  writeRoomRecord({ ...REC, closedAt: 500, closedBy: 'user' }, env);
+  rooms.apply(at('r1', 'SessionStart', 1_000, { session: 's2' }));
+  assert.equal(rooms.snapshot()[0]!.kind, undefined);
+  clock[0] = 11_000;
+  const placed = rooms.snapshot()[0]!;
+  assert.notEqual(placed.kind, undefined);
+  assert.equal(placed.registered, undefined);
+});
+
 test('LiveRooms: replaying rooms that already ended mints no floor for them', () => {
   const env = { MAITRE_HOME: tmp('maitre-live-floors-') };
   writeRoomRecord(onFloor('old', 'docs'), env);

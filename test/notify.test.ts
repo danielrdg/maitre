@@ -624,6 +624,27 @@ test('a block of a room still starting (no record, no kind yet) waits: notified 
   assert.equal(calls.length, 1, 'never twice');
 });
 
+test('a block of a reopened room, while its old closed record is still on disk, waits for the new record', async () => {
+  sb = herdrSandbox();
+  let clock = 1_010;
+  const live = new LiveRooms(process.env, { warn: () => {}, now: () => clock });
+  writeRoom({ room: 'again', kind: 'scratch', dir: '/tmp/again', model: 'sonnet', taskType: 'simple', createdAt: 1, closedAt: 500, closedBy: 'janitor', herdr: { session: 'maitre-test', workspaceId: 'w0', paneId: 'p0' } });
+  const { n, calls } = make();
+  n.watch(live);
+  for (const l of hookQuestion('again')) live.apply(l);
+  live.refresh();
+  await tick();
+  assert.equal(calls.length, 0, 'the closed record is not this opening');
+  clock += 2_000;
+  roomFixture('again');
+  live.refresh();
+  await until(() => calls.length === 1);
+  assert.deepEqual(actionsOf(calls[0]!.args), ['--action=o1=Green', '--action=o2=Blue', '--action=open=Open lounge']);
+  live.refresh();
+  await tick();
+  assert.equal(calls.length, 1);
+});
+
 test('a block of a room that never gets a record is notified once its start grace ends, with Open lounge only', async () => {
   sb = herdrSandbox();
   let clock = 1_010;

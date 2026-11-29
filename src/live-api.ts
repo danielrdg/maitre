@@ -181,7 +181,10 @@ export class LiveRooms {
     const block = reduced.block === undefined ? undefined : shownBlock(startingOnly(reduced) ? { ...reduced.block, starting: true as const } : reduced.block);
     const state = block === reduced.block ? reduced : { ...reduced, block };
     const rec = this.record(state.room);
-    if (!rec) return this.now() - (this.firstSeen.get(state.room) ?? -Infinity) >= START_GRACE_MS ? { ...state, kind: 'scratch' } : state;
+    const starting = this.now() - (this.firstSeen.get(state.room) ?? -Infinity) < START_GRACE_MS;
+    if (!rec) return starting ? state : { ...state, kind: 'scratch' };
+    // A closed record seen with lines after its close is an earlier opening's: this one may not have written its own yet.
+    if (rec.closedBy !== undefined && starting) return state;
     const out: RoomState = { ...state };
     // As the answer, message and conversation routes read the registry; a hand-run room has no record.
     if (isRecord(rec) && rec.closedBy === undefined) out.registered = true;

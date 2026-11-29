@@ -1,0 +1,149 @@
+import { OUTCOMES } from './outcomes.js';
+import { spanMs, type Outcome, type OutcomeRead, type SkipReason } from './outcome-read.js';
+import { TASK_TYPES, type TaskType } from './task-types.js';
+
+export interface Cell {
+  taskType: TaskType | 'other';
+  guessed: boolean;
+  model: string;
+  rooms: number;
+  v2: number;
+  code: number;
+  withPr: number;
+  merged: number;
+  closedUnmerged: number;
+  openUnknown: number;
+  codeNoPr: number;
+  mergeRate?: number;
+  noPrShare?: number;
+  parkedShare?: number;
+  medianBlocks?: number;
+  medianOpenMin?: number;
+  tooFew: boolean;
+}
+
+export interface Summary {
+  from?: number;
+  to?: number;
+  counted: number;
+  routed: Cell[];
+  hand: Cell[];
+  unknown: Cell[];
+}
+
+const DAY_MS = 86_400_000;
+const at = (o: Outcome): number => o.closedFinalAt ?? o.closedAt ?? o.createdAt;
+// The lower middle for an even count.
+const median = (xs: number[]): number => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)];
+
+function cellOf(taskType: Cell['taskType'], guessed: boolean, model: string, os: Outcome[]): Cell {
+  const code = os.filter((o) => o.kind === 'code');
+  const v2 = os.filter((o) => o.v === 2);
+  const merged = code.filter((o) => o.pr === 'MERGED').length;
+  const closedUnmerged = code.filter((o) => o.pr === 'CLOSED').length;
+  const codeNoPr = code.filter((o) => o.pr === null).length;
+  const spans = v2.map(spanMs).filter((n): n is number => n !== undefined);
+  const cell: Cell = {
+    taskType,
+    guessed,
+    model,
+    rooms: os.length,
+    v2: v2.length,
+    code: code.length,
+    withPr: code.length - codeNoPr,
+    merged,
+    closedUnmerged,
+    openUnknown: code.filter((o) => o.pr === 'OPEN').length,
+    codeNoPr,
+    tooFew: os.length < OUTCOMES.sample,
+  };
+  if (cell.tooFew) return cell;
+  if (merged + closedUnmerged >= OUTCOMES.sample) cell.mergeRate = merged / (merged + closedUnmerged);
+  if (code.length > 0) cell.noPrShare = codeNoPr / code.length;
+  if (v2.length > 0) {
+    cell.parkedShare = v2.filter((o) => (o.parks ?? 0) >= 1).length / v2.length;
+    cell.medianBlocks = median(v2.map((o) => o.blocks));
+  }
+  if (spans.length >= OUTCOMES.sample) cell.medianOpenMin = median(spans) / 60_000;
+  return cell;
+}
+
+function cells(os: Outcome[]): Cell[] {
+  const groups = new Map<string, Outcome[]>();
+  for (const o of os) {
+    const k = JSON.stringify([o.taskType, o.taskType !== 'other' && o.typeGuessed, o.model ?? 'other']);
+    groups.set(k, [...(groups.get(k) ?? []), o]);
+  }
+  const all = [...groups].map(([k, g]) => {
+    const [t, guessed, model] = JSON.parse(k) as [Cell['taskType'], boolean, string];
+    return cellOf(t, guessed, model, g);
+  });
+  const rank = (c: Cell): number => (c.taskType === 'other' ? 2 * TASK_TYPES.length + 1 : (TASK_TYPES.indexOf(c.taskType) + (c.guessed ? TASK_TYPES.length : 0)));
+  return all.sort((a, b) => rank(a) - rank(b) || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0));
+}
+
+export function summarize(outcomes: Outcome[], opts: { now: number; days: number }): Summary {
+  const ats = outcomes.map(at);
+  const since = opts.now - opts.days * DAY_MS;
+  const counted = outcomes.filter((o) => at(o) >= since);
+  const section = (via: Outcome['via']): Cell[] => cells(counted.filter((o) => o.via === via));
+  return {
+    ...(ats.length > 0 ? { from: Math.min(...ats), to: Math.max(...ats) } : {}),
+    counted: counted.length,
+    routed: section('route'),
+    hand: section('hand'),
+    unknown: section(null),
+  };
+}
+
+const COLUMNS = ['type', 'model', 'rooms', 'code', 'pr', 'merged', 'closed', 'open', 'no-pr', 'merge%', 'no-pr%', 'parked%', 'blocks', 'open-min'];
+const SKIP_ORDER: SkipReason[] = ['too long', 'not JSON', 'version', 'fields'];
+const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
+const pct = (x: number | undefined): string => (x === undefined ? '-' : `${Math.round(x * 100)}%`);
+const num = (x: number | undefined): string => (x === undefined ? '-' : String(Math.round(x * 10) / 10));
+
+function row(c: Cell): string[] {
+  return [
+    c.taskType !== 'other' && c.guessed ? `${c.taskType}?` : c.taskType,
+    c.model,
+    String(c.rooms),
+    String(c.code),
+    String(c.withPr),
+    String(c.merged),
+    String(c.closedUnmerged),
+    String(c.openUnknown),
+    String(c.codeNoPr),
+    pct(c.mergeRate),
+    pct(c.noPrShare),
+    pct(c.parkedShare),
+    num(c.medianBlocks),
+    num(c.medianOpenMin),
+  ];
+}
+
+function table(title: string, cs: Cell[]): string[] {
+  if (cs.length === 0) return [title, '  none'];
+  const rows = [COLUMNS, ...cs.map(row)];
+  const widths = COLUMNS.map((_, i) => Math.max(...rows.map((r) => r[i].length)));
+  const lines = rows.map((r) => `  ${r.map((v, i) => v.padEnd(widths[i])).join(' ')}`.trimEnd());
+  return [title, lines[0], ...cs.map((c, i) => (c.tooFew ? `${lines[i + 1]}  too few to read` : lines[i + 1]))];
+}
+
+export function formatStats(s: Summary, r: OutcomeRead, days: number): string[] {
+  const parts: string[] = [];
+  if (r.read === 0) parts.push('outcomes: nothing recorded yet');
+  else {
+    const range = s.from !== undefined && s.to !== undefined ? `, ${day(s.from)} to ${day(s.to)}` : '';
+    parts.push(`outcomes: ${r.read} lines read${r.rotated ? ' (rotated file included)' : ''}${range}`);
+    const skips = SKIP_ORDER.filter((k) => (r.skipped[k] ?? 0) > 0);
+    if (skips.length > 0) parts.push(`${skips.reduce((n, k) => n + (r.skipped[k] ?? 0), 0)} skipped (${skips.map((k) => `${r.skipped[k]} ${k}`).join(', ')})`);
+    if (r.orphans > 0) parts.push(`${r.orphans} updates without their room`);
+  }
+  return [
+    parts.join('; '),
+    `rooms closed in the last ${days} days: ${s.counted}`,
+    ...table('Routed', s.routed),
+    ...table('Opened by hand', s.hand),
+    ...table('Origin unknown', s.unknown),
+  ];
+}

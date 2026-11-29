@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNav, rideTo, stepNav, landing, applyFloors, show, keyOfView, floorButton, liftHere, themeOfView, musicOfView, userActs } from '../../lounge/js/views.js';
+import { createNav, rideTo, stepNav, landing, applyFloors, show, keyOfView, floorButton, liftHere, themeOfView, musicOfView, userActs, canvasClicked, roofScroll } from '../../lounge/js/views.js';
 import { facadeLayout } from '../../lounge/js/building.js';
 import { MusicController } from '../../lounge/js/music.js';
 import { createWorld } from '../../lounge/js/sim.js';
@@ -80,6 +80,19 @@ test('the first floor leaves the user in the lobby once they opened the receptio
   assert.equal(applyFloors(nav, [fl('api', 1), fl('web', 2)]), null, 'nor later');
 });
 
+test('the canvas click that only turns the sound on is not navigation; any other canvas click is', () => {
+  const nav = createNav([], { view: 'lobby' });
+  canvasClicked(nav, { armedSound: true, hit: null });
+  assert.equal(nav.userMoved, false, 'the "click anywhere to turn on the sound" click');
+  assert.deepEqual(applyFloors(nav, [fl('api', 1)]), { view: 'floor', project: 'api' }, 'the first floor still picks the view');
+  const later = createNav([], { view: 'lobby' });
+  canvasClicked(later, { armedSound: false, hit: null });
+  assert.equal(later.userMoved, true, 'a click on nothing, once the sound is on');
+  const onSomething = createNav([], { view: 'lobby' });
+  canvasClicked(onSomething, { armedSound: true, hit: { kind: 'npc' } });
+  assert.equal(onSomething.userMoved, true, 'the arming click that also hit something');
+});
+
 test('no first-floor switch while the reception box is open or its reply is pending, and none afterwards', () => {
   const nav = createNav([], { view: 'lobby' });
   assert.equal(applyFloors(nav, [fl('api', 1)], { hold: true }), null);
@@ -141,6 +154,20 @@ test('leaving the facade and coming back before the doors open drops the old arr
   show(nav, { view: 'facade' });
   assert.equal(landing(nav, r), null, 'the user moved on: the old ride opens nothing');
   assert.deepEqual(nav.view, { view: 'facade' });
+});
+
+test('roofScroll: the least scroll that shows the roof whole, so the most of the building below it shows too', () => {
+  const nav = createNav(demoFloors(), { view: 'facade' });
+  const s = roofScroll(nav);
+  const at = scroll => facadeLayout(nav.floors, scroll).levels;
+  assert.ok(at(s).at(-1).y - 10 >= 0, 'the roof and its shaft cap are in view');
+  assert.ok(at(s - 1).at(-1).y - 10 < 0, 'one less would cut it');
+  assert.ok(at(s).at(-2).y >= 0, 'the top floor shows');
+  assert.ok(at(s)[0].y + at(s)[0].h <= 324, 'the lobby still shows whole');
+  assert.equal(roofScroll(createNav(F, { view: 'facade' })), 0, 'a building that fits needs no scroll');
+  const tall = createNav(Array.from({ length: 12 }, (_, i) => fl(`p${i}`, i + 1)), { view: 'facade' });
+  assert.ok(roofScroll(tall) <= facadeLayout(tall.floors, 0).maxScroll, 'never past the top');
+  assert.equal(facadeLayout(tall.floors, roofScroll(tall)).levels.at(-1).y, 10, 'a tall building: the roof at the top edge');
 });
 
 test('the theme of the view: a floor wears its own, the lobby the hall, the facade none', () => {

@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, statSync } from 'node:fs';
+import { copyFileSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { THEME_IDS, configPath, isThemeId, loadConfig, themeOverrides, writeJsonAtomic, type ThemeId } from './config.js';
 import { maitreHome } from './paths.js';
@@ -45,6 +45,8 @@ export function floorsFile(env: NodeJS.ProcessEnv = process.env): string {
   return join(maitreHome(env), 'state', 'floors.json');
 }
 
+const nextFloor = (floors: Map<string, Entry>): number => Math.max(0, ...[...floors.values()].map((e) => e.floor)) + 1;
+
 function stampOf(path: string): string {
   try {
     const st = statSync(path);
@@ -59,7 +61,8 @@ function stampOf(path: string): string {
 const stores = new Map<string, { stamp: string; floors: Map<string, Entry>; keep?: string }>();
 const configs = new Map<string, { stamp: string; themes: Map<string, ThemeId> }>();
 
-function parseFloors(path: string, exists: boolean, warn: Warn): { floors: Map<string, Entry>; keep?: string } {
+// `renumbered`: duplicate numbers were moved past the highest one, and the file should be written back.
+function parseFloors(path: string, exists: boolean, warn: Warn): { floors: Map<string, Entry>; keep?: string; renumbered?: boolean } {
   const out = new Map<string, Entry>();
   if (!exists) {
     warn('state/floors.json not found; floors are numbered afresh');
@@ -77,12 +80,25 @@ function parseFloors(path: string, exists: boolean, warn: Warn): { floors: Map<s
     return corrupt(`cannot be read (${(err as Error).message})`);
   }
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return corrupt('is not an object');
+  const taken = new Set<number>();
+  const dupes: string[] = [];
   for (const [project, v] of Object.entries(raw)) {
     const e = typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
-    if (Number.isSafeInteger(e.floor) && (e.floor as number) >= 1 && isThemeId(e.theme)) out.set(project, { floor: e.floor as number, theme: e.theme });
-    else warn(`state/floors.json: ignoring the odd entry for ${JSON.stringify(project)}`);
+    if (!(Number.isSafeInteger(e.floor) && (e.floor as number) >= 1 && isThemeId(e.theme))) {
+      warn(`state/floors.json: ignoring the odd entry for ${JSON.stringify(project)}`);
+      continue;
+    }
+    out.set(project, { floor: e.floor as number, theme: e.theme });
+    if (taken.has(e.floor as number)) dupes.push(project);
+    else taken.add(e.floor as number);
   }
-  return { floors: out };
+  if (dupes.length === 0) return { floors: out };
+  let next = nextFloor(new Map([...out].filter(([p]) => !dupes.includes(p))));
+  for (const p of dupes) out.set(p, { ...out.get(p)!, floor: next++ });
+  // Written back renumbered: the hand-edited file, odd entries and all, is kept beside it.
+  const keep = `${path}.bad-${Date.now()}`;
+  warn(`state/floors.json: floor numbers used twice; ${dupes.map((p) => JSON.stringify(p)).join(', ')} moved to new numbers, and the old file is kept as ${basename(keep)}`);
+  return { floors: out, keep, renumbered: true };
 }
 
 function load(env: NodeJS.ProcessEnv, warn: Warn): Map<string, Entry> {
@@ -90,16 +106,30 @@ function load(env: NodeJS.ProcessEnv, warn: Warn): Map<string, Entry> {
   const stamp = stampOf(path);
   const hit = stores.get(path);
   if (hit?.stamp === stamp) return hit.floors;
-  const parsed = parseFloors(path, stamp !== '', warn);
+  const { renumbered, ...parsed } = parseFloors(path, stamp !== '', warn);
   stores.set(path, { stamp, ...parsed });
+  if (renumbered) {
+    try {
+      save(env, parsed.floors);
+    } catch (err) {
+      warn(`cannot write state/floors.json: ${(err as Error).message}`);
+    }
+  }
   return parsed.floors;
 }
 
 function save(env: NodeJS.ProcessEnv, floors: Map<string, Entry>): void {
   const path = floorsFile(env);
   const hit = stores.get(path);
-  if (hit?.keep !== undefined && hit.stamp === stampOf(path)) renameSync(path, hit.keep);
-  writeJsonAtomic(path, Object.fromEntries(floors));
+  const keep = hit?.keep !== undefined && hit.stamp === stampOf(path) ? hit.keep : undefined;
+  if (keep !== undefined) copyFileSync(path, keep);
+  try {
+    writeJsonAtomic(path, Object.fromEntries(floors));
+  } catch (err) {
+    // floors.json is untouched, so its copy is not needed yet: the next write makes it again.
+    if (keep !== undefined) rmSync(keep, { force: true });
+    throw err;
+  }
   // Cached as written: two themes of one length can leave mtime and size as they were.
   stores.set(path, { stamp: stampOf(path), floors });
 }
@@ -121,8 +151,6 @@ function locks(env: NodeJS.ProcessEnv, warn: Warn): Map<string, ThemeId> {
   configs.set(path, { stamp, themes });
   return themes;
 }
-
-const nextFloor = (floors: Map<string, Entry>): number => Math.max(0, ...[...floors.values()].map((e) => e.floor)) + 1;
 
 export function readFloors(env: NodeJS.ProcessEnv = process.env, warn: Warn = warnOnce): Record<string, { floor: number; theme: string }> {
   return Object.fromEntries([...load(env, warn)].map(([p, e]) => [p, { ...e }]));

@@ -4,6 +4,7 @@ import { poseFor, npcPose } from './agents.js';
 import { FLOOR } from './places.js';
 import { THEMES, CASINO_SLOT_X, lantern, drawCeiling, drawWallFx, drawSignature, signatureY, themeGlows } from './themes.js';
 import { emitSmoke, drawParticles, drawHaze, drawFireworks } from './particles.js';
+import { onScreen } from './sim.js';
 
 // Dynamic layer, redrawn every simulation step on top of the static background.
 // g / R point at the context of the frame being drawn.
@@ -231,7 +232,7 @@ export function renderFrame(ctx, bg, world, t, th = THEMES.hall, floor = null) {
     const cols = th.dots.map(c => `rgba(${c},.16)`);
     g.fillStyle = cols[i]; g.beginPath(); g.moveTo(400 - 2, 80); g.lineTo(400 + 2, 80); g.lineTo(tx + 18, ty); g.lineTo(tx - 18, ty); g.closePath(); g.fill(); glow(tx, ty, 18, cols[i]); }
   if ((t % .9) < .6) agents.filter(a => a.state === 'blocked' && !a.walking).forEach(a => glow(a.x, a.y - 30, 18, 'rgba(255,40,40,.35)'));
-  if (fireworksUntil > t) glow(551, 70, 50, 'rgba(255,200,140,.12)');
+  if (fireworksUntil > t && onScreen(world, world.fireworksAt)) glow(551, 70, 50, 'rgba(255,200,140,.12)');
   g.globalCompositeOperation = 'source-over';
   vignette(W, H);
   return neonOn;

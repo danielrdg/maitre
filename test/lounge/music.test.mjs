@@ -420,26 +420,106 @@ test("MusicController: picking the view's own style follows the theme, turning o
 const runClock = (ctx, m, until, step = 0.025) => { for (; ctx.currentTime < until; ctx.currentTime += step) m.tick(); };
 const songSecs = (style, i) => SONGS[style][i].bars * 4 * 60 / SONGS[style][i].bpm;
 
-test('MusicController: a style plays its songs in order, each to its end, and wraps around', () => {
-  const ctx = fakeCtx();
-  const m = new MusicController(() => ctx, { rng: mulberry32(2), timers: fakeTimers() });
-  m.onGesture();
-  m.setStyle('lounge');
-  assert.equal(m.songIndex, null, 'no song before the first tick');
-  m.tick();
-  const heard = [m.songIndex];
-  const n = SONGS.lounge.length;
-  let total = 0;
-  for (let i = 0; i < n; i++) total += songSecs('lounge', i);
-  let last = -1;
-  for (; ctx.currentTime < total + 1; ctx.currentTime += 0.05) {
+test('MusicController: every style plays its songs in order, each to its end, and wraps around', () => {
+  for (const style of STYLE_IDS) {
+    const ctx = fakeCtx();
+    const m = new MusicController(() => ctx, { rng: mulberry32(2), timers: fakeTimers() });
+    m.onGesture();
+    m.setStyle(style);
+    assert.equal(m.songIndex, null, 'no song before the first tick');
     m.tick();
-    if (m.songIndex !== heard[heard.length - 1]) heard.push(m.songIndex);
-    const b = m.beatPos();
-    assert.ok(b >= last, `beatPos never goes back (${b} after ${last})`);
-    last = b;
+    const heard = [m.songIndex];
+    const n = SONGS[style].length;
+    let total = 0;
+    for (let i = 0; i < n; i++) total += songSecs(style, i);
+    let last = -1;
+    for (; ctx.currentTime < total + 1; ctx.currentTime += 0.05) {
+      m.tick();
+      if (m.songIndex !== heard[heard.length - 1]) heard.push(m.songIndex);
+      const b = m.beatPos();
+      assert.ok(b >= last, `${style}: beatPos never goes back (${b} after ${last})`);
+      last = b;
+    }
+    assert.deepEqual(heard, [...Array(n).keys(), 0], style);
+    m.setStyle('off');
   }
-  assert.deepEqual(heard, [...Array(n).keys(), 0]);
+});
+
+test('MusicController: every note starts silent, its gain at 0 until the envelope begins', () => {
+  for (const style of STYLE_IDS) {
+    const ctx = fakeCtx();
+    const m = new MusicController(() => ctx, { rng: mulberry32(3), timers: fakeTimers() });
+    m.onGesture(); m.setStyle(style);
+    runClock(ctx, m, 4);
+    const bus = m.session.bus;
+    const notes = ctx.gains.filter(g => g.connectedTo === bus);
+    assert.ok(notes.length > 0, `${style} played notes`);
+    assert.deepEqual(notes.filter(g => g.gain.value !== 0).length, 0, `${style}: a note gain that does not start at 0 clicks`);
+    m.setStyle('off');
+  }
+});
+
+// The cutoff each stab is filtered at, as _play sets it, for a stab of the given beat length.
+function stabCutoff(style, beatDur) {
+  const ctx = fakeCtx();
+  const cut = [];
+  const make = ctx.createBiquadFilter;
+  ctx.createBiquadFilter = () => { const f = make(); f.frequency.setValueAtTime = v => cut.push(v); return f; };
+  const m = new MusicController(() => ctx, { rng: mulberry32(1), timers: fakeTimers() });
+  m.onGesture(); m.setStyle(style); m.tick();
+  cut.length = 0;
+  m._play({ voice: 'stab', midi: 60, dur: 0.2, vel: 0.3, time: ctx.currentTime, beatDur }, m.session);
+  m.setStyle('off');
+  return cut;
+}
+
+test('a chord stab is filtered at its style\'s own cutoff, whatever the tempo', () => {
+  for (const beatDur of [0.45, 0.6]) {
+    assert.deepEqual(stabCutoff('house', beatDur), [1500], `house at ${beatDur} s a beat`);
+    assert.deepEqual(stabCutoff('jazz', beatDur), [900], `jazz at ${beatDur} s a beat`);
+  }
+});
+
+test('MusicController: a hidden page pauses the music and the visible page resumes the same song where it was', () => {
+  const ctx = fakeCtx();
+  const timers = fakeTimers({ defer: true });
+  const m = new MusicController(() => ctx, { rng: mulberry32(5), timers });
+  m.onGesture(); m.setStyle('jazz');
+  runClock(ctx, m, 6);
+  const song = m.songIndex, bus = m.session.bus, bar = m.session.bar, before = m.beatPos();
+  assert.ok(bar > 0, 'some bars in');
+  m.setHidden(true);
+  assert.equal(timers.live.size, 0, 'no scheduler while hidden');
+  assert.equal(m.beatPos(), null, 'silent');
+  timers.pending.splice(0).forEach(p => p.fn());
+  assert.equal(bus.disconnects, 1, 'what played fades out');
+  const started = ctx.started;
+  runClock(ctx, m, 40);
+  assert.equal(ctx.started, started, 'nothing scheduled while hidden, even if a tick comes');
+  m.setHidden(false);
+  assert.equal(timers.live.size, 1, 'the scheduler is back');
+  m.tick();
+  assert.equal(m.songIndex, song, 'the same song');
+  assert.equal(m.session.bar, bar + 1, 'from the bar after the last one scheduled');
+  assert.ok(m.beatPos() >= before, 'beatPos does not go back');
+  assert.ok(ctx.startTimes.slice(started).every(t => t >= ctx.currentTime), 'no late burst');
+  m.setStyle('off');
+});
+
+test('MusicController: a style set while the page is hidden waits for the page to show, and starts its next song', () => {
+  const ctx = fakeCtx();
+  const timers = fakeTimers();
+  const m = new MusicController(() => ctx, { rng: mulberry32(5), timers });
+  m.onGesture();
+  m.setHidden(true);
+  m.setStyle('house');
+  assert.equal(timers.live.size, 0);
+  m.setHidden(false);
+  assert.equal(timers.live.size, 1);
+  m.tick();
+  assert.equal(m.songIndex, 0);
+  m.setHidden(true); m.setStyle('lounge'); m.setStyle('house'); m.setHidden(false); m.tick();
+  assert.equal(m.songIndex, 1, 'a style change while hidden drops the paused place');
   m.setStyle('off');
 });
 

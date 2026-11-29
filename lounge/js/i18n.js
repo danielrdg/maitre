@@ -93,6 +93,7 @@ export const STRINGS = {
     'notice.closed': 'Closed without merge',
     'live.empty': 'No rooms yet — click the maître at the desk, or run `maitre` in a terminal',
     'live.disconnected': 'Disconnected — reopen the lounge from the terminal',
+    'live.oldServer': 'this lounge server is older than the building; restart maître',
 
     'npc.maitre': 'maître',
     'npc.barman': 'bartender',
@@ -162,6 +163,7 @@ export const STRINGS = {
     'theme.config': 'set in config',
     'theme.scratch': "the scratch floor keeps maître's look",
     'theme.failed': 'Theme not saved: {message}',
+    'theme.wait': 'one moment…',
   },
   'pt-BR': {
     'state.queue': 'Na fila, esperando vaga',
@@ -250,6 +252,7 @@ export const STRINGS = {
     'notice.closed': 'Fechado sem merge',
     'live.empty': 'Nenhuma sala ainda — clique no maître no balcão, ou rode `maitre` num terminal',
     'live.disconnected': 'Desconectado — abra o lounge de novo pelo terminal',
+    'live.oldServer': 'este servidor do lounge é anterior ao prédio; reinicie o maître',
 
     'npc.maitre': 'maître',
     'npc.barman': 'barman',
@@ -317,6 +320,7 @@ export const STRINGS = {
     'theme.button': 'andar {n} tema: {name} ▸',
     'theme.buttonLocked': 'andar {n} tema: {name}',
     'theme.config': 'definido no config',
+    'theme.wait': 'um momento…',
     'theme.scratch': 'o andar scratch mantém o visual do maître',
     'theme.failed': 'Tema não salvo: {message}',
   },

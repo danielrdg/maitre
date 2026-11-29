@@ -135,8 +135,8 @@ export function readPrompt(screen: string): Prompt {
 }
 
 // The single question on screen, with its free-text row: whether the cursor is on it, and what it holds ('' for
-// its own label alone on its row, which the dark theme draws dim while focused; other themes may not, so its text
-// and place decide). undefined: no single question on screen.
+// its own label alone on its row, drawn dim while focused). A focused label that is not dim may be a draft that
+// reads the same, so it counts as text: a theme that does not dim it is refused. undefined: no single question.
 export function freeTextField(screen: string): { focused: boolean; typed: string; question: string; options: ShownOption[] } | undefined {
   const rows = rowsOf(screen);
   if (rows.some((r) => SURVEY.test(r.text))) return undefined;
@@ -144,7 +144,8 @@ export function freeTextField(screen: string): { focused: boolean; typed: string
   if (b === undefined) return undefined;
   const q = question(rows, b);
   if (q === undefined) return undefined;
-  return { focused: q.type.cursor, typed: q.type.label ? '' : q.type.text, question: q.question, options: q.options };
+  const placeholder = q.type.label && (q.type.allDim || !q.type.cursor);
+  return { focused: q.type.cursor, typed: placeholder ? '' : q.type.text, question: q.question, options: q.options };
 }
 
 function permission(rows: Row[], b: Box, tool: string): Prompt {
@@ -196,7 +197,7 @@ interface Parsed {
   question: string;
   options: ShownOption[];
   // label: the row holds "Type something." alone, as its own label.
-  type: { digit: string; text: string; cursor: boolean; label: boolean };
+  type: { digit: string; text: string; cursor: boolean; label: boolean; allDim: boolean };
 }
 
 // One single-select question, read upwards from its footer: "Chat about this", the inner rule, the free-text
@@ -244,7 +245,9 @@ function question(rows: Row[], b: Box): Parsed | undefined {
   }));
   if (options.some((o) => o.rows[0] === '' || /^\[[ ✔]\]/.test(o.rows[0]!))) return undefined;
 
-  const label = (typeGroup.m[3] ?? '').trim();
+  const raw = typeGroup.m[3] ?? '';
+  const label = raw.trim();
+  const labelCells = rows[typeGroup.at]!.cells.slice(typeGroup.m[0].length - raw.length);
   return {
     question: text.join(' '),
     options,
@@ -253,6 +256,7 @@ function question(rows: Row[], b: Box): Parsed | undefined {
       text: [label, ...typeGroup.sub.map((r) => r.text.trim())].join(' ').trim(),
       cursor: typeGroup.m[1] === '❯',
       label: label === TYPE_LABEL && typeGroup.sub.length === 0,
+      allDim: labelCells.every((x) => x.c.trim() === '' || x.dim),
     },
   };
 }

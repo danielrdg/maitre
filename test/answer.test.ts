@@ -194,7 +194,7 @@ for (const [theme, sgr] of Object.entries(THEMES)) {
   });
 }
 
-test("free text is typed and sent in a theme that draws the empty field's label in a colour, not dim", async () => {
+test("free text in a theme that draws the focused field's label in a colour, not dim, stops after the focus key", async () => {
   const input = portuguese();
   const undimmed = screen('ask-single-pt-type-focused').replace('\x1b[2mType something.', '\x1b[38;2;102;102;102mType something.');
   await blocked('AskUserQuestion', input, 'ask-single-pt', {
@@ -203,11 +203,11 @@ test("free text is typed and sent in a theme that draws the empty field's label 
     enter: { agent: 'working', screen: screen('bash-sleep-running'), hook: hook('AskUserQuestion', input) },
   });
   const r = await answerRoom('x', { toolUseId: ID, text: 'Magenta please' }, process.env, QUICK);
-  assert.equal(r.ok, true, JSON.stringify(r));
-  assert.deepEqual(keys(), ['4', 'text:Magenta please', 'enter']);
+  assert.deepEqual(r, { ok: false, reason: MAYBE_NOT, needsYou: true });
+  assert.deepEqual(keys(), ['4'], 'it may be a draft: nothing is typed after it');
 });
 
-test('a draft that reads exactly "Type something." gets the text after it, but never an Enter', async () => {
+test('a draft that reads exactly "Type something." is never typed into', async () => {
   const input = portuguese();
   const draft = screen('ask-single-pt-type-focused').replace('\x1b[2mType something.', 'Type something.');
   await blocked('AskUserQuestion', input, 'ask-single-pt', {
@@ -215,8 +215,20 @@ test('a draft that reads exactly "Type something." gets the text after it, but n
     text: { screen: screen('ask-single-pt-typed').replace('Magenta please', 'Type something.Magenta please') },
   });
   const r = await answerRoom('x', { toolUseId: ID, text: 'Magenta please' }, process.env, QUICK);
-  assert.deepEqual(r, { ok: false, reason: TYPED_NOT_SENT, needsYou: true });
-  assert.deepEqual(keys(), ['4', 'text:Magenta please']);
+  assert.deepEqual(r, { ok: false, reason: MAYBE_NOT, needsYou: true });
+  assert.deepEqual(keys(), ['4']);
+});
+
+test('free text that is exactly "Type something." is typed, read back undimmed and sent', async () => {
+  const input = portuguese();
+  await blocked('AskUserQuestion', input, 'ask-single-pt', {
+    '4': { screen: screen('ask-single-pt-type-focused') },
+    text: { screen: screen('ask-single-pt-typed').replace('Magenta please', 'Type something.') },
+    enter: { agent: 'working', screen: screen('bash-sleep-running'), hook: hook('AskUserQuestion', input) },
+  });
+  const r = await answerRoom('x', { toolUseId: ID, text: 'Type something.' }, process.env, QUICK);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(keys(), ['4', 'text:Type something.', 'enter']);
 });
 
 test('an option is answered from a screen with no colour at all', async () => {

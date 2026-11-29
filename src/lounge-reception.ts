@@ -403,7 +403,6 @@ const MAX_TOOL_USE_ID = 200;
 const ANSWER_KEYS = new Set(['toolUseId', 'blockSince', 'choice', 'text', 'declared']);
 const MOVED_ON = 'the room moved on; look again';
 const OWN_NOTE = "that is maître's own note; check the room's tab";
-const ON_ITS_WAY = 'an answer to this room is already on its way';
 const ALREADY_SENT = 'already sent';
 const COMMAND = 'this option would run as a command; answer in the tab';
 const HIDDEN_OPTION = 'this option holds hidden or control characters; answer in the tab';
@@ -411,8 +410,9 @@ const HIDDEN_TEXT = 'the text holds hidden or control characters, or a newline; 
 // Claude Code reads these at the start of a prompt as a slash command, bash mode, memory or a file mention.
 const COMMAND_START = /^[/!#@]/;
 
-// Rooms with a declared-block answer or a message on its way; answerRoom keeps its own for hook blocks.
-const delivering = new Set<string>();
+// Rooms with a declared-block answer or a message on its way, and which; answerRoom keeps its own for hook blocks.
+const delivering = new Map<string, 'an answer' | 'a message'>();
+const onItsWay = (room: string): string => `${delivering.get(room)} to this room is already on its way`;
 // The declared block (by its since) whose answer may have gone out, per room events file: a fast path in
 // front of the MaitreAnswered line that also tells a restarted lounge or another process.
 const answeredDeclared = new Map<string, number>();
@@ -565,8 +565,8 @@ async function declaredAnswer(
   const since = block.since!;
   const key = roomEventsFile(room, env);
   if (block.answered === true || answeredDeclared.get(key) === since) return { ok: false, lines: [ALREADY_SENT] };
-  if (delivering.has(room)) return { ok: false, lines: [ON_ITS_WAY] };
-  delivering.add(room);
+  if (delivering.has(room)) return { ok: false, lines: [onItsWay(room)] };
+  delivering.set(room, 'an answer');
   let typed = false;
   const record = (): string[] => {
     answeredDeclared.set(key, since);
@@ -600,7 +600,6 @@ async function declaredAnswer(
 const MAX_MESSAGE = 2_000;
 const PLAIN_MESSAGE = 'the text holds hidden or control characters; type it in the tab';
 const ON_A_PROMPT = 'is waiting on a prompt: answer it in the panel or its tab';
-const MESSAGE_ON_ITS_WAY = 'a message to this room is already on its way';
 
 // Never puts the client's text in its message. Newlines are fine: `herdr agent prompt` pastes the text whole.
 function checkMessage(body: unknown): { text: string } | string {
@@ -627,8 +626,8 @@ async function message(req: IncomingMessage, res: ServerResponse, room: string, 
   // Answers go through /answer; a declared block (only a message the room asked for) can take one.
   if (s?.state === 'blocked' && s.block?.tool !== DECLARED_TOOL) return told(res, room, env, { ok: false, lines: [`${room} ${ON_A_PROMPT}`] });
   // A page that gave up waiting may send the same text again: it is refused, never queued behind the first.
-  if (delivering.has(room)) return told(res, room, env, { ok: false, lines: [MESSAGE_ON_ITS_WAY] });
-  delivering.add(room);
+  if (delivering.has(room)) return told(res, room, env, { ok: false, lines: [onItsWay(room)] });
+  delivering.set(room, 'a message');
   let sent: Delivered;
   try {
     sent = await deliver(room, m.text, env, { ...confirmOpts(env), lockWaitMs: LOUNGE_LOCK_WAIT_MS });

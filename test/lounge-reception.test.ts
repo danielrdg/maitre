@@ -1608,10 +1608,26 @@ test('message: a second message, or a declared answer, while one is on its way i
   const again = await messagePost(port, 'p', { text: 'hi' });
   assert.deepEqual(again.json, { kind: 'notSent', lines: ['a message to this room is already on its way'], needsYou: true, open: true });
   const option = await answerPost(port, 'p', { choice: 'Ship it', blockSince: SINCE });
-  assert.deepEqual(option.json, { kind: 'notSent', lines: ['an answer to this room is already on its way'], needsYou: true, open: true });
+  assert.deepEqual(option.json, { kind: 'notSent', lines: ['a message to this room is already on its way'], needsYou: true, open: true }, 'it was a message');
   slow.open();
   assert.deepEqual((await first).json, { kind: 'ok', lines: ['sent to p'] });
   assert.deepEqual(d.calls, [{ room: 'p', text: 'hi' }]);
+});
+
+test('message: one sent while a declared answer is on its way is refused, and says it was an answer', async () => {
+  answerRoomFixture();
+  declaredBlock();
+  const d = deliverSpy();
+  const slow = gate();
+  d.holdOn(slow.wait);
+  const port = await startAnswer({ deliver: d.deliver });
+  const first = answerPost(port, 'p', { choice: 'Ship it', blockSince: SINCE });
+  for (let i = 0; d.calls.length === 0 && i < 400; i++) await tick(5);
+  const msg = await messagePost(port, 'p', { text: 'hi' });
+  assert.deepEqual(msg.json, { kind: 'notSent', lines: ['an answer to this room is already on its way'], needsYou: true, open: true });
+  slow.open();
+  assert.deepEqual((await first).json, { kind: 'ok', lines: ['sent to p'] });
+  assert.deepEqual(d.calls, [{ room: 'p', text: 'Ship it' }]);
 });
 
 test("the page waits for a message longer than the lounge's worst case for one", async () => {

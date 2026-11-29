@@ -283,7 +283,7 @@ The key recipes come from the [M5a spike](spikes/2026-11-28-m5a-prompts.md) of t
   - The block's identity is its `since`. Once the text may have been typed, the block is recorded with `MaitreAnswered {declared_since}` and never sent twice. The room's next prompt, or its next `Stop`, clears it.
   - Labels starting with `/`, `!`, `#` or `@` are never delivered.
   - maître's own starting and trust notes get no buttons.
-- **One at a time.** The lounge process sends one answer and one delivery per room at a time, and one lounge runs per `MAITRE_HOME`. A message or a declared answer to a room that already has one on its way is refused at once, not queued behind it, so a page that gave up waiting cannot send it twice; the page waits 75 s, longer than the lounge's worst case for a delivery.
+- **One at a time.** The lounge process sends one answer and one delivery per room at a time, and one lounge runs per `MAITRE_HOME`. A message or a declared answer to a room that already has one on its way is refused at once, saying which of the two is on its way ("a message to this room is already on its way" or "an answer …"), not queued behind it, so a page that gave up waiting cannot send it twice; the page waits 75 s, longer than the lounge's worst case for a delivery.
 - **The panel.**
   - Every text from the room renders as text.
   - The room leaves the bell only when the server says it was answered; nothing moves ahead of that.

@@ -3,6 +3,24 @@ import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './config.js';
 import { withFileLock } from './file-lock.js';
 import { maitreHome, roomDir } from './paths.js';
+import type { PrState } from './pr-state.js';
+
+export interface Tally {
+  parks: number;
+  wakes: number;
+  parkedMs: number;
+  resumedGapMs: number;
+}
+
+// The PR follow-up after the close: the last check, the PR state it saw, the gh or git failures counted since the
+// last successful check (at most one an hour), and when the last one was counted.
+export interface Follow {
+  lastAt?: number;
+  lastState?: PrState['state'];
+  failures?: number;
+  lastFailAt?: number;
+  done?: true;
+}
 
 export interface RoomRecord {
   room: string;
@@ -15,6 +33,7 @@ export interface RoomRecord {
   herdr?: { session: string; workspaceId: string; paneId: string };
   createdAt: number;
   closedAt?: number;
+  closedFinalAt?: number;
   closedBy?: 'janitor' | 'user';
   couch?: { since: number; reasons: string[] };
   // A room found not running with something pending: why the janitor leaves it alone (a dead room is
@@ -30,6 +49,11 @@ export interface RoomRecord {
   // Set on every open since rooms could be woken, and on a room found running: a room closed by hand
   // before M3a has only closedAt, like one whose Claude died, and is never offered for waking.
   resumable?: true;
+  via?: 'route' | 'hand';
+  tableModel?: string | null;
+  typeGuessed?: true;
+  tally?: Tally;
+  follow?: Follow;
 }
 
 function roomFile(room: string, env: NodeJS.ProcessEnv): string {
@@ -101,4 +125,32 @@ export function parked(v: unknown): Parked | undefined {
 // event after it was set. The janitor's resting states.
 export function couchHolds(c: Parked, state: string, lastEventAt: number | undefined): boolean {
   return (state === 'ready' || state === 'coffee' || state === 'whisky') && (lastEventAt ?? -Infinity) <= c.since;
+}
+
+const count = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+export function tallyOf(rec: Pick<RoomRecord, 'tally'>): Tally {
+  const t: Partial<Record<keyof Tally, unknown>> = typeof rec.tally === 'object' && rec.tally !== null ? rec.tally : {};
+  return { parks: count(t.parks), wakes: count(t.wakes), parkedMs: count(t.parkedMs), resumedGapMs: count(t.resumedGapMs) };
+}
+
+export function addTally(rec: RoomRecord, d: Partial<Tally>): RoomRecord {
+  const t = tallyOf(rec);
+  const add = (k: keyof Tally): number => t[k] + Math.max(0, count(d[k]));
+  return { ...rec, tally: { parks: add('parks'), wakes: add('wakes'), parkedMs: add('parkedMs'), resumedGapMs: add('resumedGapMs') } };
+}
+
+const PR_STATES: readonly string[] = ['OPEN', 'MERGED', 'CLOSED'];
+
+// A hand-edited follow can hold anything: what is not a finite number or a PR state is dropped.
+export function followOf(rec: Pick<RoomRecord, 'follow'>): { lastAt?: number; lastState?: PrState['state']; failures: number; lastFailAt?: number; done: boolean } {
+  const f: Partial<Record<keyof Follow, unknown>> = typeof rec.follow === 'object' && rec.follow !== null && !Array.isArray(rec.follow) ? rec.follow : {};
+  const { lastAt, lastState, lastFailAt } = f;
+  return {
+    ...(typeof lastAt === 'number' && Number.isFinite(lastAt) ? { lastAt } : {}),
+    ...(typeof lastState === 'string' && PR_STATES.includes(lastState) ? { lastState: lastState as PrState['state'] } : {}),
+    failures: Math.max(0, count(f.failures)),
+    ...(typeof lastFailAt === 'number' && Number.isFinite(lastFailAt) ? { lastFailAt } : {}),
+    done: f.done === true,
+  };
 }

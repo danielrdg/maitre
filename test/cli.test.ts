@@ -569,3 +569,13 @@ test('parseArgs parses room wake; HELP lists it; room run passes --resume throug
   assert.match(HELP, /^ {2}room wake {5}\S/m);
   assert.deepEqual(parseArgs(['room', 'run', 'x', '--', '--model', 'sonnet', '--resume', 's1']), { cmd: 'room-run', room: 'x', extra: ['--model', 'sonnet', '--resume', 's1'] });
 });
+
+test('parseArgs parses stats and stats --days; bad values are usage; HELP lists it', () => {
+  assert.deepEqual(parseArgs(['stats']), { cmd: 'stats', days: 90 });
+  assert.deepEqual(parseArgs(['stats', '--days', '30']), { cmd: 'stats', days: 30 });
+  for (const argv of [['stats', '--days', '0'], ['stats', '--days', '-1'], ['stats', '--days', '1.5'], ['stats', '--days', 'abc'], ['stats', '--days'], ['stats', 'x'], ['stats', '--days', '3', 'x'], ['stats', '--days', '99999999999999999999']]) {
+    assert.deepEqual(parseArgs(argv), { cmd: 'usage', error: 'usage: maitre stats [--days <n>]' }, argv.join(' '));
+  }
+  assert.ok(HELP.includes('  maitre stats [--days <n>]'));
+  assert.ok(HELP.includes('  stats         Print how closed rooms turned out, per task type and model (numbers only)'));
+});

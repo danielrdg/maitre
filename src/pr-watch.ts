@@ -1,10 +1,12 @@
 import { statSync } from 'node:fs';
 import { roomActivity } from './activity.js';
 import { DEFAULTS, readJson, settings, writeJsonAtomic } from './config.js';
+import { warnOnce } from './floors.js';
+import { appendOutcomeLine, buildUpdateLine, OUTCOMES } from './outcomes.js';
 import { roomDir } from './paths.js';
 import { CheckError, githubRepo, message, must, NET_TIMEOUT_MS, run, shownText, toolEnv } from './pending.js';
 import { ownsPr, patchPr, prSeekFile, readPr, writePr, type PrNotice, type PrState } from './pr-state.js';
-import { listRooms, type RoomRecord } from './rooms.js';
+import { followOf, listRooms, patchRoom, type Follow, type RoomRecord } from './rooms.js';
 
 export interface PrEvent {
   room: string;
@@ -171,6 +173,18 @@ function parseView(out: string): View {
   };
 }
 
+// The follow-up of a closed room asks gh for the state alone.
+function parseViewState(text: string): PrState['state'] {
+  let v: unknown;
+  try {
+    v = JSON.parse(text);
+  } catch {
+    throw new CheckError('gh pr view: output is not JSON');
+  }
+  if (!isObject(v) || (v.state !== 'OPEN' && v.state !== 'MERGED' && v.state !== 'CLOSED')) throw new CheckError('gh pr view: unexpected state');
+  return v.state;
+}
+
 function notice(kind: PrNotice['kind'], text: string, url: string, now: number): PrNotice {
   return { kind, text: shownText(text, TEXT_MAX), url, since: now };
 }
@@ -231,6 +245,9 @@ function limiter(n: number): <T>(fn: () => Promise<T>) => Promise<T> {
     }
   };
 }
+
+// What a follow-up check saw: nothing to ask gh, the state it last saw, or a change and how pr.json takes it.
+type Seen = 'nothing' | 'same' | { state: PrState['state']; write: () => void };
 
 class Watch {
   constructor(
@@ -321,6 +338,12 @@ class Watch {
 
   // Mutates `seek`; the caller saves it.
   private async discover(rec: RoomRecord, repos: Repos, seek: Seek, reject: (url: string) => void): Promise<PrEvent[]> {
+    const found = await this.findPr(rec, repos, seek, reject);
+    return found === undefined ? [] : this.baseline(rec, found.url, found.view);
+  }
+
+  // The room's PR on its branch, viewed and shown to belong to this opening. Mutates `seek`; the caller saves it.
+  private async findPr(rec: RoomRecord, repos: Repos, seek: Seek, reject: (url: string) => void): Promise<{ url: string; view: View } | undefined> {
     const branch = rec.branch!;
     const origin = repos.origin;
     let hit: { url: string } | undefined;
@@ -345,14 +368,115 @@ class Watch {
     }
     if (hit === undefined) {
       seek.discoveredAt = this.now;
-      return [];
+      return undefined;
     }
     // Found but not viewed yet: a failed view is retried on the next tick, not in 15 minutes.
     const view = await this.view(hit.url, rec.dir);
     seek.discoveredAt = this.now;
-    if (belongs(view, rec, hit.url, repos)) return this.baseline(rec, hit.url, view);
+    if (belongs(view, rec, hit.url, repos)) return { url: hit.url, view };
     reject(hit.url);
-    return [];
+    return undefined;
+  }
+
+  // A closed room's PR, looked at again but never raised: no event, notice or dance.
+  async follow(rec: RoomRecord): Promise<void> {
+    let seen: Seen;
+    try {
+      seen = await this.look(rec);
+    } catch {
+      this.patchFollow(rec, (f) =>
+        f.lastFailAt !== undefined && this.now - f.lastFailAt < OUTCOMES.followFailGapMs
+          ? { lastAt: this.now }
+          : { lastAt: this.now, failures: f.failures + 1, lastFailAt: this.now },
+      );
+      return;
+    }
+    if (seen === 'nothing') this.patchFollow(rec, () => ({ lastAt: this.now }));
+    else if (seen === 'same' || !this.record(rec, seen.state, this.now, seen.write)) this.patchFollow(rec, () => ({ lastAt: this.now, failures: 0 }));
+  }
+
+  // Throws on a gh or git failure.
+  private async look(rec: RoomRecord): Promise<Seen> {
+    const pr = readPr(rec.room, this.env);
+    if (pr !== undefined && ownsPr(rec, pr)) {
+      if (pr.state === 'MERGED') return 'nothing';
+      const out = await this.gh(['pr', 'view', pr.url, '--json', 'state'], isDir(rec.dir) ? rec.dir : roomDir(rec.room, this.env));
+      const state = parseViewState(out);
+      if (state === (followOf(rec).lastState ?? pr.state)) return 'same';
+      return { state, write: () => patchPr(rec.room, (now) => (ownsPr(rec, now) ? { ...now, state, seenAt: this.now } : undefined), this.env) };
+    }
+    if (typeof rec.branch !== 'string' || rec.branch === '' || !isDir(rec.dir)) return 'nothing';
+    const repos = await this.repos(rec.dir);
+    if (repos === undefined) return 'same';
+    const seek = readSeek(rec.room, this.env);
+    let changed = false;
+    const reject = (url: string): void => {
+      seek.rejected = [...seek.rejected.filter((u) => u !== url), url].slice(-REJECTED_MAX);
+      changed = true;
+    };
+    let found: { url: string; view: View } | undefined;
+    try {
+      found = await this.findPr(rec, repos, seek, reject);
+    } finally {
+      if (changed) {
+        try {
+          writeJsonAtomic(prSeekFile(rec.room, this.env), seek);
+        } catch (err) {
+          warnOnce(`could not save the PR search of ${rec.room}: ${message(err)}`);
+        }
+      }
+    }
+    if (found === undefined) return 'same';
+    const { url, view } = found;
+    const next: PrState = { url, number: Number(PR_URL.exec(url)![3]), state: view.state, headRefName: view.headRefName, seenAt: this.now, failing: view.failing };
+    return {
+      state: view.state,
+      write: () => {
+        const there = readPr(rec.room, this.env);
+        if (there === undefined || !ownsPr(rec, there)) writePr(rec.room, next, this.env);
+      },
+    };
+  }
+
+  // The update line first, then room.json, then pr.json: a failed append leaves both as they were, so the next
+  // check tries again, and a reopen before the room.json patch keeps its pr.json. A reopen between the two
+  // patches can still have it overwritten (patchPr takes no lock); its own watcher corrects it. False when the
+  // append failed.
+  private record(rec: RoomRecord, state: PrState['state'], now: number, write: () => void): boolean {
+    try {
+      appendOutcomeLine(buildUpdateLine({ room: rec.room, createdAt: rec.createdAt, pr: state, prSeenAt: now }), this.env);
+    } catch (err) {
+      warnOnce(`could not record the PR of ${rec.room}: ${message(err)}`);
+      return false;
+    }
+    const after = this.patchFollow(rec, () => ({ lastAt: now, lastState: state, failures: 0, ...(state === 'MERGED' ? { done: true as const } : {}) }));
+    if (followOf(after).lastAt === now) write();
+    return true;
+  }
+
+  // Against room.json as it is now, and only while it is still this opening, closed.
+  private patchFollow(rec: RoomRecord, change: (f: ReturnType<typeof followOf>) => Follow): RoomRecord {
+    return patchRoom(
+      rec,
+      (r) => {
+        if (r.closedBy === undefined) return r;
+        const f = followOf(r);
+        const kept: Follow = {
+          ...(f.lastAt !== undefined ? { lastAt: f.lastAt } : {}),
+          ...(f.lastState !== undefined ? { lastState: f.lastState } : {}),
+          ...(f.failures > 0 ? { failures: f.failures } : {}),
+          ...(f.lastFailAt !== undefined ? { lastFailAt: f.lastFailAt } : {}),
+          ...(f.done ? { done: true } : {}),
+        };
+        const next: Follow = { ...kept, ...change(f) };
+        if (!next.failures) {
+          delete next.failures;
+          delete next.lastFailAt;
+        }
+        return { ...r, follow: next };
+      },
+      this.env,
+    );
   }
 
   // The first sight of a PR: no CI or review notice, only its state.
@@ -462,8 +586,18 @@ function watched(rec: RoomRecord): boolean {
   );
 }
 
+// A closed code room, closed for good less than followMs ago, whose follow-up has not ended and is due.
+function followed(rec: RoomRecord, now: number): boolean {
+  if (typeof rec.room !== 'string' || rec.kind !== 'code' || rec.closedBy === undefined || typeof rec.createdAt !== 'number') return false;
+  const end = rec.closedFinalAt;
+  if (typeof end !== 'number' || !Number.isFinite(end) || now - end >= OUTCOMES.followMs) return false;
+  const f = followOf(rec);
+  return !f.done && f.failures < OUTCOMES.followFailures && (f.lastAt === undefined || now - f.lastAt >= DISCOVERY_MS);
+}
+
 // One pass over the open code rooms: adopt each room's PR, poll it, record notices and merges in its pr.json.
-// Never throws; a failure is an `error` event for that room and leaves its pr.json as it was.
+// Never throws; a failure is an `error` event for that room and leaves its pr.json as it was. Closed rooms are
+// followed in the same pass, silently.
 export async function prTick(env: NodeJS.ProcessEnv = process.env, deps: PrTickDeps = {}): Promise<PrEvent[]> {
   try {
     const limit = limiter(Math.max(1, deps.concurrency ?? 4));
@@ -471,17 +605,21 @@ export async function prTick(env: NodeJS.ProcessEnv = process.env, deps: PrTickD
       deps.gh ?? (async (args, cwd) => must('gh', args, await run('gh', args, cwd, toolEnv(env), NET_TIMEOUT_MS)));
     const gh: Gh = (args, cwd) => limit(() => call(args, cwd));
     const clock = deps.now ?? Date.now;
-    const watch = new Watch(env, clock(), gh, clock);
-    const rooms = listRooms(env).filter(watched);
-    const results = await Promise.all(
-      rooms.map(async (rec) => {
-        try {
-          return await watch.room(rec);
-        } catch (err) {
-          return [{ room: rec.room, kind: 'error', text: shownText(`could not check PR: ${message(err)}`, TEXT_MAX) } satisfies PrEvent];
-        }
-      }),
-    );
+    const now = clock();
+    const watch = new Watch(env, now, gh, clock);
+    const all = listRooms(env);
+    const rooms = all.filter(watched);
+    // Open rooms first: the limiter is FIFO, so their gh calls are not queued behind the follow-ups.
+    const checks = rooms.map(async (rec) => {
+      try {
+        return await watch.room(rec);
+      } catch (err) {
+        return [{ room: rec.room, kind: 'error', text: shownText(`could not check PR: ${message(err)}`, TEXT_MAX) } satisfies PrEvent];
+      }
+    });
+    // A closed room's follow-up never becomes an event, nor does its failure.
+    const follows = all.filter((rec) => followed(rec, now)).map((rec) => watch.follow(rec).catch(() => undefined));
+    const [results] = await Promise.all([Promise.all(checks), Promise.all(follows)]);
     return results.flat();
   } catch {
     return [];

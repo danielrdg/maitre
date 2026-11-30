@@ -159,7 +159,7 @@ export function describeOpen(r: OpenedRoom): string {
 }
 
 export async function openRoom(
-  opts: { name: string; project?: string; model: string; taskType: string; brief: string; fromQueue?: number },
+  opts: { name: string; project?: string; model: string; taskType: string; brief: string; fromQueue?: number; via?: 'route' | 'hand'; tableModel?: string | null; typeGuessed?: boolean },
   env: NodeJS.ProcessEnv = process.env,
   timing: { trustTimeoutMs?: number; pollMs?: number } = {},
 ): Promise<OpenedRoom> {
@@ -220,6 +220,9 @@ export async function openRoom(
       herdr: { session: herdrSession(env), workspaceId: ws.workspaceId, paneId: ws.paneId },
       createdAt: Date.now(),
       ...(opts.fromQueue !== undefined ? { fromQueue: opts.fromQueue } : {}),
+      ...(opts.via !== undefined ? { via: opts.via } : {}),
+      ...(opts.tableModel !== undefined ? { tableModel: opts.tableModel } : {}),
+      ...(opts.typeGuessed === true ? { typeGuessed: true as const } : {}),
       resumable: true,
       run,
     };
@@ -858,7 +861,7 @@ export async function closeRoomTab(
   rec: RoomRecord,
   env: NodeJS.ProcessEnv = process.env,
   opts: { exitTimeoutMs?: number; by?: 'janitor' | 'user' } = {},
-): Promise<void> {
+): Promise<RoomLiveness> {
   await ensureServer(env);
   const workspaces = await listWorkspaces();
   const live = await probeRoom(rec, workspaces, env);
@@ -878,6 +881,7 @@ export async function closeRoomTab(
     }
   }
   await closeRoomTabs(rec, workspaces);
+  return live;
 }
 
 // For a close by hand, before its minutes are written: the same input check closeRoomTab makes again.

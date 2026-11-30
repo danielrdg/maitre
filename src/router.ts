@@ -15,9 +15,10 @@ import { listRooms, readRoom } from './rooms.js';
 import { isRequestId, readRequests } from './requests.js';
 import { hasMinutes, recentMinutes, withMinutes, type MinutesEntry } from './minutes.js';
 import { shownText } from './pending.js';
+import { isTaskType, type TaskType } from './task-types.js';
 import { parkedState, wakeRoom, type Woken } from './wake.js';
 
-export type TaskType = 'simple' | 'explore' | 'change' | 'build' | 'decide';
+export type { TaskType };
 export type RouteModel = 'haiku' | 'sonnet' | 'opus';
 
 export interface Route {
@@ -29,6 +30,7 @@ export interface Route {
   confidence: number;
   question?: string;
   continues?: string;
+  typeGuessed?: true;
 }
 
 export interface RouterRoom {
@@ -45,7 +47,6 @@ export class RouterError extends Error {
   }
 }
 
-const TASK_TYPES: readonly string[] = ['simple', 'explore', 'change', 'build', 'decide'];
 const MODELS: readonly string[] = ['haiku', 'sonnet', 'opus'];
 const DEFAULT_MODEL: RouteModel = 'sonnet';
 export const ROUTER_TIMEOUT_MS = 60_000;
@@ -179,7 +180,7 @@ export function parseRoute(raw: string, projects: Project[], openRooms: string[]
   if (project !== null && typeof project !== 'string') throw unusable('project must be a string or null');
   if (!isObject(room) || (room.kind !== 'existing' && room.kind !== 'new') || typeof room.name !== 'string') throw unusable('room must be {kind, name}');
   if (typeof taskType !== 'string' || taskType.trim() === '') throw unusable('taskType is missing');
-  const type = (TASK_TYPES.includes(taskType) ? taskType : 'change') as TaskType;
+  const type: TaskType = isTaskType(taskType) ? taskType : 'change';
   if (typeof hasCode !== 'boolean') throw unusable('hasCode must be a boolean');
   if (typeof confidence !== 'number' || !Number.isFinite(confidence)) throw unusable('confidence must be a number');
   if (question !== undefined && question !== null && typeof question !== 'string') throw unusable('question must be a string');
@@ -228,6 +229,7 @@ export function parseRoute(raw: string, projects: Project[], openRooms: string[]
     confidence,
     ...(ask !== undefined ? { question: ask } : {}),
     ...(continued !== undefined ? { continues: continued } : {}),
+    ...(!isTaskType(taskType) ? { typeGuessed: true as const } : {}),
   };
 }
 
@@ -520,7 +522,7 @@ export async function dispatchRouteDetailed(id: string, env: NodeJS.ProcessEnv =
   if (seat.kind === 'running') return deliverOrSay(room, text, env, opts);
   let rec;
   try {
-    rec = await openRoom({ name: r.room.name, ...(r.project !== null ? { project: r.project } : {}), model: r.model, taskType: r.taskType, brief: withMinutes(text, r.continues, r.project, env) }, env);
+    rec = await openRoom({ name: r.room.name, ...(r.project !== null ? { project: r.project } : {}), model: r.model, taskType: r.taskType, brief: withMinutes(text, r.continues, r.project, env), via: 'route', tableModel: r.model, typeGuessed: r.typeGuessed === true }, env);
   } finally {
     seat.release();
   }

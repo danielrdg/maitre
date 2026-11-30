@@ -9,7 +9,7 @@ import { roomDir } from '../src/paths.js';
 import { writePr, type PrState } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
 import { openRoom } from '../src/room-open.js';
-import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
+import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { park, parkRoom } from '../src/seats.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
@@ -240,4 +240,52 @@ test('an already parked or closed room, or one reopened since, is not parked aga
   assert.deepEqual(await park(readRoom('a')!), { result: 'skip', reason: 'already parked' });
   assert.deepEqual(await park({ ...rec, createdAt: rec.createdAt - 1 }), { result: 'skip', reason: 'the room changed' });
   assert.deepEqual(readdirSync(roomDir('a')).filter((f) => f.startsWith('closing')), []);
+});
+
+test('a park counts once when Claude stops, and once when the tab close fails with Claude gone', async () => {
+  const rec = await open('a');
+  age('a', HOURS);
+  couched('a');
+  assert.equal(await parkRoom(rec), 'parked');
+  assert.equal(tallyOf(readRoom('a')!).parks, 1);
+  assert.ok(readRoom('a')!.seat);
+
+  const b = await open('b');
+  age('b', HOURS);
+  couched('b');
+  process.env.FAKE_HERDR_FAIL_workspace_close = 'boom';
+  await assert.rejects(park(b), /boom/);
+  assert.equal(tallyOf(readRoom('b')!).parks, 1);
+  assert.ok(readRoom('b')!.seat, 'the seat is kept: Claude is gone');
+});
+
+test('a tally that cannot be written warns and never changes what the park reports', async (t) => {
+  // A directory where room.json's temp file goes: the seat is already written, so only the tally fails.
+  const blockTally = (room: string) => () => mkdirSync(join(roomDir(room), `room.json.${process.pid}.tmp`));
+  const warn = t.mock.method(console, 'error', () => {});
+  const rec = await open('a');
+  age('a', HOURS);
+  couched('a');
+  assert.deepEqual(await park(rec, process.env, { beforeStop: blockTally('a') }), { result: 'parked', reason: 'parked' });
+  assert.ok(readRoom('a')!.seat);
+  assert.equal(tallyOf(readRoom('a')!).parks, 0);
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(String(warn.mock.calls[0]!.arguments[0]), /could not count the park of a/);
+
+  const b = await open('b');
+  age('b', HOURS);
+  couched('b');
+  process.env.FAKE_HERDR_FAIL_workspace_close = 'boom';
+  await assert.rejects(park(b, process.env, { beforeStop: blockTally('b') }), /boom/);
+  assert.ok(readRoom('b')!.seat);
+  assert.equal(warn.mock.callCount(), 2);
+});
+
+test('a park whose seat is taken back counts nothing', async () => {
+  const rec = await open('a');
+  age('a', HOURS);
+  couched('a');
+  await park(rec, process.env, { beforeStop: () => typeInto('a', 'wait') });
+  assert.equal(readRoom('a')!.seat, undefined);
+  assert.equal(tallyOf(readRoom('a')!).parks, 0);
 });

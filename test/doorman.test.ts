@@ -121,6 +121,14 @@ test('a follow-up to a queued room joins its entry: one entry, both request ids'
   await assert.rejects(admit(route('c', 'web'), ['5']), /a room named c already waits for a seat in scratch/);
 });
 
+test('a room opened from the queue records via route and the model stored when it was routed', async () => {
+  request(1, 'queued work\n');
+  writeQueue([{ room: 'q', requestIds: ['1'], route: { ...route('q'), taskType: 'change', model: 'haiku' }, queuedAt: 1, attempts: 0 }]);
+  assert.deepEqual((await doormanTick()).opened, ['q']);
+  assert.equal(readRoom('q')?.tableModel, 'haiku');
+  assert.equal(readRoom('q')?.via, 'route');
+});
+
 test('the tick returns at once when the queue is empty: no herdr call', async () => {
   await open('a');
   const before = sb.calls().length;

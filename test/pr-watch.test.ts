@@ -1,14 +1,16 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { readOutcomes } from '../src/outcome-read.js';
+import { appendOutcomeLine, buildCloseLine, OUTCOMES, outcomesFile } from '../src/outcomes.js';
 import { roomDir } from '../src/paths.js';
-import { readPr, roomPr, writePr, type PrState } from '../src/pr-state.js';
+import { prSeekFile, readPr, roomPr, writePr, type PrState } from '../src/pr-state.js';
 import { prTick, type Gh, type PrEvent } from '../src/pr-watch.js';
-import { writeRoom, type RoomRecord } from '../src/rooms.js';
+import { followOf, readRoom, writeRoom, type Follow, type RoomRecord } from '../src/rooms.js';
 
 const FAKE_GH = fileURLToPath(new URL('../../test/fixtures/fake-gh.mjs', import.meta.url));
 const T0 = Date.parse('2026-11-27T10:00:00Z');
@@ -32,6 +34,9 @@ interface GhView {
 interface World {
   env: NodeJS.ProcessEnv;
   room(name: string, opts?: { origin?: string; extra?: Partial<RoomRecord> }): RoomRecord;
+  // A closed room in its worktree, its close line seeded; with `prState`, a pr.json of URL_A of that opening.
+  // closedFinalAt: null leaves it out.
+  closed(name: string, opts?: { prState?: PrState['state']; closedFinalAt?: number | null; closedAt?: number; kind?: RoomRecord['kind']; dir?: string }): RoomRecord;
   data(d: { view?: Record<string, GhView>; list?: Record<string, unknown[]> }): void;
   fail(...keys: string[]): void;
   calls(): string[][];
@@ -69,6 +74,23 @@ async function withWorld(fn: (w: World) => Promise<void>): Promise<void> {
         if (opts.origin !== '') execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', opts.origin ?? 'git@github.com:example/repo.git'], { env: gitEnv });
         const rec: RoomRecord = { room: name, project: 'proj', kind: 'code', dir, branch: `maitre/${name}`, model: 'opus', taskType: 'code', createdAt: T0 - 60 * MIN, ...opts.extra };
         writeRoom(rec, env);
+        return rec;
+      },
+      closed(name, opts = {}) {
+        const finalAt = opts.closedFinalAt === undefined ? T0 - 60 * MIN : opts.closedFinalAt;
+        const closedAt = opts.closedAt ?? finalAt ?? T0 - 60 * MIN;
+        const rec = this.room(name, {
+          extra: {
+            createdAt: closedAt - 4 * 60 * MIN,
+            closedAt,
+            closedBy: 'user',
+            ...(finalAt !== null ? { closedFinalAt: finalAt } : {}),
+            ...(opts.kind !== undefined ? { kind: opts.kind } : {}),
+            ...(opts.dir !== undefined ? { dir: opts.dir } : {}),
+          },
+        });
+        if (opts.prState !== undefined) writePr(name, { url: URL_A, number: 7, state: opts.prState, headRefName: rec.branch!, seenAt: rec.createdAt + MIN, failing: [] }, env);
+        appendOutcomeLine(buildCloseLine(rec, { closedHow: 'hand', closedFinalAt: finalAt ?? closedAt, pr: opts.prState ?? null, blocks: 0, stoppedAtCloseMs: 0 }), env);
         return rec;
       },
       data: (d) => writeFileSync(dataFile, JSON.stringify(d)),
@@ -712,5 +734,330 @@ test('origin only (no upstream remote): a PR into another repository is not adop
     assert.deepEqual(await w.tick(T0), []);
     assert.deepEqual(w.calls().filter((a) => a[1] === 'list').map((a) => a[a.indexOf('--repo') + 1]), ['me/repo']);
     assert.ok(w.calls().every((a) => a[1] !== 'view'));
+  });
+});
+
+const DAY = 24 * 60 * MIN;
+const STATE_VIEW = (url: string) => ['pr', 'view', url, '--json', 'state'];
+const stateViews = (w: World) => w.calls().filter((a) => a[1] === 'view' && a.at(-1) === 'state');
+const outcomeLines = (env: NodeJS.ProcessEnv): Record<string, unknown>[] =>
+  existsSync(outcomesFile(env)) ? readFileSync(outcomesFile(env), 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l) as Record<string, unknown>) : [];
+const updates = (env: NodeJS.ProcessEnv) => outcomeLines(env).filter((l) => l.update === 'pr');
+
+test("a closed room's OPEN PR is checked at most every 15 minutes, view-only", async () => {
+  await withWorld(async (w) => {
+    w.closed('alpha', { prState: 'OPEN' });
+    w.data({ view: { [URL_A]: { state: 'OPEN' } } });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(w.calls(), [STATE_VIEW(URL_A)]);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 });
+    assert.deepEqual(await w.tick(T0 + 14 * MIN), []);
+    assert.equal(w.calls().length, 1);
+    assert.deepEqual(await w.tick(T0 + 15 * MIN), []);
+    assert.deepEqual(w.calls(), [STATE_VIEW(URL_A), STATE_VIEW(URL_A)]);
+    assert.deepEqual(updates(w.env), []);
+    assert.equal(readPr('alpha', w.env)!.seenAt, readRoom('alpha', w.env)!.createdAt + MIN);
+  });
+});
+
+test('MERGED appends one update and sets follow.done; nothing is asked after', async () => {
+  await withWorld(async (w) => {
+    const rec = w.closed('alpha', { prState: 'OPEN', dir: join(w.env.HOME!, 'gone') });
+    const seen: { args: string[]; cwd: string }[] = [];
+    const gh: Gh = async (args, cwd) => {
+      seen.push({ args, cwd });
+      return '{"state":"MERGED"}';
+    };
+    assert.deepEqual(await w.tick(T0, { gh }), []);
+    assert.deepEqual(seen, [{ args: STATE_VIEW(URL_A), cwd: roomDir('alpha', w.env) }]);
+    assert.deepEqual(updates(w.env), [{ v: 2, update: 'pr', room: 'alpha', createdAt: rec.createdAt, pr: 'MERGED', prSeenAt: T0 }]);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0, lastState: 'MERGED', done: true });
+    assert.deepEqual(readPr('alpha', w.env), { url: URL_A, number: 7, state: 'MERGED', headRefName: 'maitre/alpha', seenAt: T0, failing: [] });
+    await w.tick(T0 + 15 * MIN, { gh });
+    await w.tick(T0 + DAY, { gh });
+    assert.equal(seen.length, 1);
+    assert.equal(updates(w.env).length, 1);
+  });
+});
+
+test('CLOSED, then OPEN, then MERGED appends three updates, and the join reads MERGED', async () => {
+  await withWorld(async (w) => {
+    w.closed('alpha', { prState: 'OPEN' });
+    for (const [i, state] of (['CLOSED', 'OPEN', 'MERGED'] as const).entries()) {
+      w.data({ view: { [URL_A]: { state } } });
+      assert.deepEqual(await w.tick(T0 + i * 15 * MIN), []);
+      assert.equal(readRoom('alpha', w.env)!.follow!.lastState, state);
+      assert.equal(readPr('alpha', w.env)!.state, state);
+    }
+    assert.deepEqual(updates(w.env).map((u) => u.pr), ['CLOSED', 'OPEN', 'MERGED']);
+    const read = readOutcomes(w.env);
+    assert.equal(read.outcomes.length, 1);
+    assert.equal(read.outcomes[0]!.pr, 'MERGED');
+  });
+});
+
+test('the order is append, then room.json, then pr.json', async (t) => {
+  await withWorld(async (w) => {
+    w.closed('alpha', { prState: 'OPEN' });
+    const prBefore = readPr('alpha', w.env);
+    rmSync(outcomesFile(w.env));
+    mkdirSync(outcomesFile(w.env));
+    const warn = t.mock.method(console, 'error', () => {});
+    w.data({ view: { [URL_A]: { state: 'MERGED' } } });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 });
+    assert.deepEqual(readPr('alpha', w.env), prBefore);
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(String(warn.mock.calls[0]!.arguments[0]), /alpha/);
+    // A full disk is no failure: the next check tries again.
+    rmSync(outcomesFile(w.env), { recursive: true });
+    assert.deepEqual(await w.tick(T0 + 15 * MIN), []);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 + 15 * MIN, lastState: 'MERGED', done: true });
+    assert.deepEqual(updates(w.env).map((u) => u.pr), ['MERGED']);
+  });
+  // A reopen while gh runs: the update of the closed opening is kept, the new record and pr.json are not touched.
+  await withWorld(async (w) => {
+    const rec = w.closed('alpha', { prState: 'OPEN' });
+    const prBefore = readPr('alpha', w.env);
+    const reopened: RoomRecord = { room: 'alpha', project: 'proj', kind: 'code', dir: rec.dir, branch: rec.branch!, model: 'opus', taskType: 'code', createdAt: T0 - MIN };
+    const gh: Gh = async () => {
+      writeRoom(reopened, w.env);
+      return '{"state":"MERGED"}';
+    };
+    assert.deepEqual(await w.tick(T0, { gh }), []);
+    assert.deepEqual(updates(w.env), [{ v: 2, update: 'pr', room: 'alpha', createdAt: rec.createdAt, pr: 'MERGED', prSeenAt: T0 }]);
+    assert.deepEqual(readRoom('alpha', w.env), reopened);
+    assert.deepEqual(readPr('alpha', w.env), prBefore);
+  });
+});
+
+test('the follow-up emits no PrEvent and writes no notice or dance', async () => {
+  await withWorld(async (w) => {
+    w.closed('alpha', { prState: 'OPEN' });
+    w.data({ view: { [URL_A]: view('maitre/alpha', { state: 'MERGED', mergedAt: '2026-11-27T09:30:00Z' }) } });
+    assert.deepEqual(await w.tick(T0), []);
+    const pr = readPr('alpha', w.env)!;
+    assert.equal(pr.state, 'MERGED');
+    assert.equal(pr.notice, undefined);
+    assert.equal(pr.dance, undefined);
+    w.closed('beta', { prState: 'OPEN' });
+    w.data({ view: { [URL_A]: view('maitre/beta', { state: 'CLOSED', closedAt: '2026-11-27T09:30:00Z' }) } });
+    assert.deepEqual(await w.tick(T0 + 15 * MIN), []);
+    assert.equal(readPr('beta', w.env)!.state, 'CLOSED');
+    assert.equal(readPr('beta', w.env)!.notice, undefined);
+  });
+});
+
+test('a failure counts at most once an hour, ten counted failures end the follow-up, and none reaches the journal', async (t) => {
+  await withWorld(async (w) => {
+    const HOUR = 60 * MIN;
+    assert.equal(OUTCOMES.followFailGapMs, HOUR);
+    w.closed('alpha', { prState: 'OPEN' });
+    w.fail(URL_A);
+    const warn = t.mock.method(console, 'error', () => {});
+    // Four checks within the first hour, every 15 minutes: one counted failure.
+    for (let i = 0; i < 4; i++) assert.deepEqual(await w.tick(T0 + i * 15 * MIN), []);
+    assert.equal(stateViews(w).length, 4);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 + 45 * MIN, failures: 1, lastFailAt: T0 });
+    for (let h = 1; h <= 10; h++) assert.deepEqual(await w.tick(T0 + h * HOUR), []);
+    // Hours 1 to 9 count failures 2 to 10; at hour 10 the room is no longer checked.
+    assert.equal(stateViews(w).length, 4 + 9);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 + 9 * HOUR, failures: 10, lastFailAt: T0 + 9 * HOUR });
+    assert.deepEqual(updates(w.env), []);
+    assert.equal(warn.mock.callCount(), 0);
+  });
+});
+
+test('a successful check clears the failures counted so far, whether it saw the same state or a change', async () => {
+  await withWorld(async (w) => {
+    const HOUR = 60 * MIN;
+    w.closed('alpha', { prState: 'OPEN' });
+    w.fail(URL_A);
+    for (let h = 0; h < 3; h++) await w.tick(T0 + h * HOUR);
+    assert.equal(followOf(readRoom('alpha', w.env)!).failures, 3);
+    w.fail();
+    w.data({ view: { [URL_A]: { state: 'OPEN' } } });
+    await w.tick(T0 + 3 * HOUR);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 + 3 * HOUR });
+    w.fail(URL_A);
+    await w.tick(T0 + 4 * HOUR);
+    await w.tick(T0 + 5 * HOUR);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 + 5 * HOUR, failures: 2, lastFailAt: T0 + 5 * HOUR });
+    w.fail();
+    w.data({ view: { [URL_A]: { state: 'CLOSED' } } });
+    await w.tick(T0 + 6 * HOUR);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 + 6 * HOUR, lastState: 'CLOSED' });
+    assert.deepEqual(updates(w.env).map((u) => u.pr), ['CLOSED']);
+  });
+});
+
+test('open rooms take the gh slots before the follow-ups of closed rooms', async () => {
+  await withWorld(async (w) => {
+    // Named to sort first, so the closed room is listed before the open one.
+    w.closed('aaa', { prState: 'OPEN' });
+    const open = w.room('zzz');
+    writePr('zzz', { url: URL_B, number: 8, state: 'OPEN', headRefName: 'maitre/zzz', seenAt: open.createdAt + MIN, failing: [] }, w.env);
+    w.data({ view: { [URL_A]: { state: 'OPEN' }, [URL_B]: view('maitre/zzz') } });
+    assert.deepEqual(await w.tick(T0, { concurrency: 1 }), []);
+    assert.deepEqual(w.calls(), [['pr', 'view', URL_B, '--json', FIELDS], STATE_VIEW(URL_A)]);
+  });
+});
+
+test('a pr-seek.json that cannot be saved is no follow-up failure', async (t) => {
+  await withWorld(async (w) => {
+    w.closed('alpha');
+    w.data({
+      list: { 'maitre/alpha': [listed(URL_B, 'maitre/alpha', 'MERGED')] },
+      view: { [URL_B]: view('maitre/alpha', { state: 'MERGED', mergedAt: '2026-11-01T10:00:00Z' }) },
+    });
+    mkdirSync(prSeekFile('alpha', w.env), { recursive: true });
+    writeFileSync(join(prSeekFile('alpha', w.env), 'keep'), 'k');
+    const warn = t.mock.method(console, 'error', () => {});
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(w.calls().map((a) => a[1]), ['list', 'view']);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 });
+    assert.equal(warn.mock.callCount(), 1);
+    assert.match(String(warn.mock.calls[0]!.arguments[0]), /alpha/);
+  });
+});
+
+test('a FIFO in place of outcomes.jsonl: the update is refused with one warning, and nothing else changes', async (t) => {
+  await withWorld(async (w) => {
+    w.closed('alpha', { prState: 'OPEN' });
+    const prBefore = readPr('alpha', w.env);
+    rmSync(outcomesFile(w.env));
+    execFileSync('mkfifo', [outcomesFile(w.env)]);
+    // A reader, so the old blocking open would have written instead of hanging this test.
+    const reader = openSync(outcomesFile(w.env), constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const warn = t.mock.method(console, 'error', () => {});
+      w.data({ view: { [URL_A]: { state: 'MERGED' } } });
+      assert.deepEqual(await w.tick(T0), []);
+      assert.equal(warn.mock.callCount(), 1);
+      assert.match(String(warn.mock.calls[0]!.arguments[0]), /could not record the PR of alpha: .*not a regular file/);
+      assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 });
+      assert.deepEqual(readPr('alpha', w.env), prBefore);
+    } finally {
+      closeSync(reader);
+    }
+  });
+});
+
+test('discovery on a closed room with a worktree and no pr.json finds its PR, without an adopted event', async () => {
+  await withWorld(async (w) => {
+    const rec = w.closed('alpha');
+    w.data({ list: { 'maitre/alpha': [listed(URL_A, 'maitre/alpha')] }, view: { [URL_A]: view('maitre/alpha', { statusCheckRollup: [checkRun('lint', 'FAILURE')] }) } });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(w.calls().map((a) => a[1]), ['list', 'view']);
+    assert.deepEqual(readPr('alpha', w.env), { url: URL_A, number: 7, state: 'OPEN', headRefName: 'maitre/alpha', seenAt: T0, failing: ['lint'] });
+    assert.deepEqual(updates(w.env), [{ v: 2, update: 'pr', room: 'alpha', createdAt: rec.createdAt, pr: 'OPEN', prSeenAt: T0 }]);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0, lastState: 'OPEN' });
+    assert.equal(readOutcomes(w.env).outcomes[0]!.pr, 'OPEN');
+    // Then it is followed like any other: a state-only view.
+    assert.deepEqual(await w.tick(T0 + 15 * MIN), []);
+    assert.deepEqual(w.calls().at(-1), STATE_VIEW(URL_A));
+  });
+});
+
+test('a discovery hit that fails belongs is saved as rejected and not listed again', async () => {
+  await withWorld(async (w) => {
+    w.closed('alpha');
+    w.data({
+      list: { 'maitre/alpha': [listed(URL_B, 'maitre/alpha', 'MERGED')] },
+      view: { [URL_B]: view('maitre/alpha', { state: 'MERGED', mergedAt: '2026-11-01T10:00:00Z' }) },
+    });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(w.calls().map((a) => a[1]), ['list', 'view']);
+    assert.deepEqual((JSON.parse(readFileSync(prSeekFile('alpha', w.env), 'utf8')) as { rejected: string[] }).rejected, [URL_B]);
+    assert.deepEqual(await w.tick(T0 + 15 * MIN), []);
+    // Discovery lists the branch again, but the rejected PR is never viewed again.
+    assert.deepEqual(w.calls().map((a) => a[1]), ['list', 'view', 'list']);
+    assert.deepEqual((JSON.parse(readFileSync(prSeekFile('alpha', w.env), 'utf8')) as { rejected: string[] }).rejected, [URL_B]);
+    assert.equal(readPr('alpha', w.env), undefined);
+    assert.deepEqual(updates(w.env), []);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0 + 15 * MIN });
+  });
+});
+
+test('the follow-up reads a state-only view', async () => {
+  await withWorld(async (w) => {
+    w.closed('alpha', { prState: 'OPEN' });
+    w.data({ view: { [URL_A]: { state: 'MERGED' } } });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.equal(updates(w.env).length, 1);
+    assert.equal(followOf(readRoom('alpha', w.env)!).failures, 0);
+    assert.equal(followOf(readRoom('alpha', w.env)!).done, true);
+  });
+});
+
+test('a room parked three weeks and then closed is followed', async () => {
+  await withWorld(async (w) => {
+    w.closed('alpha', { prState: 'OPEN', closedAt: T0 - 21 * DAY, closedFinalAt: T0 - 60 * MIN });
+    w.data({ view: { [URL_A]: { state: 'MERGED' } } });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(stateViews(w), [STATE_VIEW(URL_A)]);
+    assert.equal(updates(w.env).length, 1);
+  });
+});
+
+test('none of these is followed: past 14 days, no closedFinalAt, a reopened name, a scratch room', async () => {
+  await withWorld(async (w) => {
+    w.closed('old', { prState: 'OPEN', closedFinalAt: T0 - 14 * DAY });
+    w.closed('nofinal', { prState: 'OPEN', closedFinalAt: null });
+    w.closed('scratch', { prState: 'OPEN', kind: 'scratch' });
+    const again = w.room('again');
+    writePr('again', { url: URL_A, number: 7, state: 'OPEN', headRefName: 'maitre/again', seenAt: again.createdAt + MIN, failing: [] }, w.env);
+    w.data({ view: { [URL_A]: view('maitre/again') } });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(stateViews(w), []);
+    // The open room goes to the open-room watcher only.
+    assert.deepEqual(w.calls(), [['pr', 'view', URL_A, '--json', FIELDS]]);
+    for (const name of ['old', 'nofinal', 'scratch', 'again']) assert.equal(readRoom(name, w.env)!.follow, undefined);
+    assert.deepEqual(updates(w.env), []);
+  });
+});
+
+test('a malformed follow on room.json reads as empty and never throws', async () => {
+  const junk: unknown[] = [
+    null,
+    'soon',
+    [1, 2],
+    7,
+    { lastAt: 'soon', lastState: 'MAYBE', failures: 'many', lastFailAt: 'then', done: 'yes' },
+    { lastAt: Infinity, failures: NaN, lastFailAt: -Infinity, done: 1 },
+  ];
+  for (const follow of junk) assert.deepEqual(followOf({ follow: follow as Follow }), { failures: 0, done: false });
+  assert.deepEqual(followOf({ follow: { lastAt: 5, lastState: 'CLOSED', failures: 3, lastFailAt: 4, done: true } }), {
+    lastAt: 5,
+    lastState: 'CLOSED',
+    failures: 3,
+    lastFailAt: 4,
+    done: true,
+  });
+  await withWorld(async (w) => {
+    const rec = w.closed('alpha', { prState: 'OPEN' });
+    writeRoom({ ...rec, follow: { lastAt: 'soon', lastState: 'MAYBE', failures: null, done: 'yes' } as unknown as Follow }, w.env);
+    w.data({ view: { [URL_A]: { state: 'MERGED' } } });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(readRoom('alpha', w.env)!.follow, { lastAt: T0, lastState: 'MERGED', done: true });
+  });
+});
+
+test('a merged pr.json, no pr.json and no worktree, or no GitHub origin: nothing asked or appended, only lastAt, so the next look waits 15 minutes', async () => {
+  await withWorld(async (w) => {
+    w.closed('merged', { prState: 'MERGED' });
+    w.closed('gone', { dir: join(w.env.HOME!, 'gone') });
+    const local = w.room('local', { origin: '', extra: { createdAt: T0 - 5 * 60 * MIN, closedAt: T0 - 60 * MIN, closedFinalAt: T0 - 60 * MIN, closedBy: 'user' } });
+    const prBefore = readPr('merged', w.env);
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(w.calls(), []);
+    for (const name of ['merged', 'gone', local.room]) assert.deepEqual(readRoom(name, w.env)!.follow, { lastAt: T0 }, name);
+    await w.tick(T0 + 2 * MIN);
+    for (const name of ['merged', 'gone', local.room]) assert.deepEqual(readRoom(name, w.env)!.follow, { lastAt: T0 }, name);
+    await w.tick(T0 + 15 * MIN);
+    assert.deepEqual(readRoom('merged', w.env)!.follow, { lastAt: T0 + 15 * MIN });
+    assert.deepEqual(w.calls(), []);
+    assert.deepEqual(readPr('merged', w.env), prBefore);
+    assert.deepEqual(updates(w.env), []);
   });
 });

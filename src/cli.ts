@@ -21,7 +21,10 @@ import { attach, runReception, startMaitre } from './reception.js';
 import { parseSetupArgs, runSetup, type SetupOptions } from './setup.js';
 import { recordRoomExit, reservedFlag, runRoom } from './room-run.js';
 import { wakeRoom } from './wake.js';
-import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './router.js';
+import { describeRoute, dispatchRoute, isRequestId, modelFor, routeRequests } from './router.js';
+import { isTaskType } from './task-types.js';
+import { readOutcomes } from './outcome-read.js';
+import { formatStats, summarize } from './stats.js';
 import { STATUSES, runStatus, type RoomStatus } from './status.js';
 
 export interface LoungeArgs {
@@ -41,6 +44,7 @@ export type CliArgs =
   | { cmd: 'room-close'; room: string }
   | { cmd: 'room-wake'; room: string }
   | { cmd: 'janitor'; dryRun: boolean }
+  | { cmd: 'stats'; days: number }
   | { cmd: 'status'; status: RoomStatus; text: string; options: string[] }
   | { cmd: 'index'; roots: string[] }
   | { cmd: 'projects' }
@@ -61,6 +65,7 @@ const INDEX_USAGE = 'usage: maitre index [--root <dir>]...';
 const ROUTE_USAGE = 'usage: maitre route <id> [<id>...] [--json]';
 const DISPATCH_USAGE = 'usage: maitre dispatch <id>';
 const JANITOR_USAGE = 'usage: maitre janitor [--dry-run]';
+const STATS_USAGE = 'usage: maitre stats [--days <n>]';
 const STATUS_USAGE = `usage: maitre status <${STATUSES.join('|')}> "<text>" [--option <o>]...`;
 
 const usage = (error: string): CliArgs => ({ cmd: 'usage', error });
@@ -180,6 +185,11 @@ export function parseArgs(argv: string[]): CliArgs {
   if (argv[0] === 'route') return parseRoute(argv.slice(1));
   if (argv[0] === 'dispatch') return argv.length === 2 && isRequestId(argv[1]) ? { cmd: 'dispatch', id: argv[1] } : usage(DISPATCH_USAGE);
   if (argv[0] === 'projects') return argv.length === 1 ? { cmd: 'projects' } : { cmd: 'usage', error: 'usage: maitre projects' };
+  if (argv[0] === 'stats') {
+    if (argv.length === 1) return { cmd: 'stats', days: 90 };
+    const n = Number(argv[2]);
+    return argv.length === 3 && argv[1] === '--days' && /^[0-9]+$/.test(argv[2]) && Number.isSafeInteger(n) && n > 0 ? { cmd: 'stats', days: n } : usage(STATS_USAGE);
+  }
   if (argv[0] === 'janitor') {
     if (argv.length === 1) return { cmd: 'janitor', dryRun: false };
     return argv.length === 2 && argv[1] === '--dry-run' ? { cmd: 'janitor', dryRun: true } : usage(JANITOR_USAGE);
@@ -229,6 +239,7 @@ Usage:
   maitre route <id> [<id>...] [--json]
   maitre dispatch <id>
   maitre janitor [--dry-run]
+  maitre stats [--days <n>]
   maitre reception
   maitre --version
 
@@ -250,6 +261,7 @@ Commands:
   route         Classify captured reception requests and store the route
   dispatch      Open or feed the room a stored route points to
   janitor       Close rooms idle with nothing pending, with minutes (--dry-run: only print the decisions)
+  stats         Print how closed rooms turned out, per task type and model (numbers only)
   reception     Run the reception in this terminal (the maître session starts it for you)
   status        Inside a room, declare what it is doing (blocked: offer --option choices)
 
@@ -300,9 +312,15 @@ async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-sen
       }
     }
     const release = await reserve(args.name);
+    let tableModel: string | null = null;
+    try {
+      if (isTaskType(args.taskType)) tableModel = modelFor(args.taskType);
+    } catch {
+      tableModel = null;
+    }
     let rec;
     try {
-      rec = await openRoom({ name: args.name, project: args.project, model: args.model, taskType: args.taskType, brief });
+      rec = await openRoom({ name: args.name, project: args.project, model: args.model, taskType: args.taskType, brief, via: 'hand', tableModel });
     } finally {
       release();
     }
@@ -438,6 +456,12 @@ export async function main(argv: string[]): Promise<void> {
       console.error(`maitre: ${(err as Error).message}`);
       process.exitCode = 1;
     }
+    return;
+  }
+  if (args.cmd === 'stats') {
+    const r = readOutcomes(process.env);
+    if (r.warning !== undefined) console.error(`maitre: warning: ${r.warning}`);
+    for (const line of formatStats(summarize(r.outcomes, { now: Date.now(), days: args.days }), r, args.days)) console.log(line);
     return;
   }
   if (args.cmd === 'status') {

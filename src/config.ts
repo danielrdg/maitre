@@ -27,7 +27,10 @@ export interface MaitreConfig {
   vault?: string;
   seat?: { releaseMinutes?: number };
   pr?: { autoWake?: boolean; danceMinutes?: number; pollMinutes?: number };
+  [key: string]: unknown;
 }
+
+const KNOWN_KEYS = new Set(['roots', 'projects', 'lang', 'capacity', 'janitor', 'vault', 'seat', 'pr']);
 
 export interface Settings {
   capacity: number;
@@ -65,7 +68,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MaitreConfig {
   const raw = readJson(configPath(env)) as Partial<MaitreConfig> | undefined;
   const roots = Array.isArray(raw?.roots) ? raw.roots.filter((r): r is string => typeof r === 'string') : [];
   const projects = raw?.projects && typeof raw.projects === 'object' && !Array.isArray(raw.projects) ? raw.projects : {};
-  const cfg: MaitreConfig = { roots, projects };
+  // fromEntries defines own properties, so a "__proto__" key stays data instead of setting the prototype.
+  const extras = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.fromEntries(Object.entries(raw).filter(([k]) => !KNOWN_KEYS.has(k))) : {};
+  const cfg: MaitreConfig = { ...extras, roots, projects };
   if (raw?.lang === 'en' || raw?.lang === 'pt-BR') cfg.lang = raw.lang;
   // Kept as written, valid or not: settings() validates and warns, and a save must not drop what the user typed.
   if (raw?.capacity !== undefined) cfg.capacity = raw.capacity;

@@ -25,6 +25,8 @@ import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './rout
 import { loadTable } from './routing-table.js';
 import { isTaskType } from './task-types.js';
 import { readOutcomes } from './outcome-read.js';
+import { HISTORY } from './history.js';
+import { importHistory } from './history-import.js';
 import { formatStats, summarize, tableLines } from './stats.js';
 import { STATUSES, runStatus, type RoomStatus } from './status.js';
 
@@ -46,6 +48,7 @@ export type CliArgs =
   | { cmd: 'room-wake'; room: string }
   | { cmd: 'janitor'; dryRun: boolean }
   | { cmd: 'stats'; days: number }
+  | { cmd: 'history-import'; days: number; dryRun: boolean; yes: boolean }
   | { cmd: 'status'; status: RoomStatus; text: string; options: string[] }
   | { cmd: 'index'; roots: string[] }
   | { cmd: 'projects' }
@@ -67,6 +70,7 @@ const ROUTE_USAGE = 'usage: maitre route <id> [<id>...] [--json]';
 const DISPATCH_USAGE = 'usage: maitre dispatch <id>';
 const JANITOR_USAGE = 'usage: maitre janitor [--dry-run]';
 const STATS_USAGE = 'usage: maitre stats [--days <n>]';
+const HISTORY_USAGE = 'usage: maitre history import [--days <n>] [--dry-run] [--yes]';
 const STATUS_USAGE = `usage: maitre status <${STATUSES.join('|')}> "<text>" [--option <o>]...`;
 
 const usage = (error: string): CliArgs => ({ cmd: 'usage', error });
@@ -171,6 +175,28 @@ function parseRoute(argv: string[]): CliArgs {
   return ids.length > 0 && ids.every(isRequestId) ? { cmd: 'route', ids, json } : usage(ROUTE_USAGE);
 }
 
+function daysOf(v: string | undefined): number | undefined {
+  const n = Number(v);
+  return v !== undefined && /^[0-9]+$/.test(v) && Number.isSafeInteger(n) && n > 0 ? n : undefined;
+}
+
+function parseHistory(rest: string[]): CliArgs {
+  if (rest[0] !== 'import') return usage(HISTORY_USAGE);
+  const seen = new Set<string>();
+  let days: number = HISTORY.days;
+  for (let i = 1; i < rest.length; i++) {
+    const flag = rest[i];
+    if (seen.has(flag)) return usage(HISTORY_USAGE);
+    seen.add(flag);
+    if (flag === '--days') {
+      const n = daysOf(rest[++i]);
+      if (n === undefined) return usage(HISTORY_USAGE);
+      days = n;
+    } else if (flag !== '--dry-run' && flag !== '--yes') return usage(HISTORY_USAGE);
+  }
+  return { cmd: 'history-import', days, dryRun: seen.has('--dry-run'), yes: seen.has('--yes') };
+}
+
 export function parseArgs(argv: string[]): CliArgs {
   if (argv.length === 0) return { cmd: 'start' };
   if (argv[0] === 'reception') return argv.length === 1 ? { cmd: 'reception' } : usage('usage: maitre reception');
@@ -188,9 +214,10 @@ export function parseArgs(argv: string[]): CliArgs {
   if (argv[0] === 'projects') return argv.length === 1 ? { cmd: 'projects' } : { cmd: 'usage', error: 'usage: maitre projects' };
   if (argv[0] === 'stats') {
     if (argv.length === 1) return { cmd: 'stats', days: 90 };
-    const n = Number(argv[2]);
-    return argv.length === 3 && argv[1] === '--days' && /^[0-9]+$/.test(argv[2]) && Number.isSafeInteger(n) && n > 0 ? { cmd: 'stats', days: n } : usage(STATS_USAGE);
+    const n = daysOf(argv[2]);
+    return argv.length === 3 && argv[1] === '--days' && n !== undefined ? { cmd: 'stats', days: n } : usage(STATS_USAGE);
   }
+  if (argv[0] === 'history') return parseHistory(argv.slice(1));
   if (argv[0] === 'janitor') {
     if (argv.length === 1) return { cmd: 'janitor', dryRun: false };
     return argv.length === 2 && argv[1] === '--dry-run' ? { cmd: 'janitor', dryRun: true } : usage(JANITOR_USAGE);
@@ -241,6 +268,7 @@ Usage:
   maitre dispatch <id>
   maitre janitor [--dry-run]
   maitre stats [--days <n>]
+  maitre history import [--days <n>] [--dry-run] [--yes]
   maitre reception
   maitre --version
 
@@ -263,6 +291,7 @@ Commands:
   dispatch      Open or feed the room a stored route points to
   janitor       Close rooms idle with nothing pending, with minutes (--dry-run: only print the decisions)
   stats         Print how closed rooms turned out, per task type and model (numbers only)
+  history import Import your own Claude Code sessions as context for stats (one Haiku call per new session)
   reception     Run the reception in this terminal (the maître session starts it for you)
   status        Inside a room, declare what it is doing (blocked: offer --option choices)
 
@@ -466,6 +495,15 @@ export async function main(argv: string[]): Promise<void> {
     const r = readOutcomes(process.env);
     if (r.warning !== undefined) console.error(`maitre: warning: ${r.warning}`);
     for (const line of formatStats(summarize(r.outcomes, { now: Date.now(), days: args.days }), r, args.days)) console.log(line);
+    return;
+  }
+  if (args.cmd === 'history-import') {
+    try {
+      await importHistory({ days: args.days, dryRun: args.dryRun, yes: args.yes }, process.env);
+    } catch (err) {
+      console.error(`maitre: ${(err as Error).message}`);
+      process.exitCode = 1;
+    }
     return;
   }
   if (args.cmd === 'status') {

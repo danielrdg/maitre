@@ -1,6 +1,29 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HISTORY, parsePrView, pickPr, projectOf, resolvePr, sessionKind, summarizeSession, type PrView, type SessionSummary, type SummaryContext } from '../src/history.js';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import {
+  HISTORY,
+  historyFile,
+  historyLine,
+  historyUpdateLine,
+  joinHistory,
+  parseHistoryLine,
+  parsePrView,
+  pickPr,
+  projectOf,
+  readHistory,
+  resolvePr,
+  saltFile,
+  sessionHash,
+  sessionKind,
+  summarizeSession,
+  type HistorySession,
+  type PrView,
+  type SessionSummary,
+  type SummaryContext,
+} from '../src/history.js';
 import { CheckError } from '../src/pending.js';
 import type { Gh } from '../src/pr-watch.js';
 import { OUTCOMES } from '../src/outcomes.js';
@@ -269,4 +292,130 @@ test('resolvePr with no branch or no URLs makes no call and gives null', async (
   assert.equal(await resolvePr({ branch: null, prUrls: urls(2) }, gh), null);
   assert.equal(await resolvePr({ branch: 'feat', prUrls: [] }, gh), null);
   assert.equal(n, 0);
+});
+
+const H1 = 'a'.repeat(64);
+const H2 = 'b'.repeat(64);
+
+const hist = (extra: Partial<HistorySession> = {}): HistorySession => ({
+  session: H1,
+  kind: 'code',
+  project: 'shop',
+  taskType: 'build',
+  typeGuessed: false,
+  model: 'sonnet',
+  startedAt: 1000,
+  lastEventAt: 2000,
+  pr: 'OPEN',
+  ...extra,
+});
+
+test('historyLine has exactly the v1 fields, in order, and typeGuessed only when true', () => {
+  const plain = ['v', 'source', 'session', 'kind', 'project', 'taskType', 'model', 'startedAt', 'lastEventAt', 'pr'];
+  assert.deepEqual(Object.keys(historyLine(hist())), plain);
+  assert.deepEqual(Object.keys(historyLine(hist({ typeGuessed: true }))), [...plain.slice(0, 6), 'typeGuessed', ...plain.slice(6)]);
+  assert.deepEqual(historyLine(hist({ typeGuessed: true })), {
+    v: 1,
+    source: 'claude-code',
+    session: H1,
+    kind: 'code',
+    project: 'shop',
+    taskType: 'build',
+    typeGuessed: true,
+    model: 'sonnet',
+    startedAt: 1000,
+    lastEventAt: 2000,
+    pr: 'OPEN',
+  });
+  assert.deepEqual(historyUpdateLine({ session: H1, pr: 'MERGED', prSeenAt: 3000 }), { v: 1, update: 'pr', session: H1, pr: 'MERGED', prSeenAt: 3000 });
+});
+
+test('historyLine clips the project to 100 characters and drops a model that fails MODEL', () => {
+  const line = historyLine(hist({ project: 'p'.repeat(150), model: 'bad model\\n' })) as Record<string, unknown>;
+  assert.equal(line.project, 'p'.repeat(HISTORY.projectChars));
+  assert.equal(line.model, null);
+  assert.equal((historyLine(hist({ project: null, model: null })) as Record<string, unknown>).project, null);
+});
+
+test('parseHistoryLine skips too long, wrong version and bad fields, and normalizes hostile values', () => {
+  const good = historyLine(hist()) as Record<string, unknown>;
+  const line = (patch: Record<string, unknown>): string => JSON.stringify({ ...good, ...patch });
+  assert.deepEqual(parseHistoryLine(JSON.stringify(good)), { close: hist() });
+  assert.deepEqual(parseHistoryLine(line({ project: 'x'.repeat(HISTORY.readLineBytes) })), { skip: 'too long' });
+  assert.deepEqual(parseHistoryLine('{nope'), { skip: 'not JSON' });
+  assert.deepEqual(parseHistoryLine('[1]'), { skip: 'not JSON' });
+  for (const v of [2, undefined, '1']) assert.deepEqual(parseHistoryLine(line({ v })), { skip: 'version' }, String(v));
+  for (const patch of [
+    { source: 'other' },
+    { session: 'A'.repeat(64) },
+    { session: 'a'.repeat(63) },
+    { session: 7 },
+    { kind: 'room' },
+    { taskType: 'other' },
+    { taskType: undefined },
+    { lastEventAt: 'soon' },
+    { lastEventAt: undefined },
+  ]) assert.deepEqual(parseHistoryLine(line(patch)), { skip: 'fields' }, JSON.stringify(patch));
+  const odd = parseHistoryLine(line({ model: 'x y', pr: 'DRAFT', project: 'q'.repeat(150), startedAt: 'then', typeGuessed: 'yes' }));
+  assert.ok('close' in odd);
+  assert.equal(odd.close.model, null);
+  assert.equal(odd.close.pr, null);
+  assert.equal(odd.close.project, 'q'.repeat(HISTORY.projectChars));
+  assert.equal(odd.close.startedAt, null);
+  assert.equal(odd.close.typeGuessed, false);
+  assert.equal((parseHistoryLine(line({ typeGuessed: true })) as { close: HistorySession }).close.typeGuessed, true);
+  assert.equal((parseHistoryLine(line({ project: 42 })) as { close: HistorySession }).close.project, null);
+
+  const up = historyUpdateLine({ session: H1, pr: 'CLOSED', prSeenAt: 5 }) as Record<string, unknown>;
+  assert.deepEqual(parseHistoryLine(JSON.stringify(up)), { update: { session: H1, pr: 'CLOSED', prSeenAt: 5 } });
+  for (const patch of [{ pr: 'DRAFT' }, { pr: null }, { prSeenAt: 'x' }, { session: 'nope' }, { update: 'other' }])
+    assert.deepEqual(parseHistoryLine(JSON.stringify({ ...up, ...patch })), { skip: 'fields' }, JSON.stringify(patch));
+});
+
+test('joinHistory keeps the last close per session and the newest update, and counts orphans', () => {
+  const r = joinHistory([
+    { close: hist({ taskType: 'simple' }) },
+    { update: { session: H1, pr: 'MERGED', prSeenAt: 20 } },
+    { update: { session: H1, pr: 'CLOSED', prSeenAt: 10 } },
+    { close: hist({ taskType: 'build' }) },
+    { close: hist({ session: H2, pr: null }) },
+    { update: { session: 'c'.repeat(64), pr: 'MERGED', prSeenAt: 5 } },
+    { skip: 'fields' },
+  ]);
+  assert.equal(r.orphans, 1);
+  assert.equal(r.sessions.length, 2);
+  const one = r.sessions.find((s) => s.session === H1);
+  assert.equal(one?.taskType, 'build');
+  assert.equal(one?.pr, 'MERGED');
+  assert.equal(r.sessions.find((s) => s.session === H2)?.pr, null);
+});
+
+test('readHistory reads history.jsonl.1 before history.jsonl', () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-history-'));
+  try {
+    const env = { MAITRE_HOME: home };
+    assert.equal(historyFile(env), join(home, 'state', 'history.jsonl'));
+    assert.equal(saltFile(env), join(home, 'state', 'history.salt'));
+    assert.deepEqual(readHistory(env), { sessions: [], read: 0, skipped: {}, orphans: 0, rotated: false });
+    mkdirSync(join(home, 'state'));
+    writeFileSync(`${historyFile(env)}.1`, JSON.stringify(historyLine(hist({ taskType: 'simple' }))) + '\n');
+    writeFileSync(historyFile(env), [JSON.stringify(historyLine(hist({ taskType: 'decide' }))), 'junk'].join('\n') + '\n');
+    const r = readHistory(env);
+    assert.equal(r.rotated, true);
+    assert.equal(r.read, 3);
+    assert.deepEqual(r.skipped, { 'not JSON': 1 });
+    assert.deepEqual(r.sessions.map((s) => s.taskType), ['decide']);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('sessionHash is 64 hex, stable for one salt, different for another, and never contains the id', () => {
+  const id = 'sess-cart-1';
+  const a = sessionHash('11'.repeat(32), id);
+  assert.match(a, /^[0-9a-f]{64}$/);
+  assert.equal(sessionHash('11'.repeat(32), id), a);
+  assert.notEqual(sessionHash('22'.repeat(32), id), a);
+  assert.notEqual(sessionHash('11'.repeat(32), 'sess-cart-2'), a);
+  assert.ok(!a.includes(id));
 });

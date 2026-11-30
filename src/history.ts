@@ -1,11 +1,16 @@
+import { createHmac } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { normalize, sep } from 'node:path';
+import { join, normalize, sep } from 'node:path';
+import { readJsonLines, type SkipReason } from './jsonl-file.js';
 import { textOf } from './minutes.js';
 import type { PrValue } from './outcome-read.js';
+import { maitreHome } from './paths.js';
 import { CheckError } from './pending.js';
 import { parseViewState, type Gh } from './pr-watch.js';
 import type { Project } from './projects.js';
+import { MODEL } from './room-open.js';
 import { modelKey, type ModelKey } from './room-state.js';
+import { isTaskType, type TaskType } from './task-types.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const MIB = 1024 * 1024;
@@ -223,4 +228,142 @@ export async function resolvePr(s: Pick<SessionSummary, 'branch' | 'prUrls'>, gh
     }
   }
   return pickPr(s.branch, views);
+}
+
+export function historyFile(env: NodeJS.ProcessEnv = process.env): string {
+  return join(maitreHome(env), 'state', 'history.jsonl');
+}
+
+export function saltFile(env: NodeJS.ProcessEnv = process.env): string {
+  return join(maitreHome(env), 'state', 'history.salt');
+}
+
+export function sessionHash(saltHex: string, id: string): string {
+  return createHmac('sha256', Buffer.from(saltHex, 'hex')).update(id).digest('hex');
+}
+
+export interface HistorySession {
+  session: string;
+  kind: 'code' | 'scratch';
+  project: string | null;
+  taskType: TaskType;
+  typeGuessed: boolean;
+  model: string | null;
+  startedAt: number | null;
+  lastEventAt: number;
+  pr: PrValue | null;
+}
+
+export interface HistoryUpdate {
+  session: string;
+  pr: PrValue;
+  prSeenAt: number;
+}
+
+const SESSION = /^[0-9a-f]{64}$/;
+const PRS: readonly string[] = ['OPEN', 'MERGED', 'CLOSED'];
+const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+const prOf = (v: unknown): PrValue | null => (typeof v === 'string' && PRS.includes(v) ? (v as PrValue) : null);
+const modelOf = (v: unknown): string | null => (typeof v === 'string' && MODEL.test(v) ? v : null);
+const projectName = (v: unknown): string | null => (typeof v === 'string' ? Array.from(v).slice(0, HISTORY.projectChars).join('') : null);
+
+export function historyLine(h: HistorySession): object {
+  return {
+    v: 1,
+    source: 'claude-code',
+    session: h.session,
+    kind: h.kind,
+    project: projectName(h.project),
+    taskType: h.taskType,
+    ...(h.typeGuessed ? { typeGuessed: true } : {}),
+    model: modelOf(h.model),
+    startedAt: h.startedAt,
+    lastEventAt: h.lastEventAt,
+    pr: h.pr,
+  };
+}
+
+export function historyUpdateLine(u: HistoryUpdate): object {
+  return { v: 1, update: 'pr', session: u.session, pr: u.pr, prSeenAt: u.prSeenAt };
+}
+
+export type HistoryParsed = { close: HistorySession } | { update: HistoryUpdate } | { skip: SkipReason };
+
+export function parseHistoryLine(text: string): HistoryParsed {
+  if (Buffer.byteLength(text, 'utf8') > HISTORY.readLineBytes) return { skip: 'too long' };
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return { skip: 'not JSON' };
+  }
+  if (!isObject(json)) return { skip: 'not JSON' };
+  const o = json;
+  if (o.v !== 1) return { skip: 'version' };
+  const session = typeof o.session === 'string' && SESSION.test(o.session) ? o.session : undefined;
+  if (o.update !== undefined) {
+    const pr = prOf(o.pr);
+    const prSeenAt = num(o.prSeenAt);
+    return o.update !== 'pr' || session === undefined || pr === null || prSeenAt === undefined ? { skip: 'fields' } : { update: { session, pr, prSeenAt } };
+  }
+  const lastEventAt = num(o.lastEventAt);
+  if (o.source !== 'claude-code' || session === undefined || (o.kind !== 'code' && o.kind !== 'scratch') || !isTaskType(o.taskType) || lastEventAt === undefined) {
+    return { skip: 'fields' };
+  }
+  return {
+    close: {
+      session,
+      kind: o.kind,
+      project: projectName(o.project),
+      taskType: o.taskType,
+      typeGuessed: o.typeGuessed === true,
+      model: modelOf(o.model),
+      startedAt: num(o.startedAt) ?? null,
+      lastEventAt,
+      pr: prOf(o.pr),
+    },
+  };
+}
+
+export function joinHistory(parsed: HistoryParsed[]): { sessions: HistorySession[]; orphans: number } {
+  const closes = new Map<string, HistorySession>();
+  const newest = new Map<string, { pr: PrValue; prSeenAt: number }>();
+  const updates: HistoryUpdate[] = [];
+  let orphans = 0;
+  for (const p of parsed) {
+    if ('close' in p) {
+      closes.delete(p.close.session);
+      closes.set(p.close.session, p.close);
+    } else if ('update' in p) updates.push(p.update);
+  }
+  for (const u of updates) {
+    if (!closes.has(u.session)) {
+      orphans++;
+      continue;
+    }
+    const seen = newest.get(u.session);
+    if (seen === undefined || u.prSeenAt >= seen.prSeenAt) newest.set(u.session, { pr: u.pr, prSeenAt: u.prSeenAt });
+  }
+  const sessions = [...closes.values()].map((h) => {
+    const n = newest.get(h.session);
+    return n === undefined ? h : { ...h, pr: n.pr };
+  });
+  return { sessions, orphans };
+}
+
+export interface HistoryRead {
+  sessions: HistorySession[];
+  read: number;
+  skipped: Partial<Record<SkipReason, number>>;
+  orphans: number;
+  rotated: boolean;
+  warning?: string;
+}
+
+export function readHistory(env: NodeJS.ProcessEnv = process.env, opts: { capBytes?: number } = {}): HistoryRead {
+  const { parsed, ...rest } = readJsonLines(historyFile(env), parseHistoryLine, {
+    names: { line: 'history', file: 'history' },
+    capBytes: opts.capBytes ?? HISTORY.readCapBytes,
+  });
+  return { ...joinHistory(parsed), ...rest };
 }

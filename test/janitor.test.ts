@@ -1501,6 +1501,7 @@ test('an idle close appends one outcome line with the blocks of its events, and 
   process.env.FAKE_CLAUDE_STDOUT = JSON.stringify({ type: 'result', is_error: false, result: SUMMARY });
   assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: ['idle, nothing pending'] }]);
   assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', 'idle', null, 3, last)]);
+  assert.deepEqual(readRoom('a')!.follow, { lastState: null });
   assert.equal(statSync(outcomesFile()).mode & 0o777, 0o600);
   await janitorTick();
   assert.equal(outcomes().length, 1);
@@ -1556,6 +1557,32 @@ test('a merged or a closed PR closes its room with the PR state in the outcome l
     { room: 'b', decision: 'close', reasons: [`PR closed without merge: ${PR_URL}`] },
   ]);
   assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', 'merged', 'MERGED', 0, last.a), outcomeOf('b', 'janitor', 'pr-closed', 'CLOSED', 0, last.b)]);
+  assert.deepEqual(readRoom('a')!.follow, { lastState: 'MERGED', done: true });
+  assert.deepEqual(readRoom('b')!.follow, { lastState: 'CLOSED' });
+});
+
+test('a pr.json written between the closing patch and the close line changes neither: both keep the PR the patch read', async () => {
+  project();
+  const a = await open('a', 'proj');
+  pr(a);
+  const r = await forTests.closeWithMinutes(a, 'user', process.env, { exitTimeoutMs: 2000 }, { afterClosed: () => pr(a, { state: 'MERGED' }) });
+  assert.notEqual(r, 'busy');
+  assert.equal(readRoom('a')!.closedBy, 'user');
+  assert.deepEqual(outcomes().map((l) => l.pr), ['OPEN']);
+  assert.deepEqual(readRoom('a')!.follow, { lastState: 'OPEN' });
+});
+
+test("the closing patch records the close line's PR as the follow-up's baseline, null for none, and none for a scratch room", async () => {
+  project();
+  const a = await open('a', 'proj');
+  await open('b', 'proj');
+  await open('s');
+  pr(a);
+  for (const room of ['a', 'b', 's']) await closeRoom(room, process.env, { exitTimeoutMs: 2000 });
+  assert.deepEqual(outcomes().map((l) => [l.room, l.pr]), [['a', 'OPEN'], ['b', null], ['s', null]]);
+  assert.deepEqual(readRoom('a')!.follow, { lastState: 'OPEN' });
+  assert.deepEqual(readRoom('b')!.follow, { lastState: null });
+  assert.equal(readRoom('s')!.follow, undefined);
 });
 
 test('closedHow is stopped for a dead room, and for one whose folder is gone', async () => {
@@ -1572,6 +1599,7 @@ test('closedHow is stopped for a dead room, and for one whose folder is gone', a
   const lines = outcomes();
   assert.deepEqual(lines.map((l) => [l.room, l.closedBy, l.closedHow]), [['a', 'janitor', 'stopped'], ['b', 'janitor', 'stopped']]);
   for (const l of lines) assert.equal(l.stoppedAtCloseMs, l.closedFinalAt - l.closedAt, 'stopped since the tick found it dead');
+  for (const room of ['a', 'b']) assert.deepEqual(readRoom(room)!.follow, { lastState: null }, room);
 });
 
 test("closedFinalAt is the close's own time, even when closedAt was stamped days earlier", async () => {
@@ -1618,5 +1646,6 @@ test('an outcome that cannot be written never stops the close', async () => {
   assert.ok(!('dequeued' in closed));
   assert.equal(closed.closedBy, 'user');
   assert.equal(readRoom('a')!.closedBy, 'user');
+  assert.deepEqual(readRoom('a')!.follow, { lastState: null });
   assert.deepEqual(sb.state().workspaces, {});
 });

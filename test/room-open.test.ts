@@ -706,6 +706,14 @@ test('promptMatches ignores Claude Code\'s pasted-content wrapper on the stored 
   assert.ok(!promptMatches('\n\n<pasted_content id="3999">\nsomething else entirely, not the message\n</pasted_content id="3999">', sent));
   assert.equal(unwrapPasted('look:\n\n<pasted_content id="1">\nA\nB\n</pasted_content id="1">\n'), 'look:\n\nA\nB');
   assert.equal(unwrapPasted('  plain\n'), '  plain\n', 'text without a wrapper is untouched');
+  const hex = `Reply with only the word ok. ${'Padding sentence, ignore it. '.repeat(40)}`;
+  assert.ok(promptMatches(`\n\n<pasted_content id="67d3">\n${hex.slice(0, 250)}…`, hex), 'hex id, clipped by the hook');
+  assert.ok(promptMatches(`\n\n<pasted_content id="67d3">\n${hex}\n</pasted_content id="67d3">\n`, hex), 'hex id, whole prompt');
+  assert.equal(unwrapPasted('\n\n<pasted_content id="67d3">\nA\nB\n</pasted_content id="67d3">\n'), 'A\nB');
+  for (const id of ['ABC1', 'a_b', 'x-y-9']) {
+    assert.equal(unwrapPasted(`<pasted_content id="${id}">\nA\n</pasted_content id="${id}">`), 'A', id);
+  }
+  assert.equal(unwrapPasted('<other id="1">\nA'), '<other id="1">\nA', 'only the pasted_content wrapper is stripped');
 });
 
 test('a detected agent with status unknown is still running', async () => {
@@ -1033,4 +1041,11 @@ test('a reopen starts the tally at zero', async () => {
   sb.setState({ ...sb.state(), workspaces: {}, panes: {} });
   await openScratch();
   assert.deepEqual(tallyOf(readRoom('x')!), { parks: 0, wakes: 0, parkedMs: 0, resumedGapMs: 0 });
+});
+
+test('the two PASTED patterns (room-open and the hook copy) stay identical', () => {
+  const pattern = (file: string) => /const PASTED = (\/.*\/g);/.exec(readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8'))?.[1];
+  const src = pattern('../../src/room-open.ts');
+  assert.ok(src);
+  assert.equal(pattern('../../hooks/requests.mjs'), src);
 });

@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { HookLine } from '../src/events.js';
-import { HELP, parseArgs } from '../src/cli.js';
+import { HELP, parseArgs, runHistoryImport } from '../src/cli.js';
 import { loungeFile } from '../src/lounge-file.js';
 import { roomDir } from '../src/paths.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
@@ -578,6 +578,17 @@ test('parseArgs parses stats and stats --days; bad values are usage; HELP lists 
   }
   assert.ok(HELP.includes('  maitre stats [--days <n>]'));
   assert.ok(HELP.includes('  stats         Print how closed rooms turned out, per task type and model (numbers only)'));
+});
+
+test('a failed history import prints its message, whatever was thrown, and exits 1', async () => {
+  for (const [thrown, shown] of [[new Error('history.salt vanished; nothing imported'), 'history.salt vanished; nothing imported'], [null, 'null'], [undefined, 'undefined'], ['plain', 'plain']] as const) {
+    const err: string[] = [];
+    assert.equal(await runHistoryImport(() => Promise.reject(thrown), (l) => err.push(l)), 1);
+    assert.deepEqual(err, [`maitre: ${shown}`]);
+  }
+  const err: string[] = [];
+  assert.equal(await runHistoryImport(async () => undefined, (l) => err.push(l)), 0);
+  assert.deepEqual(err, []);
 });
 
 test('parseArgs parses history import and its flags; bad values are usage; HELP lists it', () => {

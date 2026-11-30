@@ -270,6 +270,17 @@ test('tableLines never throws', () => {
   assert.equal(tableLines(loaded).length, 8);
 });
 
+test('tableLines never throws on a thrown non-Error', () => {
+  for (const [thrown, shown] of [[null, 'null'], [undefined, 'undefined'], ['plain\ntext', 'plain'], [{ message: 42 }, '[object Object]']] as const) {
+    assert.deepEqual(
+      tableLines(() => {
+        throw thrown;
+      }),
+      ['Table in force', `  unreadable: ${shown}`],
+    );
+  }
+});
+
 test('maitre stats prints the table in force first', () => {
   const s = sandbox();
   try {

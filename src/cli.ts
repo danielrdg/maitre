@@ -382,6 +382,16 @@ async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-sen
 
 const STOP_WAIT_MS = 60_000;
 
+export async function runHistoryImport(run: () => Promise<unknown>, err: (line: string) => void = (l) => console.error(l)): Promise<number> {
+  try {
+    await run();
+    return 0;
+  } catch (e) {
+    err(`maitre: ${e instanceof Error ? e.message : String(e)}`);
+    return 1;
+  }
+}
+
 export async function main(argv: string[]): Promise<void> {
   const args = parseArgs(argv);
   if (args.cmd === 'version') {
@@ -501,12 +511,7 @@ export async function main(argv: string[]): Promise<void> {
     return;
   }
   if (args.cmd === 'history-import') {
-    try {
-      await importHistory({ days: args.days, dryRun: args.dryRun, yes: args.yes }, process.env);
-    } catch (err) {
-      console.error(`maitre: ${(err as Error).message}`);
-      process.exitCode = 1;
-    }
+    process.exitCode = await runHistoryImport(() => importHistory({ days: args.days, dryRun: args.dryRun, yes: args.yes }, process.env));
     return;
   }
   if (args.cmd === 'status') {

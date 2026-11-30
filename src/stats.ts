@@ -201,6 +201,7 @@ export function tableLines(load: () => EffectiveTable): string[] {
   try {
     return formatTable(load());
   } catch (err) {
-    return formatTable({ error: shownText(((err as Error).message ?? String(err)).split('\n')[0], 200) });
+    const m = err instanceof Error ? err.message : String(err);
+    return formatTable({ error: shownText(m.split('\n')[0] ?? '', 200) });
   }
 }

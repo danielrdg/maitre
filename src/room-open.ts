@@ -339,7 +339,7 @@ function sessionStarted(file: string, offset: number): boolean {
 }
 
 // Claude Code wraps a pasted prompt in these tags. Mirrored in hooks/reception-request.mjs.
-const PASTED = /<pasted_content id="\d+">\n?|\n?<\/pasted_content id="\d+">/g;
+const PASTED = /<pasted_content id="[0-9a-f]+">\n?|\n?<\/pasted_content id="[0-9a-f]+">/g;
 
 export function unwrapPasted(text: string): string {
   const out = text.replace(PASTED, '');

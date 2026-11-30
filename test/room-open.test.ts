@@ -690,6 +690,11 @@ test('promptMatches ignores Claude Code\'s pasted-content wrapper on the stored 
   assert.ok(!promptMatches('\n\n<pasted_content id="3999">\nsomething else entirely, not the message\n</pasted_content id="3999">', sent));
   assert.equal(unwrapPasted('look:\n\n<pasted_content id="1">\nA\nB\n</pasted_content id="1">\n'), 'look:\n\nA\nB');
   assert.equal(unwrapPasted('  plain\n'), '  plain\n', 'text without a wrapper is untouched');
+  const hex = `Reply with only the word ok. ${'Padding sentence, ignore it. '.repeat(40)}`;
+  assert.ok(promptMatches(`\n\n<pasted_content id="67d3">\n${hex.slice(0, 250)}…`, hex), 'hex id, clipped by the hook');
+  assert.ok(promptMatches(`\n\n<pasted_content id="67d3">\n${hex}\n</pasted_content id="67d3">\n`, hex), 'hex id, whole prompt');
+  assert.equal(unwrapPasted('\n\n<pasted_content id="67d3">\nA\nB\n</pasted_content id="67d3">\n'), 'A\nB');
+  assert.equal(unwrapPasted('<pasted_content id="x-y">\nA'), '<pasted_content id="x-y">\nA', 'only hex ids are wrappers');
 });
 
 test('a detected agent with status unknown is still running', async () => {

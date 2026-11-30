@@ -155,7 +155,19 @@ test('PR URLs: structured first, then text, newest first, deduplicated, strict',
     { type: 'pr-link', prUrl: 'https://example.com/o/r/pull/4' },
     { type: 'pr-link', prUrl: 7 },
   ]);
-  assert.deepEqual(s.prUrls, [pr(3), pr(1), pr(2)]);
+  assert.deepEqual(s.prUrls, [pr(3), pr(2), pr(1)], 'a URL keeps its first appearance');
+
+  const copied = session([
+    place(),
+    user('add a cart'),
+    said(`opened ${pr(10)}`),
+    said(`opened ${pr(11)}`),
+    { type: 'last-prompt', lastPrompt: `about ${pr(10)}` },
+    { type: 'pr-link', prUrl: pr(20) },
+    { type: 'pr-link', prUrl: pr(21) },
+    { type: 'pr-link', prUrl: pr(20) },
+  ]).prUrls;
+  assert.deepEqual(copied, [pr(21), pr(20), pr(11), pr(10)], 'a later copy does not move an early URL');
 
   const many = Array.from({ length: 60 }, (_, i) => said(`see ${pr(i + 1)}`));
   const kept = session([place(), user('add a cart'), ...many]).prUrls;

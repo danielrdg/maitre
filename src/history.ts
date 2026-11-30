@@ -107,7 +107,7 @@ function placeSkip(cwd: string, ctx: SummaryContext): SessionSkip | undefined {
 }
 
 function remember(seen: Set<string>, url: string, cap: number): void {
-  seen.delete(url);
+  if (seen.has(url)) return;
   seen.add(url);
   if (seen.size > cap) seen.delete(seen.values().next().value as string);
 }

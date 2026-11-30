@@ -81,14 +81,16 @@ export function* transcriptLines(path: string, o: { maxLineBytes?: number; maxFi
     let parts: Buffer[] = [];
     let len = 0;
     let dropping = false;
-    for (;;) {
+    let left = size;
+    while (left > 0) {
       let n: number;
       try {
-        n = readSync(fd, chunk, 0, chunk.length, null);
+        n = readSync(fd, chunk, 0, Math.min(chunk.length, left), null);
       } catch {
         throw new TranscriptSkip('unreadable');
       }
       if (n === 0) break;
+      left -= n;
       const view = chunk.subarray(0, n);
       let start = 0;
       while (start < n) {

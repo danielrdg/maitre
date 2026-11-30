@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeProjectsDir, findTranscripts, TranscriptSkip, transcriptLines } from '../src/transcripts.js';
@@ -65,6 +65,16 @@ test('transcriptLines decodes a character split across reads', () => {
     const path = writeTranscript(d, 'p', 's', [line, 'end']);
     assert.deepEqual([...transcriptLines(path, { maxLineBytes: 1024 * 1024 })], [line, 'end']);
     assert.deepEqual([...transcriptLines(path, { maxLineBytes: 1000 })], ['end']);
+  });
+});
+
+test('transcriptLines stops at the size it checked, while the file grows', () => {
+  withDir((d) => {
+    const path = writeTranscript(d, 'p', 's', ['one', 'two']);
+    const lines = transcriptLines(path);
+    assert.equal(lines.next().value, 'one');
+    appendFileSync(path, 'three\n');
+    assert.deepEqual([...lines], ['two']);
   });
 });
 

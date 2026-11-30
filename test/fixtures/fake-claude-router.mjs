@@ -15,7 +15,11 @@ const sleep = Number(process.env.FAKE_CLAUDE_SLEEP_MS ?? 0);
 if (sleep > 0) await new Promise((r) => setTimeout(r, sleep));
 let reply = process.env.FAKE_CLAUDE_STDOUT ?? '';
 const replies = process.env.FAKE_CLAUDE_REPLIES;
-if (replies && existsSync(replies)) {
+if (replies && !existsSync(replies)) {
+  process.stderr.write(`fake claude: FAKE_CLAUDE_REPLIES not found: ${replies}\n`);
+  process.exit(2);
+}
+if (replies) {
   const argv = process.argv.slice(2);
   const hit = JSON.parse(readFileSync(replies, 'utf8')).find(([needle]) => argv.some((a) => a.includes(needle)));
   if (hit) reply = hit[1];

@@ -43,6 +43,7 @@ const pr = (number: number, state: string, headRefName: string) => ({ state, hea
 const gh = (data: object): void => writeFileSync(ghData, JSON.stringify(data));
 const logged = (p: string): string[][] => (existsSync(p) ? readFileSync(p, 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => (JSON.parse(l) as { argv: string[] }).argv) : []);
 const maitre = (args: string[], input = '') => spawnSync(process.execPath, [MAITRE, ...args], { env: sb.env, input, encoding: 'utf8' });
+const claudeEnvs = (): Record<string, string>[] => readFileSync(claudeLog, 'utf8').trim().split('\n').map((l) => (JSON.parse(l) as { env: Record<string, string> }).env);
 const historyText = (): string => readFileSync(historyFile(sb.env), 'utf8');
 
 function setEnv(vars: Record<string, string>): void {
@@ -175,6 +176,7 @@ test('4. yes imports A, B and C', () => {
   const calls = logged(claudeLog);
   assert.equal(calls.length, 3);
   for (const argv of calls) assert.ok(argv.includes('--no-session-persistence'), argv.join(' '));
+  for (const env of claudeEnvs()) assert.ok(env.CLAUDE_CONFIG_DIR!.startsWith(sb.dir), env.CLAUDE_CONFIG_DIR);
   const ghCalls = logged(ghLog);
   assert.equal(ghCalls.length, 5);
   assert.ok(ghCalls.length <= 10 * 3);
@@ -198,7 +200,6 @@ test('5. history.jsonl holds no text, branch, URL, cwd or raw id', () => {
 
 test('6. a re-run imports F once it is quiet, and records A\'s merge', () => {
   transcript({ ...sessions()[5]!, last: now - 7 * HOUR });
-  configBefore = walk(sb.env.CLAUDE_CONFIG_DIR!);
   gh({
     view: { [`${SHOP}/11`]: pr(11, 'MERGED', 'feat/a'), [`${SHOP}/12`]: pr(12, 'MERGED', 'fix/b'), [`${SHOP}/13`]: pr(13, 'OPEN', 'other') },
     gone: [`${SHOP}/99`],
@@ -227,11 +228,14 @@ test('7. maitre stats shows the history apart', () => {
   for (const [type, model] of [['build', 'opus'], ['change', 'sonnet'], ['explore', 'sonnet'], ['decide', 'sonnet']]) {
     assert.ok(rows.some((l) => new RegExp(`^\\s+${type}\\s+${model}\\s.*too few to read$`).test(l)), `${type} ${model} in\n${r.stdout}`);
   }
+  assert.equal(rows.filter((l) => /too few to read$/.test(l)).length, 4, r.stdout);
+  assert.equal(readHistory(sb.env).sessions.length, 4);
   assert.deepEqual(all.slice(all.indexOf('Routed'), all.indexOf('Routed') + 2), ['Routed', '  none']);
 });
 
 test('8. nothing written under the Claude config dir, config files byte-identical, none of its room paths under the real home', () => {
-  assert.deepEqual(walk(sb.env.CLAUDE_CONFIG_DIR!), configBefore);
+  const unrewritten = (l: string): boolean => !l.includes(ID.F);
+  assert.deepEqual(walk(sb.env.CLAUDE_CONFIG_DIR!).filter(unrewritten), configBefore.filter(unrewritten));
   assert.deepEqual(hashes(), hashesBefore);
   assert.deepEqual(leaks(), []);
 });

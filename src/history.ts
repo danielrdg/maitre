@@ -1,0 +1,187 @@
+import { normalize, sep } from 'node:path';
+import { textOf } from './minutes.js';
+import type { Project } from './projects.js';
+import { modelKey, type ModelKey } from './room-state.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const MIB = 1024 * 1024;
+
+export const HISTORY = {
+  days: 90,
+  quietMs: 6 * 60 * 60 * 1000,
+  // Equal to OUTCOMES.followMs, not read from it: outcomes → room-open → wake → minutes → transcripts → history is
+  // an import cycle, and reading OUTCOMES here at load time throws when outcomes is loaded first.
+  followMs: 14 * DAY,
+  maxLineBytes: MIB,
+  maxFileBytes: 256 * MIB,
+  promptChars: 6000,
+  urlsKept: 50,
+  maxPrChecks: 10,
+  pool: 4,
+  rotateBytes: MIB,
+  readCapBytes: 1.5 * MIB,
+  readLineBytes: 2048,
+  writeLineBytes: 1024,
+  projectChars: 100,
+} as const;
+
+export const INTERACTIVE = ['claude-desktop', 'cli'];
+
+export type SessionSkip = 'not interactive' | 'no prompt' | 'maitre room' | 'temp dir';
+
+export interface SessionSummary {
+  prompt: string;
+  model: 'haiku' | 'sonnet' | 'opus' | 'fable' | null;
+  startedAt: number | null;
+  lastTimestamp: number | null;
+  cwd: string | null;
+  project: Project | null;
+  branch: string | null;
+  prUrls: string[];
+}
+
+export interface SummaryContext {
+  maitreHome: string;
+  tmp: string;
+  projects: Project[];
+}
+
+const MARKER =
+  /^(<(command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|bash-input|bash-stdout|bash-stderr|user-prompt-submit-hook|task-notification|system-reminder)>|\[Request interrupted)/;
+const REMINDERS = /^(\s*<system-reminder>[\s\S]*?<\/system-reminder>)+/;
+const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+$/;
+const PR_URL_IN_TEXT = /https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+/g;
+const BASE_BRANCHES = ['main', 'master', 'dev', 'develop', 'HEAD'];
+
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v !== '';
+
+function trimSep(p: string): string {
+  const n = normalize(p);
+  return n.length > 1 && n.endsWith(sep) ? n.slice(0, -1) : n;
+}
+
+function under(path: string, dir: string): boolean {
+  return path === dir || path.startsWith(dir === sep ? dir : dir + sep);
+}
+
+export function projectOf(cwd: string, projects: Project[]): Project | null {
+  const at = trimSep(cwd);
+  let best: Project | null = null;
+  let bestLen = -1;
+  for (const p of projects) {
+    const root = trimSep(p.path);
+    if ((under(at, root) || under(at, `${root}--worktrees`)) && root.length > bestLen) {
+      best = p;
+      bestLen = root.length;
+    }
+  }
+  return best;
+}
+
+export function sessionKind(s: Pick<SessionSummary, 'project' | 'branch'>): 'code' | 'scratch' {
+  return s.project !== null && s.branch !== null && !BASE_BRANCHES.includes(s.branch) ? 'code' : 'scratch';
+}
+
+function promptOf(obj: Record<string, unknown>): string | undefined {
+  if (obj.type !== 'user' || obj.isMeta === true || obj.isSidechain === true || obj.isCompactSummary === true) return undefined;
+  if (obj.promptSource === 'system' || !isObject(obj.message)) return undefined;
+  const content = obj.message.content;
+  if (Array.isArray(content) && content.some((p) => !isObject(p) || p.type !== 'text')) return undefined;
+  const text = textOf(content).replace(REMINDERS, '').trim();
+  return text === '' || MARKER.test(text) ? undefined : text;
+}
+
+function clip(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const last = cut.charCodeAt(cut.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? cut.slice(0, -1) : cut;
+}
+
+function placeSkip(cwd: string, ctx: SummaryContext): SessionSkip | undefined {
+  const at = trimSep(cwd);
+  if (under(at, trimSep(ctx.maitreHome))) return 'maitre room';
+  if (under(at, trimSep(ctx.tmp))) return 'temp dir';
+  return undefined;
+}
+
+function remember(seen: Set<string>, url: string, cap: number): void {
+  seen.delete(url);
+  seen.add(url);
+  if (seen.size > cap) seen.delete(seen.values().next().value as string);
+}
+
+export function summarizeSession(lines: Iterable<string>, ctx: SummaryContext): { session: SessionSummary } | { skip: SessionSkip } {
+  let entrypoint: string | undefined;
+  let placeHeld: SessionSkip | undefined;
+  let cwd: string | null = null;
+  let branch: string | null = null;
+  let prompt: string | undefined;
+  let startedAt: number | null = null;
+  let lastTimestamp: number | null = null;
+  const models = new Map<ModelKey, number>();
+  const structured = new Set<string>();
+  // Twice the cap: after the structured URLs (at most `urlsKept`) are taken out, enough text ones remain.
+  const inText = new Set<string>();
+  const textCap = 2 * HISTORY.urlsKept;
+
+  for (const raw of lines) {
+    let obj: unknown;
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (!isObject(obj)) continue;
+
+    if (entrypoint === undefined && nonEmpty(obj.entrypoint)) {
+      entrypoint = obj.entrypoint;
+      if (!INTERACTIVE.includes(entrypoint)) return { skip: 'not interactive' };
+      if (placeHeld !== undefined) return { skip: placeHeld };
+    }
+    if (cwd === null && nonEmpty(obj.cwd)) {
+      cwd = obj.cwd;
+      placeHeld = placeSkip(cwd, ctx);
+      if (placeHeld !== undefined && entrypoint !== undefined) return { skip: placeHeld };
+    }
+    if (nonEmpty(obj.gitBranch)) branch = obj.gitBranch;
+
+    if (typeof obj.timestamp === 'string') {
+      const t = Date.parse(obj.timestamp);
+      if (Number.isFinite(t)) {
+        startedAt ??= t;
+        lastTimestamp = t;
+      }
+    }
+
+    if (prompt === undefined) prompt = promptOf(obj);
+
+    if (obj.type === 'assistant' && obj.isSidechain !== true && isObject(obj.message)) {
+      const key = modelKey(typeof obj.message.model === 'string' ? obj.message.model : undefined);
+      if (key !== 'unknown') models.set(key, (models.get(key) ?? 0) + 1);
+    }
+
+    if (typeof obj.prUrl === 'string' && PR_URL.test(obj.prUrl)) remember(structured, obj.prUrl, HISTORY.urlsKept);
+    for (const m of raw.matchAll(PR_URL_IN_TEXT)) remember(inText, m[0], textCap);
+  }
+
+  if (entrypoint === undefined) return { skip: 'not interactive' };
+  if (prompt === undefined) return { skip: 'no prompt' };
+
+  let model: SessionSummary['model'] = null;
+  let most = 0;
+  for (const [key, n] of models) {
+    if (n > most) {
+      model = key as SessionSummary['model'];
+      most = n;
+    }
+  }
+
+  const first = [...structured].reverse();
+  const prUrls = [...first, ...[...inText].reverse().filter((u) => !structured.has(u))].slice(0, HISTORY.urlsKept);
+
+  return {
+    session: { prompt: clip(prompt, HISTORY.promptChars), model, startedAt, lastTimestamp, cwd, project: cwd === null ? null : projectOf(cwd, ctx.projects), branch, prUrls },
+  };
+}

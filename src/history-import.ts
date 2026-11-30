@@ -9,6 +9,7 @@ import {
   historyLine,
   historyUpdateLine,
   readHistory,
+  firstPromptUuid,
   resolvePr,
   saltFile,
   sessionHash,
@@ -45,7 +46,7 @@ export interface ImportDeps {
   maxFileBytes?: number;
 }
 
-export type ImportSkip = SessionSkip | 'in progress' | 'too big' | 'unreadable';
+export type ImportSkip = SessionSkip | 'in progress' | 'too big' | 'unreadable' | 'resumed';
 
 export interface ImportReport {
   transcripts: number;
@@ -59,7 +60,7 @@ export interface ImportReport {
   declined: boolean;
 }
 
-const SKIP_ORDER: readonly ImportSkip[] = ['not interactive', 'no prompt', 'maitre room', 'temp dir', 'in progress', 'too big', 'unreadable'];
+const SKIP_ORDER: readonly ImportSkip[] = ['not interactive', 'no prompt', 'maitre room', 'temp dir', 'in progress', 'too big', 'unreadable', 'resumed'];
 const SALT = /^[0-9a-f]{64}$/;
 const NAMES = { line: 'history', file: 'history' };
 
@@ -133,13 +134,16 @@ function askStdin(question: string): Promise<boolean> {
 
 interface ToClassify {
   file: TranscriptFile;
+  key: string;
   s: SessionSummary;
 }
 
 interface ToFollow {
-  file: TranscriptFile;
+  files: TranscriptFile[];
   h: HistorySession;
 }
+
+const lastEvent = (c: { file: TranscriptFile; s: SessionSummary }): number => c.s.lastTimestamp ?? c.file.mtimeMs;
 
 export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv = process.env, deps: ImportDeps = {}): Promise<ImportReport> {
   const now = (deps.now ?? Date.now)();
@@ -149,7 +153,8 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
   const classify = deps.classify ?? ((request: string) => classifyRequest(request, env));
   const confirm = deps.confirm ?? askStdin;
   const ctx: SummaryContext = { maitreHome: maitreHome(env), tmp: tmpdir(), projects: readIndex(env) };
-  const summarize = (file: TranscriptFile) => summarizeSession(transcriptLines(file.path, deps.maxFileBytes !== undefined ? { maxFileBytes: deps.maxFileBytes } : {}), ctx);
+  const lines = (file: TranscriptFile) => transcriptLines(file.path, deps.maxFileBytes !== undefined ? { maxFileBytes: deps.maxFileBytes } : {});
+  const summarize = (file: TranscriptFile) => summarizeSession(lines(file), ctx);
   const append = (obj: object): void => appendJsonLine(historyFile(env), obj, { names: NAMES, writeLineBytes: HISTORY.writeLineBytes, rotateBytes: HISTORY.rotateBytes });
 
   const files = findTranscripts(claudeProjectsDir(env), { now, days: opts.days });
@@ -165,17 +170,23 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
     report.skipped[why] = (report.skipped[why] ?? 0) + 1;
   };
   const known = new Map(r.sessions.map((h) => [h.session, h]));
-  const todo: ToClassify[] = [];
-  const follow: ToFollow[] = [];
+  const conversations = new Map<string, ToClassify[]>();
+  const followed = new Map<string, ToFollow>();
   for (const file of files) {
-    const h = salt === undefined ? undefined : known.get(sessionHash(salt, file.id));
-    if (h !== undefined) {
-      report.already++;
-      if (h.kind === 'code' && h.pr === 'OPEN' && now - h.lastEventAt < HISTORY.followMs) follow.push({ file, h });
-      continue;
-    }
-    let got: ReturnType<typeof summarize>;
+    let key: string;
+    let got: ReturnType<typeof summarize> | undefined;
     try {
+      key = firstPromptUuid(lines(file)) ?? file.id;
+      const h = salt === undefined ? undefined : known.get(sessionHash(salt, key));
+      if (h !== undefined) {
+        report.already++;
+        if (h.kind === 'code' && h.pr === 'OPEN' && now - h.lastEventAt < HISTORY.followMs) {
+          const f = followed.get(h.session);
+          if (f === undefined) followed.set(h.session, { files: [file], h });
+          else f.files.push(file);
+        }
+        continue;
+      }
       got = summarize(file);
     } catch (e) {
       if (!(e instanceof TranscriptSkip)) throw e;
@@ -183,10 +194,23 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
       if (e.reason === 'too big') warn(`skipped a transcript over 256 MiB: ${safeLine(file.path)}`);
       continue;
     }
-    if ('skip' in got) skip(got.skip);
-    else if ((got.session.lastTimestamp ?? file.mtimeMs) > now - HISTORY.quietMs) skip('in progress');
-    else todo.push({ file, s: got.session });
+    if ('skip' in got) {
+      skip(got.skip);
+      continue;
+    }
+    const copies = conversations.get(key);
+    if (copies === undefined) conversations.set(key, [{ file, key, s: got.session }]);
+    else copies.push({ file, key, s: got.session });
   }
+  const todo: ToClassify[] = [];
+  for (const copies of conversations.values()) {
+    copies.sort((a, b) => lastEvent(b) - lastEvent(a) || (a.file.path < b.file.path ? -1 : 1));
+    for (let i = 1; i < copies.length; i++) skip('resumed');
+    const newest = copies[0]!;
+    if (lastEvent(newest) > now - HISTORY.quietMs) skip('in progress');
+    else todo.push(newest);
+  }
+  const follow = [...followed.values()];
   report.toClassify = todo.length;
   report.toFollow = follow.length;
 
@@ -209,7 +233,7 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
 
   const pool = limiter(HISTORY.pool);
   await Promise.all(
-    todo.map(({ file, s }) =>
+    todo.map(({ file, key, s }) =>
       pool(async () => {
         try {
           const kind = sessionKind(s);
@@ -217,7 +241,7 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
           const c = await classify(s.prompt);
           append(
             historyLine({
-              session: sessionHash(salt!, file.id),
+              session: sessionHash(salt!, key),
               kind,
               project: s.project?.name ?? null,
               taskType: c.taskType,
@@ -238,12 +262,16 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
   );
 
   await Promise.all(
-    follow.map(({ file, h }) =>
+    follow.map(({ files, h }) =>
       pool(async () => {
         try {
-          const got = summarize(file);
-          if ('skip' in got) return;
-          const pr = await resolvePr(got.session, gh);
+          let newest: { file: TranscriptFile; s: SessionSummary } | undefined;
+          for (const file of files) {
+            const got = summarize(file);
+            if ('session' in got && (newest === undefined || lastEvent({ file, s: got.session }) > lastEvent(newest))) newest = { file, s: got.session };
+          }
+          if (newest === undefined) return;
+          const pr = await resolvePr(newest.s, gh);
           if (pr === null || pr === h.pr) return;
           append(historyUpdateLine({ session: h.session, pr, prSeenAt: now }));
           report.updates++;

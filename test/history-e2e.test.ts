@@ -18,8 +18,9 @@ const FAKE_GH = join(ROOT, 'test', 'fixtures', 'fake-gh.mjs');
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const suffix = randomBytes(3).toString('hex');
-const ID = { A: `sess-a-${suffix}`, B: `sess-b-${suffix}`, C: `sess-c-${suffix}`, D: `sess-d-${suffix}`, E: `sess-e-${suffix}`, F: `sess-f-${suffix}` };
+const ID = { A: `sess-a-${suffix}`, A2: `sess-a2-${suffix}`, A3: `sess-a3-${suffix}`, B: `sess-b-${suffix}`, C: `sess-c-${suffix}`, D: `sess-d-${suffix}`, E: `sess-e-${suffix}`, F: `sess-f-${suffix}` };
 const ROOM = `e-${suffix}`;
+const UUID_A = `5e55a0a0-${suffix}-4a00-8000-00000000000a`;
 const SHOP = 'https://github.com/o/shop/pull';
 const VANISHED = 'https://github.com/o/vanished/pull/98';
 const OPUS = 'claude-opus-4-5';
@@ -61,11 +62,12 @@ interface Sess {
   last: number;
   prUrl?: string;
   textUrls?: string[];
+  uuid?: string;
 }
 
 function transcript(s: Sess): void {
   const lines: object[] = [{ type: 'attachment', isSidechain: false, entrypoint: s.entrypoint, cwd: s.cwd, ...(s.branch !== undefined ? { gitBranch: s.branch } : {}), ...at(s.last - 2 * HOUR) }];
-  lines.push(user(`${s.mark} an invented request about widgets`, at(s.last - 2 * HOUR)));
+  lines.push(user(`${s.mark} an invented request about widgets`, { ...at(s.last - 2 * HOUR), ...(s.uuid !== undefined ? { uuid: s.uuid } : {}) }));
   for (const m of s.models) lines.push(assistant(m, at(s.last - HOUR)));
   if (s.prUrl !== undefined) lines.push({ type: 'system', prUrl: s.prUrl, ...at(s.last - HOUR) });
   for (const url of s.textUrls ?? []) lines.push(assistant(s.models[0] ?? SONNET, { message: { role: 'assistant', model: s.models[0] ?? SONNET, content: [{ type: 'text', text: `see ${url}` }] } }));
@@ -73,9 +75,13 @@ function transcript(s: Sess): void {
   writeTranscript(projects, '-invented', s.id, lines, s.last);
 }
 
+const sessA = (): Sess => ({ id: ID.A, mark: 'MARK-A', entrypoint: 'claude-desktop', cwd: '/code/shop/.claude/worktrees/a', branch: 'feat/a', models: [OPUS, OPUS, OPUS], last: now - 2 * DAY, prUrl: `${SHOP}/11`, uuid: UUID_A });
+
+// A2 and A3 are resumed copies of A: a new file holding A's lines, first prompt uuid included.
 function sessions(): Sess[] {
   return [
-    { id: ID.A, mark: 'MARK-A', entrypoint: 'claude-desktop', cwd: '/code/shop/.claude/worktrees/a', branch: 'feat/a', models: [OPUS, OPUS, OPUS], last: now - 2 * DAY, prUrl: `${SHOP}/11` },
+    sessA(),
+    { ...sessA(), id: ID.A2, last: now - 1.5 * DAY },
     { id: ID.B, mark: 'MARK-B', entrypoint: 'cli', cwd: '/code/shop--worktrees/b', branch: 'fix/b', models: [SONNET, SONNET], last: now - 3 * DAY, textUrls: [`${SHOP}/12`, `${SHOP}/13`, `${SHOP}/99`, VANISHED] },
     { id: ID.C, mark: 'MARK-C', entrypoint: 'cli', cwd: '/notes', models: [SONNET], last: now - 4 * DAY },
     { id: ID.D, mark: 'MARK-D', entrypoint: 'sdk-cli', cwd: '/code/shop', branch: 'feat/d', models: [HAIKU], last: now - 2 * DAY },
@@ -155,6 +161,7 @@ test('1. the sandbox: fakes first on PATH, every home under the sandbox', () => 
 test('2. --dry-run counts and writes nothing', () => {
   const r = maitre(['history', 'import', '--dry-run']);
   assert.equal(r.status, 0, r.stderr);
+  assert.ok(r.stdout.includes('found 7 transcripts changed in the last 90 days; 4 skipped (1 not interactive, 1 maitre room, 1 in progress, 1 resumed)'), r.stdout);
   assert.ok(r.stdout.includes('3 sessions to classify (one Haiku call each), 0 already imported'), r.stdout);
   assert.equal(existsSync(historyFile(sb.env)), false);
   assert.equal(existsSync(saltFile(sb.env)), false);
@@ -170,7 +177,7 @@ test('3. no answer imports nothing', () => {
   assert.deepEqual([logged(claudeLog), logged(ghLog)], [[], []]);
 });
 
-test('4. yes imports A, B and C', () => {
+test('4. yes imports A (once, from its newest copy), B and C', () => {
   const r = maitre(['history', 'import'], 'y\n');
   assert.equal(r.status, 0, `${r.stderr}${r.stdout}`);
   const calls = logged(claudeLog);
@@ -188,18 +195,23 @@ test('4. yes imports A, B and C', () => {
   const by = new Map(readHistory(sb.env).sessions.map((h) => [h.session, h]));
   const pick = (id: string) => by.get(sessionHash(salt, id))!;
   const shape = (h: ReturnType<typeof pick>) => [h.kind, h.project, h.taskType, h.model, h.pr];
-  assert.deepEqual(shape(pick(ID.A)), ['code', 'shop', 'build', 'opus', 'OPEN']);
+  assert.deepEqual(shape(pick(UUID_A)), ['code', 'shop', 'build', 'opus', 'OPEN']);
+  assert.equal(pick(UUID_A).lastEventAt, now - 1.5 * DAY);
+  for (const id of [ID.A, ID.A2]) assert.equal(by.get(sessionHash(salt, id)), undefined, id);
   assert.deepEqual(shape(pick(ID.B)), ['code', 'shop', 'change', 'sonnet', 'MERGED']);
   assert.deepEqual(shape(pick(ID.C)), ['scratch', null, 'explore', 'sonnet', null]);
 });
 
 test('5. history.jsonl holds no text, branch, URL, cwd or raw id', () => {
   const raw = historyText();
-  for (const needle of ['MARK-', 'feat/', 'fix/', 'github.com', '/code/', '/notes', ...Object.values(ID)]) assert.ok(!raw.includes(needle), needle);
+  for (const needle of ['MARK-', 'feat/', 'fix/', 'github.com', '/code/', '/notes', UUID_A, ...Object.values(ID)]) assert.ok(!raw.includes(needle), needle);
 });
 
-test('6. a re-run imports F once it is quiet, and records A\'s merge', () => {
-  transcript({ ...sessions()[5]!, last: now - 7 * HOUR });
+test('6. a re-run imports F once it is quiet, adds nothing for a third copy of A, and records A\'s merge once', () => {
+  assert.deepEqual(walk(sb.env.CLAUDE_CONFIG_DIR!), configBefore, 'the earlier runs wrote nothing under the Claude config dir');
+  transcript({ ...sessions().find((x) => x.id === ID.F)!, last: now - 7 * HOUR });
+  transcript({ ...sessA(), id: ID.A3, last: now - DAY });
+  configBefore = walk(sb.env.CLAUDE_CONFIG_DIR!);
   gh({
     view: { [`${SHOP}/11`]: pr(11, 'MERGED', 'feat/a'), [`${SHOP}/12`]: pr(12, 'MERGED', 'fix/b'), [`${SHOP}/13`]: pr(13, 'OPEN', 'other') },
     gone: [`${SHOP}/99`],
@@ -214,7 +226,8 @@ test('6. a re-run imports F once it is quiet, and records A\'s merge', () => {
   assert.equal(updates.length, 1);
   const salt = readFileSync(saltFile(sb.env), 'utf8');
   const by = new Map(readHistory(sb.env).sessions.map((h) => [h.session, h]));
-  assert.equal(by.get(sessionHash(salt, ID.A))!.pr, 'MERGED');
+  assert.equal(by.get(sessionHash(salt, UUID_A))!.pr, 'MERGED');
+  assert.equal(by.get(sessionHash(salt, ID.A3)), undefined);
   assert.equal(by.get(sessionHash(salt, ID.F))!.taskType, 'decide');
 });
 
@@ -234,8 +247,7 @@ test('7. maitre stats shows the history apart', () => {
 });
 
 test('8. nothing written under the Claude config dir, config files byte-identical, none of its room paths under the real home', () => {
-  const unrewritten = (l: string): boolean => !l.includes(ID.F);
-  assert.deepEqual(walk(sb.env.CLAUDE_CONFIG_DIR!).filter(unrewritten), configBefore.filter(unrewritten));
+  assert.deepEqual(walk(sb.env.CLAUDE_CONFIG_DIR!), configBefore);
   assert.deepEqual(hashes(), hashesBefore);
   assert.deepEqual(leaks(), []);
 });

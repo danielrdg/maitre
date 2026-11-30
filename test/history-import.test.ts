@@ -58,6 +58,8 @@ interface Sess {
   urls?: string[];
   prUrl?: string;
   model?: string;
+  uuid?: string;
+  folder?: string;
 }
 
 const PROMPT = (id: string): string => `please work on the ${id} task`;
@@ -66,14 +68,14 @@ const LATER = (id: string): string => `and then a second thought about ${id}`;
 function sess(b: Box, s: Sess): string {
   const head = { type: 'attachment', isSidechain: false, entrypoint: s.entrypoint ?? 'cli', cwd: s.cwd ?? '/code/shop', gitBranch: s.branch ?? 'main' };
   const lines: object[] = [{ ...head, ...at(s.last - HOUR) }];
-  lines.push(s.prompt === undefined ? meta('a hook note') : user(s.prompt, at(s.last - HOUR)));
+  lines.push(s.prompt === undefined ? meta('a hook note') : user(s.prompt, { ...at(s.last - HOUR), ...(s.uuid !== undefined ? { uuid: s.uuid } : {}) }));
   lines.push(assistant(s.model ?? 'claude-sonnet-4-5', at(s.last - HOUR / 2)));
   if (s.prUrl !== undefined) lines.push({ type: 'system', prUrl: s.prUrl, ...at(s.last - HOUR / 2) });
   for (const url of s.urls ?? []) {
     lines.push({ type: 'assistant', isSidechain: false, message: { role: 'assistant', model: s.model ?? 'claude-sonnet-4-5', content: [{ type: 'text', text: `opened ${url}` }] } });
   }
   if (s.prompt !== undefined) lines.push(user(LATER(s.id), at(s.last)));
-  return writeTranscript(b.projects, '-code-shop', s.id, lines, s.last);
+  return writeTranscript(b.projects, s.folder ?? '-code-shop', s.id, lines, s.last);
 }
 
 interface Stubs {
@@ -395,6 +397,93 @@ test(
     assert.equal(r3.updates, 0);
     assert.equal(failing.warns.length, 1);
     assert.ok(!/sess-/.test(failing.warns[0]!));
+  }),
+);
+
+const RESUMED = '7d1c0a52-3b4e-4f60-9a81-2c3d4e5f6a7b';
+
+test(
+  'a resumed conversation is one line: the copy with the latest last event wins, keyed by its first prompt uuid',
+  withBox(async (b) => {
+    const url = (n: number): string => `https://github.com/o/r/pull/${n}`;
+    sess(b, { id: 'sess-orig-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - 3 * DAY, branch: 'feat/resume', urls: [url(1)], model: 'claude-opus-4-5' });
+    sess(b, { id: 'sess-copy-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - DAY, branch: 'feat/resume', urls: [url(1), url(2)] });
+    sess(b, { id: 'sess-alone-1', prompt: PROMPT('alone'), last: T - DAY });
+    const s = stubs({ gh: async (a) => view('feat/resume', Number(a[2]!.split('/').at(-1)), a[2] === url(2) ? 'MERGED' : 'CLOSED') });
+    const r = await importHistory(YES, b.env, s.deps);
+    assert.deepEqual(s.out, [
+      'found 3 transcripts changed in the last 90 days; 1 skipped (1 resumed)',
+      '2 sessions to classify (one Haiku call each), 0 already imported',
+      'imported 2 sessions; 0 left for the next run; 0 PR updates',
+    ]);
+    assert.deepEqual(s.classified.sort(), [PROMPT('alone'), PROMPT('resume')]);
+    assert.deepEqual(s.gh.map((a) => a[2]).sort(), [url(1), url(2)], 'only the winning copy goes to gh');
+    const key = salt(b);
+    const all = readHistory(b.env).sessions;
+    assert.equal(all.length, 2);
+    const conv = all.find((h) => h.session === sessionHash(key, RESUMED))!;
+    assert.deepEqual([conv.lastEventAt, conv.model, conv.pr], [T - DAY, 'sonnet', 'MERGED']);
+    assert.ok(all.some((h) => h.session === sessionHash(key, 'sess-alone-1')), 'no uuid: keyed by the file name');
+    assert.ok(!all.some((h) => [sessionHash(key, 'sess-orig-1'), sessionHash(key, 'sess-copy-1')].includes(h.session)));
+    assert.ok(!readFileSync(historyFile(b.env), 'utf8').includes(RESUMED));
+
+    sess(b, { id: 'sess-copy-2', prompt: PROMPT('resume'), uuid: RESUMED, last: T, branch: 'feat/resume', urls: [url(1), url(2), url(3)] });
+    const again = stubs({ now: T + DAY });
+    const r2 = await importHistory(YES, b.env, again.deps);
+    assert.deepEqual(again.out.slice(0, 2), ['found 4 transcripts changed in the last 90 days; 0 skipped', '0 sessions to classify (one Haiku call each), 4 already imported']);
+    assert.deepEqual([again.classified, r2.imported, readHistory(b.env).sessions.length], [[], 0, 2], 'a later copy of an imported conversation adds no line');
+    assert.equal(r.skipped.resumed, 1);
+  }),
+);
+
+test(
+  'a resumed conversation whose newest copy is still in progress waits whole',
+  withBox(async (b) => {
+    sess(b, { id: 'sess-orig-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - 3 * DAY });
+    sess(b, { id: 'sess-copy-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - HOUR });
+    const s = stubs();
+    const r = await importHistory(YES, b.env, s.deps);
+    assert.equal(s.out[0], 'found 2 transcripts changed in the last 90 days; 2 skipped (1 in progress, 1 resumed)');
+    assert.deepEqual([s.classified, r.imported, existsSync(historyFile(b.env))], [[], 0, false]);
+
+    const later = stubs({ now: T + 6 * HOUR });
+    await importHistory(YES, b.env, later.deps);
+    const [h] = readHistory(b.env).sessions;
+    assert.deepEqual([readHistory(b.env).sessions.length, h!.session, h!.lastEventAt], [1, sessionHash(salt(b), RESUMED), T - HOUR]);
+  }),
+);
+
+test(
+  'the same transcript in two project folders is classified once',
+  withBox(async (b) => {
+    sess(b, { id: 'sess-twin-1', prompt: PROMPT('twin'), last: T - 2 * DAY });
+    sess(b, { id: 'sess-twin-1', prompt: PROMPT('twin'), last: T - DAY, folder: '-code-shop-other' });
+    const s = stubs();
+    const r = await importHistory(YES, b.env, s.deps);
+    assert.deepEqual([s.classified, r.imported, r.skipped.resumed], [[PROMPT('twin')], 1, 1]);
+    assert.equal(readHistory(b.env).sessions[0]!.lastEventAt, T - DAY);
+  }),
+);
+
+test(
+  "an OPEN conversation's follow-up reads its copy with the latest last event, once",
+  withBox(async (b) => {
+    const url = (n: number): string => `https://github.com/o/r/pull/${n}`;
+    sess(b, { id: 'sess-orig-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - 3 * DAY, branch: 'feat/resume', urls: [url(1)] });
+    sess(b, { id: 'sess-copy-2', prompt: PROMPT('resume'), uuid: RESUMED, last: T - DAY, branch: 'feat/resume', urls: [url(1), url(5)] });
+    sess(b, { id: 'sess-copy-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - 2 * DAY, branch: 'feat/resume', urls: [url(1), url(4)] });
+    seed(b, [{ session: sessionHash(SALT, RESUMED), kind: 'code', project: 'shop', pr: 'OPEN', lastEventAt: T - 3 * DAY }]);
+    const s = stubs({ gh: async (a) => view('feat/resume', Number(a[2]!.split('/').at(-1)), a[2] === url(5) ? 'MERGED' : 'OPEN') });
+    const r = await importHistory(YES, b.env, s.deps);
+    assert.deepEqual(s.out, [
+      'found 3 transcripts changed in the last 90 days; 0 skipped',
+      '0 sessions to classify (one Haiku call each), 3 already imported',
+      '1 open PRs to check again (gh only)',
+      'imported 0 sessions; 0 left for the next run; 1 PR updates',
+    ]);
+    assert.deepEqual(s.gh.map((a) => a[2]).sort(), [url(1), url(5)]);
+    assert.deepEqual([r.toFollow, r.updates], [1, 1]);
+    assert.deepEqual(lines(b).at(-1), { v: 1, update: 'pr', session: sessionHash(SALT, RESUMED), pr: 'MERGED', prSeenAt: T });
   }),
 );
 

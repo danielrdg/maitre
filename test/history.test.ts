@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  firstPromptUuid,
   HISTORY,
   historyFile,
   historyLine,
@@ -100,6 +101,28 @@ test('a prompt behind a system reminder is the text after it', () => {
 
 test('a session with no real prompt is skipped as no prompt', () => {
   assert.equal(skipOf([place(), meta('a caveat'), user('<command-name>/model</command-name>'), assistant('claude-opus-4')]), 'no prompt');
+});
+
+test("a conversation's key is the uuid of its first real prompt line, and the cheap reader agrees", () => {
+  const U = '0f1e2d3c-4b5a-4968-8776-655443322110';
+  const lines = [place({ uuid: 'aaaa-place' }), meta('a caveat'), { ...meta('a note'), uuid: 'bbbb-meta' }, user('add a cart', { uuid: U }), user('and more', { uuid: 'cccc-later' })];
+  assert.equal(session(lines).uuid, U);
+  assert.equal(firstPromptUuid(encode(lines)), U);
+  for (const bad of [undefined, '', 42, 'x'.repeat(129), 'not a uuid!', '../x']) {
+    const l = [place(), user('add a cart', bad === undefined ? {} : { uuid: bad })];
+    assert.equal(session(l).uuid, null, String(bad));
+    assert.equal(firstPromptUuid(encode(l)), null, String(bad));
+  }
+  assert.equal(firstPromptUuid(encode([place(), meta('a caveat')])), null);
+});
+
+test('firstPromptUuid stops reading at the first prompt line', () => {
+  function* lines(): Generator<string> {
+    yield JSON.stringify(place());
+    yield JSON.stringify(user('add a cart', { uuid: 'abc-1' }));
+    throw new Error('read past the first prompt');
+  }
+  assert.equal(firstPromptUuid(lines()), 'abc-1');
 });
 
 test('the first prompt is clipped to 6000 characters', () => {

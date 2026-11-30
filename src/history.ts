@@ -47,6 +47,7 @@ export interface SessionSummary {
   project: Project | null;
   branch: string | null;
   prUrls: string[];
+  uuid: string | null;
 }
 
 export interface SummaryContext {
@@ -61,6 +62,7 @@ const REMINDERS = /^(\s*<system-reminder>[\s\S]*?<\/system-reminder>)+/;
 const PR_URL = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+$/;
 const PR_URL_IN_TEXT = /https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+/g;
 const BASE_BRANCHES = ['main', 'master', 'dev', 'develop', 'HEAD'];
+const UUID = /^[A-Za-z0-9-]{1,128}$/;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const nonEmpty = (v: unknown): v is string => typeof v === 'string' && v !== '';
@@ -101,6 +103,22 @@ function promptOf(obj: Record<string, unknown>): string | undefined {
   return text === '' || MARKER.test(text) ? undefined : text;
 }
 
+const uuidOf = (obj: Record<string, unknown>): string | null => (typeof obj.uuid === 'string' && UUID.test(obj.uuid) ? obj.uuid : null);
+
+// A resumed conversation copies its earlier lines, uuids included, into a new transcript, so this names the conversation.
+export function firstPromptUuid(lines: Iterable<string>): string | null {
+  for (const raw of lines) {
+    let obj: unknown;
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      continue;
+    }
+    if (isObject(obj) && promptOf(obj) !== undefined) return uuidOf(obj);
+  }
+  return null;
+}
+
 function clip(text: string, max: number): string {
   if (text.length <= max) return text;
   const cut = text.slice(0, max);
@@ -127,6 +145,7 @@ export function summarizeSession(lines: Iterable<string>, ctx: SummaryContext): 
   let cwd: string | null = null;
   let branch: string | null = null;
   let prompt: string | undefined;
+  let uuid: string | null = null;
   let startedAt: number | null = null;
   let lastTimestamp: number | null = null;
   const models = new Map<ModelKey, number>();
@@ -164,7 +183,10 @@ export function summarizeSession(lines: Iterable<string>, ctx: SummaryContext): 
       }
     }
 
-    if (prompt === undefined) prompt = promptOf(obj);
+    if (prompt === undefined) {
+      prompt = promptOf(obj);
+      if (prompt !== undefined) uuid = uuidOf(obj);
+    }
 
     if (obj.type === 'assistant' && obj.isSidechain !== true && isObject(obj.message)) {
       const key = modelKey(typeof obj.message.model === 'string' ? obj.message.model : undefined);
@@ -191,7 +213,7 @@ export function summarizeSession(lines: Iterable<string>, ctx: SummaryContext): 
   const prUrls = [...first, ...[...inText].reverse().filter((u) => !structured.has(u))].slice(0, HISTORY.urlsKept);
 
   return {
-    session: { prompt: clip(prompt, HISTORY.promptChars), model, startedAt, lastTimestamp, cwd, project: cwd === null ? null : projectOf(cwd, ctx.projects), branch, prUrls },
+    session: { prompt: clip(prompt, HISTORY.promptChars), model, startedAt, lastTimestamp, cwd, project: cwd === null ? null : projectOf(cwd, ctx.projects), branch, prUrls, uuid },
   };
 }
 

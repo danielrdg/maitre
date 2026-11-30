@@ -208,12 +208,14 @@ test('request hook stores a pasted prompt without Claude Code\'s wrapper', () =>
     requestHook(home, submit(`\n\n<pasted_content id="3999">\n${inner}\n</pasted_content id="3999">\n`));
     requestHook(home, submit(`look at this:\n\n<pasted_content id="4">\n${inner}\n</pasted_content id="4">\n`));
     requestHook(home, submit(`\n\n<pasted_content id="67d3">\n${inner}\n</pasted_content id="67d3">\n`));
+    for (const id of ['ABC1', 'a_b', 'x-y-9']) requestHook(home, submit(`\n\n<pasted_content id="${id}">\n${inner}\n</pasted_content id="${id}">\n`));
     requestHook(home, submit('  indented, no wrapper\n'));
     const dir = join(home, 'reception', 'requests');
     assert.equal(readFileSync(join(dir, '1.md'), 'utf8'), inner);
     assert.equal(readFileSync(join(dir, '2.md'), 'utf8'), `look at this:\n\n${inner}`);
     assert.equal(readFileSync(join(dir, '3.md'), 'utf8'), inner, 'hex id');
-    assert.equal(readFileSync(join(dir, '4.md'), 'utf8'), '  indented, no wrapper\n');
+    for (const n of [4, 5, 6]) assert.equal(readFileSync(join(dir, `${n}.md`), 'utf8'), inner);
+    assert.equal(readFileSync(join(dir, '7.md'), 'utf8'), '  indented, no wrapper\n');
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

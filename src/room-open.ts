@@ -338,8 +338,8 @@ function sessionStarted(file: string, offset: number): boolean {
   return parseLines(readFrom(file, offset)).some((l) => l.event === 'SessionStart' && l.agent_id === undefined);
 }
 
-// Claude Code wraps a pasted prompt in these tags. Mirrored in hooks/reception-request.mjs.
-const PASTED = /<pasted_content id="[0-9a-f]+">\n?|\n?<\/pasted_content id="[0-9a-f]+">/g;
+// Claude Code wraps a pasted prompt in these tags. Mirrored in hooks/requests.mjs.
+const PASTED = /<pasted_content id="[\w-]+">\n?|\n?<\/pasted_content id="[\w-]+">/g;
 
 export function unwrapPasted(text: string): string {
   const out = text.replace(PASTED, '');

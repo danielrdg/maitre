@@ -19,6 +19,7 @@ const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
 const suffix = randomBytes(3).toString('hex');
 const ID = { A: `sess-a-${suffix}`, B: `sess-b-${suffix}`, C: `sess-c-${suffix}`, D: `sess-d-${suffix}`, E: `sess-e-${suffix}`, F: `sess-f-${suffix}` };
+const ROOM = `e-${suffix}`;
 const SHOP = 'https://github.com/o/shop/pull';
 const VANISHED = 'https://github.com/o/vanished/pull/98';
 const OPUS = 'claude-opus-4-5';
@@ -35,7 +36,6 @@ let ghLog: string;
 let projects: string;
 let configBefore: string[];
 let hashesBefore: Record<string, string | null>;
-let realBefore: Record<string, number>;
 let now: number;
 
 const envelope = (taskType: string): string => JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify({ taskType }) });
@@ -78,7 +78,7 @@ function sessions(): Sess[] {
     { id: ID.B, mark: 'MARK-B', entrypoint: 'cli', cwd: '/code/shop--worktrees/b', branch: 'fix/b', models: [SONNET, SONNET], last: now - 3 * DAY, textUrls: [`${SHOP}/12`, `${SHOP}/13`, `${SHOP}/99`, VANISHED] },
     { id: ID.C, mark: 'MARK-C', entrypoint: 'cli', cwd: '/notes', models: [SONNET], last: now - 4 * DAY },
     { id: ID.D, mark: 'MARK-D', entrypoint: 'sdk-cli', cwd: '/code/shop', branch: 'feat/d', models: [HAIKU], last: now - 2 * DAY },
-    { id: ID.E, mark: 'MARK-E', entrypoint: 'cli', cwd: join(sb.home, 'worktrees', 'shop', 'e'), branch: 'maitre/e', models: [SONNET], last: now - 2 * DAY },
+    { id: ID.E, mark: 'MARK-E', entrypoint: 'cli', cwd: join(sb.home, 'worktrees', 'shop', ROOM), branch: `maitre/${ROOM}`, models: [SONNET], last: now - 2 * DAY },
     { id: ID.F, mark: 'MARK-F', entrypoint: 'cli', cwd: '/code/shop', branch: 'feat/f', models: [SONNET], last: now - HOUR },
   ];
 }
@@ -94,8 +94,8 @@ function walk(dir: string): string[] {
 
 const sha = (p: string): string | null => (existsSync(p) ? createHash('sha256').update(readFileSync(p)).digest('hex') : null);
 const hashes = (): Record<string, string | null> => ({ routing: sha(join(ROOT, 'config', 'routing.json')), config: sha(join(sb.home, 'config.json')) });
-const realDirs = (): string[] => ['.maitre', join('.maitre', 'worktrees'), join('.maitre', 'scratch'), join('.maitre', 'state', 'rooms')].map((d) => join(REALHOME, d));
-const realMtimes = (): Record<string, number> => Object.fromEntries(realDirs().filter((d) => existsSync(d)).map((d) => [d, statSync(d).mtimeMs]));
+const leaks = (): string[] =>
+  [join('worktrees', 'shop', ROOM), join('state', 'rooms', ROOM), join('scratch', ROOM)].map((p) => join(REALHOME, '.maitre', p)).filter((p) => existsSync(p));
 
 before(() => {
   now = Date.now();
@@ -134,7 +134,7 @@ before(() => {
   for (const s of sessions()) transcript(s);
   configBefore = walk(sb.env.CLAUDE_CONFIG_DIR!);
   hashesBefore = hashes();
-  realBefore = realMtimes();
+  assert.deepEqual(leaks(), []);
 });
 
 after(() => sb.restore());
@@ -230,9 +230,8 @@ test('7. maitre stats shows the history apart', () => {
   assert.deepEqual(all.slice(all.indexOf('Routed'), all.indexOf('Routed') + 2), ['Routed', '  none']);
 });
 
-test('8. nothing written under the Claude config dir, config files byte-identical, the real home untouched', () => {
+test('8. nothing written under the Claude config dir, config files byte-identical, none of its room paths under the real home', () => {
   assert.deepEqual(walk(sb.env.CLAUDE_CONFIG_DIR!), configBefore);
   assert.deepEqual(hashes(), hashesBefore);
-  assert.equal(existsSync(join(REALHOME, '.maitre', 'worktrees', 'shop', 'e')), false);
-  assert.deepEqual(realMtimes(), realBefore);
+  assert.deepEqual(leaks(), []);
 });

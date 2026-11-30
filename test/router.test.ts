@@ -12,7 +12,7 @@ import { readRoom, writeRoom } from '../src/rooms.js';
 import { BRIEF_HEADER } from '../src/room-open.js';
 import { continuedMinutes, hasMinutes, recentMinutes, withMinutes } from '../src/minutes.js';
 import { MAX_BRIEF_BYTES } from '../src/room-open.js';
-import { ROUTER_SYSTEM, RouterError, buildRouterPrompt, dispatchRouteDetailed, modelFor, parseRoute, route, routerArgs, type Route } from '../src/router.js';
+import { ROUTER_SYSTEM, RouterError, buildRouterPrompt, classifyArgs, classifyRequest, dispatchRouteDetailed, modelFor, parseRoute, parseTaskType, route, routerArgs, type Route } from '../src/router.js';
 import { ROUTING_FILE, type ModelTable } from '../src/routing-table.js';
 import { readJson } from '../src/config.js';
 import { queuedRooms, readFailed, readQueue } from '../src/doorman.js';
@@ -1136,4 +1136,30 @@ test('a delivery whose typing herdr failed (it may have typed already) never say
   assert.equal(r.needsYou, true);
   assert.match(r.lines.join('\n'), /may not have been sent; check the room/);
   assert.doesNotMatch(r.lines.join('\n'), /was not sent/);
+});
+
+test('classifyArgs is routerArgs plus --no-session-persistence', () => {
+  assert.deepEqual(classifyArgs('p'), [...routerArgs('p'), '--no-session-persistence']);
+});
+
+test('classifyRequest sends the router\'s prompt with no projects or rooms, and the import-only flag', async () => {
+  const env = reply(envelope({ taskType: 'explore' }), { DISABLE_AUTOUPDATER: '1' });
+  assert.deepEqual(await classifyRequest('read the docs', env), { taskType: 'explore' });
+  const calls = claudeCalls();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.argv, classifyArgs(buildRouterPrompt('read the docs', [], [])));
+});
+
+test('parseTaskType: an unknown type is change, guessed; garbage is a RouterError', () => {
+  assert.deepEqual(parseTaskType(envelope({ taskType: 'mystery' })), { taskType: 'change', typeGuessed: true });
+  assert.deepEqual(parseTaskType(envelope({ taskType: 'build' })), { taskType: 'build' });
+  for (const bad of ['', 'not json', envelope({ taskType: 7 }), JSON.stringify({ type: 'result', is_error: true, result: 'x' })]) {
+    assert.throws(() => parseTaskType(bad), RouterError, bad);
+  }
+});
+
+test('classifyRequest fails with a RouterError on a timeout or a non-zero exit', async () => {
+  const slow = { ...reply(envelope({ taskType: 'explore' }), { FAKE_CLAUDE_SLEEP_MS: '2000' }), MAITRE_ROUTER_TIMEOUT_MS: '200' };
+  await assert.rejects(classifyRequest('hi', slow), /^RouterError: the router timed out/);
+  await assert.rejects(classifyRequest('hi', reply('', { FAKE_CLAUDE_EXIT: '1' })), /^RouterError: the router failed \(exit 1\)/);
 });

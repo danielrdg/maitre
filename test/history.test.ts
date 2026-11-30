@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { HISTORY, projectOf, sessionKind, summarizeSession, type SessionSummary, type SummaryContext } from '../src/history.js';
+import { HISTORY, parsePrView, pickPr, projectOf, resolvePr, sessionKind, summarizeSession, type PrView, type SessionSummary, type SummaryContext } from '../src/history.js';
+import { CheckError } from '../src/pending.js';
+import type { Gh } from '../src/pr-watch.js';
 import { OUTCOMES } from '../src/outcomes.js';
 import type { Project } from '../src/projects.js';
 import { assistant, at, meta, user } from './transcript-fixtures.js';
@@ -205,4 +207,66 @@ test('sessionKind: a project and a feature branch is code', () => {
   assert.equal(sessionKind({ project: SHOP, branch: 'feat/cart' }), 'code');
   for (const branch of ['main', 'master', 'dev', 'develop', 'HEAD', null]) assert.equal(sessionKind({ project: SHOP, branch }), 'scratch', String(branch));
   assert.equal(sessionKind({ project: null, branch: 'feat/cart' }), 'scratch');
+});
+
+const view = (headRefName: string, number: number, state: string) => JSON.stringify({ state, headRefName, number });
+
+test('pickPr picks the highest-numbered PR on the session\'s branch, ignoring others', () => {
+  const views: PrView[] = [
+    { headRefName: 'feat', number: 3, state: 'OPEN' },
+    { headRefName: 'feat', number: 7, state: 'MERGED' },
+    { headRefName: 'other', number: 9, state: 'CLOSED' },
+  ];
+  assert.equal(pickPr('feat', views), 'MERGED');
+  assert.equal(pickPr('none', views), null);
+});
+
+test('parsePrView accepts only state, headRefName and a number', () => {
+  assert.deepEqual(parsePrView(view('feat', 7, 'MERGED')), { state: 'MERGED', headRefName: 'feat', number: 7 });
+  for (const bad of [
+    'not json',
+    '[]',
+    view('feat', 7, 'DRAFT'),
+    JSON.stringify({ state: 'OPEN', number: 7 }),
+    JSON.stringify({ state: 'OPEN', headRefName: 'feat' }),
+    view('feat', 1.5, 'OPEN'),
+    JSON.stringify({ state: 'OPEN', headRefName: 'feat', number: '7' }),
+  ]) assert.throws(() => parsePrView(bad), CheckError, bad);
+});
+
+const urls = (n: number): string[] => Array.from({ length: n }, (_, i) => `https://github.com/o/r/pull/${i + 1}`);
+
+test('resolvePr makes at most 10 gh calls, in the summary\'s order', async () => {
+  const calls: string[][] = [];
+  const gh: Gh = async (args) => {
+    calls.push(args);
+    return view('feat', 1, 'OPEN');
+  };
+  assert.equal(await resolvePr({ branch: 'feat', prUrls: urls(12) }, gh), 'OPEN');
+  assert.equal(calls.length, 10);
+  assert.deepEqual(calls.map((c) => c[2]), urls(12).slice(0, 10));
+  assert.deepEqual(calls[0]!.slice(0, 2), ['pr', 'view']);
+});
+
+test('resolvePr drops a URL gh cannot resolve, and rejects on any other failure', async () => {
+  const [a, b, c] = urls(3) as [string, string, string];
+  const gone = (why: string): Gh => async (args) => {
+    if (args[2] === a) throw new CheckError("gh pr: GraphQL: Could not resolve to a PullRequest with the number of 7. (repository.pullRequest)");
+    if (args[2] === b) throw new CheckError("gh pr: GraphQL: Could not resolve to a Repository with the name 'o/r'. (repository)");
+    if (why !== '') throw new CheckError(why);
+    return view('feat', 5, 'CLOSED');
+  };
+  assert.equal(await resolvePr({ branch: 'feat', prUrls: [a, b, c] }, gone('')), 'CLOSED');
+  await assert.rejects(resolvePr({ branch: 'feat', prUrls: [a, b, c] }, gone('gh pr: HTTP 502')), /HTTP 502/);
+});
+
+test('resolvePr with no branch or no URLs makes no call and gives null', async () => {
+  let n = 0;
+  const gh: Gh = async () => {
+    n++;
+    return '';
+  };
+  assert.equal(await resolvePr({ branch: null, prUrls: urls(2) }, gh), null);
+  assert.equal(await resolvePr({ branch: 'feat', prUrls: [] }, gh), null);
+  assert.equal(n, 0);
 });

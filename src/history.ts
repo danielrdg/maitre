@@ -1,5 +1,9 @@
+import { tmpdir } from 'node:os';
 import { normalize, sep } from 'node:path';
 import { textOf } from './minutes.js';
+import type { PrValue } from './outcome-read.js';
+import { CheckError } from './pending.js';
+import { parseViewState, type Gh } from './pr-watch.js';
 import type { Project } from './projects.js';
 import { modelKey, type ModelKey } from './room-state.js';
 
@@ -184,4 +188,39 @@ export function summarizeSession(lines: Iterable<string>, ctx: SummaryContext): 
   return {
     session: { prompt: clip(prompt, HISTORY.promptChars), model, startedAt, lastTimestamp, cwd, project: cwd === null ? null : projectOf(cwd, ctx.projects), branch, prUrls },
   };
+}
+
+export interface PrView {
+  state: PrValue;
+  headRefName: string;
+  number: number;
+}
+
+export function parsePrView(stdout: string): PrView {
+  const state = parseViewState(stdout);
+  const v = JSON.parse(stdout) as Record<string, unknown>;
+  if (typeof v.headRefName !== 'string') throw new CheckError('gh pr view: unexpected headRefName');
+  if (typeof v.number !== 'number' || !Number.isInteger(v.number)) throw new CheckError('gh pr view: unexpected number');
+  return { state, headRefName: v.headRefName, number: v.number };
+}
+
+export function pickPr(branch: string, views: PrView[]): PrValue | null {
+  let best: PrView | null = null;
+  for (const v of views) if (v.headRefName === branch && (best === null || v.number > best.number)) best = v;
+  return best === null ? null : best.state;
+}
+
+const GONE = /Could not resolve to a (Repository|PullRequest)/i;
+
+export async function resolvePr(s: Pick<SessionSummary, 'branch' | 'prUrls'>, gh: Gh): Promise<PrValue | null> {
+  if (s.branch === null || s.prUrls.length === 0) return null;
+  const views: PrView[] = [];
+  for (const url of s.prUrls.slice(0, HISTORY.maxPrChecks)) {
+    try {
+      views.push(parsePrView(await gh(['pr', 'view', url, '--json', 'state,headRefName,number'], tmpdir())));
+    } catch (e) {
+      if (!GONE.test(e instanceof Error ? e.message : String(e))) throw e;
+    }
+  }
+  return pickPr(s.branch, views);
 }

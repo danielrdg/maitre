@@ -5,7 +5,7 @@ import { isTaskType, type TaskType } from './task-types.js';
 
 export type { SkipReason };
 
-type PrValue = 'OPEN' | 'MERGED' | 'CLOSED';
+export type PrValue = 'OPEN' | 'MERGED' | 'CLOSED';
 
 export interface Outcome {
   v: 1 | 2;

@@ -1,5 +1,7 @@
 import { OUTCOMES } from './outcomes.js';
 import { spanMs, type Outcome, type OutcomeRead, type SkipReason } from './outcome-read.js';
+import { shownText } from './pending.js';
+import type { EffectiveTable } from './routing-table.js';
 import { TASK_TYPES, type TaskType } from './task-types.js';
 
 export interface Cell {
@@ -144,4 +146,22 @@ export function formatStats(s: Summary, r: OutcomeRead, days: number): string[] 
     ...table('Opened by hand', s.hand),
     ...table('Origin unknown', s.unknown),
   ];
+}
+
+export function formatTable(t: EffectiveTable | { error: string }): string[] {
+  if ('error' in t) return ['Table in force', `  unreadable: ${t.error}`];
+  return [
+    'Table in force',
+    ...TASK_TYPES.map((type) => `  ${type.padEnd(7)} ${t.table[type].padEnd(6)} ${t.sources[type] === 'file' ? 'routing.json' : 'override'}`),
+    ...t.warnings.map((w) => `  warning: ${w}`),
+    '  requests already queued keep the model they were routed with',
+  ];
+}
+
+export function tableLines(load: () => EffectiveTable): string[] {
+  try {
+    return formatTable(load());
+  } catch (err) {
+    return formatTable({ error: shownText(((err as Error).message ?? String(err)).split('\n')[0], 200) });
+  }
 }

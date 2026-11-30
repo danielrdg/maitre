@@ -25,7 +25,7 @@ import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './rout
 import { loadTable } from './routing-table.js';
 import { isTaskType } from './task-types.js';
 import { readOutcomes } from './outcome-read.js';
-import { formatStats, summarize } from './stats.js';
+import { formatStats, summarize, tableLines } from './stats.js';
 import { STATUSES, runStatus, type RoomStatus } from './status.js';
 
 export interface LoungeArgs {
@@ -462,6 +462,7 @@ export async function main(argv: string[]): Promise<void> {
     return;
   }
   if (args.cmd === 'stats') {
+    for (const line of tableLines(() => loadTable(process.env))) console.log(line);
     const r = readOutcomes(process.env);
     if (r.warning !== undefined) console.error(`maitre: warning: ${r.warning}`);
     for (const line of formatStats(summarize(r.outcomes, { now: Date.now(), days: args.days }), r, args.days)) console.log(line);

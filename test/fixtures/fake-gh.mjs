@@ -6,6 +6,8 @@
 // FAKE_GH_DATA: a JSON file { view: { <url>: pr }, list: { <branch>: [pr] } } read on every call:
 //   `pr view <url>` prints view[url] (unknown url: exit 1), `pr list --head <b>` prints list[b] (default [],
 //   cut to --limit); with `--repo <r>` and a `repos: { <r>: { <branch>: [pr] } }` entry, that repo's lists.
+//   `gone` and `goneRepo` are lists of urls: `pr view` of one prints the real gh error for a deleted pull request
+//   or repository to stderr and exits 1.
 //   Without it, FAKE_GH_PRS (a JSON file, `[]` when absent) is printed as the answer, or, with
 //   FAKE_GH_PRS_BY_REPO (a JSON file { <repo>: [pr] }) and `--repo <r>`, that repo's list.
 // FAKE_GH_THEN='["from","to"]': after the call, renames from to to (once: from is gone).
@@ -38,7 +40,12 @@ if (dataFile) {
     return i === -1 ? undefined : argv[i + 1];
   };
   if (argv[0] === 'pr' && argv[1] === 'view') {
-    const pr = data.view?.[argv[2]];
+    const url = argv[2];
+    const num = url.split('/').pop();
+    const repo = url.split('/').slice(3, 5).join('/');
+    if (data.gone?.includes(url)) fail(`GraphQL: Could not resolve to a PullRequest with the number of ${num}. (repository.pullRequest)`);
+    if (data.goneRepo?.includes(url)) fail(`GraphQL: Could not resolve to a Repository with the name '${repo}'. (repository)`);
+    const pr = data.view?.[url];
     if (pr === undefined) fail(`no pull requests found for ${argv[2]}`);
     process.stdout.write(JSON.stringify(pr));
   } else if (argv[0] === 'pr' && argv[1] === 'list') {

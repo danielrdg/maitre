@@ -174,7 +174,6 @@ export function buildUpdateLine(u: { room: string; createdAt: number; pr: PrStat
   return { v: 2, update: 'pr', room: slugged(u.room), createdAt: num(u.createdAt), pr: prOf(u.pr), prSeenAt: num(u.prSeenAt) };
 }
 
-// Throws on a refusal or an I/O error; the caller warns.
 export function appendOutcomeLine(obj: object, env: NodeJS.ProcessEnv = process.env, opts: { rotateBytes?: number } = {}): void {
   appendJsonLine(outcomesFile(env), obj, {
     names: { line: 'outcome', file: 'outcomes' },

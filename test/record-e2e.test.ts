@@ -233,7 +233,7 @@ test('5. stats counts the three routed rooms, skips the hostile lines and prints
     const all = out.split('\n');
     const from = all.indexOf(title);
     assert.ok(from >= 0, `${title} in\n${out}`);
-    const to = next === undefined ? all.length : all.indexOf(next);
+    const to = next === undefined ? all.findIndex((l) => l.startsWith('history:')) : all.indexOf(next);
     return all.slice(from + 1, to).filter((l) => l.trim() !== '');
   };
   const rooms = (rows: string[]) => rows.slice(1).reduce((n, l) => n + Number(l.trim().split(/\s+/)[2]), 0);

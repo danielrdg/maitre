@@ -25,9 +25,9 @@ import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './rout
 import { loadTable } from './routing-table.js';
 import { isTaskType } from './task-types.js';
 import { readOutcomes } from './outcome-read.js';
-import { HISTORY } from './history.js';
+import { HISTORY, readHistory } from './history.js';
 import { importHistory } from './history-import.js';
-import { formatStats, summarize, tableLines } from './stats.js';
+import { formatHistory, formatStats, summarize, summarizeHistory, tableLines } from './stats.js';
 import { STATUSES, runStatus, type RoomStatus } from './status.js';
 
 export interface LoungeArgs {
@@ -495,6 +495,9 @@ export async function main(argv: string[]): Promise<void> {
     const r = readOutcomes(process.env);
     if (r.warning !== undefined) console.error(`maitre: warning: ${r.warning}`);
     for (const line of formatStats(summarize(r.outcomes, { now: Date.now(), days: args.days }), r, args.days)) console.log(line);
+    const h = readHistory(process.env);
+    if (h.warning !== undefined) console.error(`maitre: warning: ${h.warning}`);
+    for (const line of formatHistory(summarizeHistory(h.sessions, { now: Date.now(), days: args.days }), h, args.days)) console.log(line);
     return;
   }
   if (args.cmd === 'history-import') {

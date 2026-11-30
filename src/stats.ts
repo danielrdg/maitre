@@ -1,3 +1,4 @@
+import type { HistoryRead, HistorySession } from './history.js';
 import { OUTCOMES } from './outcomes.js';
 import { spanMs, type Outcome, type OutcomeRead, type SkipReason } from './outcome-read.js';
 import { shownText } from './pending.js';
@@ -38,13 +39,16 @@ const at = (o: Outcome): number => o.closedFinalAt ?? o.closedAt ?? o.createdAt;
 // The lower middle for an even count.
 const median = (xs: number[]): number => [...xs].sort((a, b) => a - b)[Math.floor((xs.length - 1) / 2)];
 
-function cellOf(taskType: Cell['taskType'], guessed: boolean, model: string, os: Outcome[]): Cell {
+type CellItem = Pick<Outcome, 'taskType' | 'typeGuessed' | 'model' | 'kind' | 'pr'> &
+  Partial<Pick<Outcome, 'v' | 'blocks' | 'parks' | 'closedAt' | 'closedFinalAt' | 'createdAt' | 'lastEventAt' | 'parkedMs' | 'resumedGapMs' | 'stoppedAtCloseMs'>>;
+
+function cellOf(taskType: Cell['taskType'], guessed: boolean, model: string, os: CellItem[], roomColumns: boolean): Cell {
   const code = os.filter((o) => o.kind === 'code');
-  const v2 = os.filter((o) => o.v === 2);
+  const v2 = roomColumns ? os.filter((o) => o.v === 2) : [];
   const merged = code.filter((o) => o.pr === 'MERGED').length;
   const closedUnmerged = code.filter((o) => o.pr === 'CLOSED').length;
   const codeNoPr = code.filter((o) => o.pr === null).length;
-  const spans = v2.map(spanMs).filter((n): n is number => n !== undefined);
+  const spans = v2.map((o) => spanMs(o as Outcome)).filter((n): n is number => n !== undefined);
   const cell: Cell = {
     taskType,
     guessed,
@@ -62,21 +66,22 @@ function cellOf(taskType: Cell['taskType'], guessed: boolean, model: string, os:
   if (cell.tooFew) return cell;
   if (merged + closedUnmerged >= OUTCOMES.sample) cell.mergeRate = merged / (merged + closedUnmerged);
   if (code.length > 0) cell.noPrShare = codeNoPr / code.length;
+  if (!roomColumns) return cell;
   if (v2.length > 0) cell.parkedShare = v2.filter((o) => (o.parks ?? 0) >= 1).length / v2.length;
-  cell.medianBlocks = median(os.map((o) => o.blocks));
+  cell.medianBlocks = median(os.map((o) => o.blocks ?? 0));
   if (spans.length >= OUTCOMES.sample) cell.medianOpenMin = median(spans) / 60_000;
   return cell;
 }
 
-function cells(os: Outcome[]): Cell[] {
-  const groups = new Map<string, Outcome[]>();
+function cells(os: CellItem[], roomColumns = true): Cell[] {
+  const groups = new Map<string, CellItem[]>();
   for (const o of os) {
     const k = JSON.stringify([o.taskType, o.taskType !== 'other' && o.typeGuessed, o.model ?? 'other']);
     groups.set(k, [...(groups.get(k) ?? []), o]);
   }
   const all = [...groups].map(([k, g]) => {
     const [t, guessed, model] = JSON.parse(k) as [Cell['taskType'], boolean, string];
-    return cellOf(t, guessed, model, g);
+    return cellOf(t, guessed, model, g, roomColumns);
   });
   const rank = (c: Cell): number => (c.taskType === 'other' ? 2 * TASK_TYPES.length + 1 : (TASK_TYPES.indexOf(c.taskType) + (c.guessed ? TASK_TYPES.length : 0)));
   return all.sort((a, b) => rank(a) - rank(b) || (a.model < b.model ? -1 : a.model > b.model ? 1 : 0));
@@ -121,12 +126,12 @@ function row(c: Cell): string[] {
   ];
 }
 
-function table(title: string, cs: Cell[]): string[] {
+function table(title: string, cs: Cell[], note?: string): string[] {
   if (cs.length === 0) return [title, '  none'];
   const rows = [COLUMNS, ...cs.map(row)];
   const widths = COLUMNS.map((_, i) => Math.max(...rows.map((r) => r[i].length)));
   const lines = rows.map((r) => `  ${r.map((v, i) => v.padEnd(widths[i])).join(' ')}`.trimEnd());
-  return [title, lines[0], ...cs.map((c, i) => (c.tooFew ? `${lines[i + 1]}  too few to read` : lines[i + 1]))];
+  return [title, ...(note === undefined ? [] : [note]), lines[0], ...cs.map((c, i) => (c.tooFew ? `${lines[i + 1]}  too few to read` : lines[i + 1]))];
 }
 
 export function formatStats(s: Summary, r: OutcomeRead, days: number): string[] {
@@ -145,6 +150,40 @@ export function formatStats(s: Summary, r: OutcomeRead, days: number): string[] 
     ...table('Routed', s.routed),
     ...table('Opened by hand', s.hand),
     ...table('Origin unknown', s.unknown),
+  ];
+}
+
+export interface HistorySummary {
+  from?: number;
+  to?: number;
+  counted: number;
+  cells: Cell[];
+}
+
+export function summarizeHistory(hs: HistorySession[], o: { now: number; days: number }): HistorySummary {
+  const ats = hs.map((h) => h.lastEventAt);
+  const counted = hs.filter((h) => h.lastEventAt >= o.now - o.days * DAY_MS);
+  return {
+    ...(ats.length > 0 ? { from: Math.min(...ats), to: Math.max(...ats) } : {}),
+    counted: counted.length,
+    cells: cells(counted, false),
+  };
+}
+
+export function formatHistory(h: HistorySummary, r: HistoryRead, days: number): string[] {
+  const parts: string[] = [];
+  if (r.read === 0) parts.push('history: nothing imported yet (maitre history import)');
+  else {
+    const range = h.from !== undefined && h.to !== undefined ? `, ${day(h.from)} to ${day(h.to)}` : '';
+    parts.push(`history: ${r.read} lines read${r.rotated ? ' (rotated file included)' : ''}${range}`);
+    const skips = SKIP_ORDER.filter((k) => (r.skipped[k] ?? 0) > 0);
+    if (skips.length > 0) parts.push(`${skips.reduce((n, k) => n + (r.skipped[k] ?? 0), 0)} skipped (${skips.map((k) => `${r.skipped[k]} ${k}`).join(', ')})`);
+    if (r.orphans > 0) parts.push(`${r.orphans} updates without their session`);
+  }
+  return [
+    parts.join('; '),
+    `sessions in the last ${days} days: ${h.counted}`,
+    ...table('Outside maître (your picks)', h.cells, '  these models were picked by you, so their numbers reflect the tasks you gave them'),
   ];
 }
 

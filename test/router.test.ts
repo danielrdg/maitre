@@ -191,9 +191,14 @@ test("the router's prompt and argv are identical with and without an override", 
   await route('fix the invoice bug', env);
   writeConfig('{"routing":{"models":{"build":"sonnet"}}}');
   await route('fix the invoice bug', env);
+  mkdirSync(join(sb.home, 'state'), { recursive: true });
+  writeFileSync(join(sb.home, 'state', 'history.jsonl'), '{"v":1,"source":"claude-code"}\n');
+  writeFileSync(join(sb.home, 'state', 'history.salt'), 'ab'.repeat(32));
+  await route('fix the invoice bug', env);
   const calls = claudeCalls();
-  assert.equal(calls.length, 2);
+  assert.equal(calls.length, 3);
   assert.deepEqual(calls[0].argv, calls[1].argv);
+  assert.deepEqual(calls[0].argv, calls[2].argv);
   assert.ok(!calls[0].argv.includes('--no-session-persistence'));
 });
 

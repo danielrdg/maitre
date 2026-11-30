@@ -1,8 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './config.js';
 import { cleanEnv } from './env.js';
 import { maitreHome, roomDir, roomSlug } from './paths.js';

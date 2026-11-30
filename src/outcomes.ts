@@ -1,10 +1,8 @@
-import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, writeSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { closeSync, openSync, readSync } from 'node:fs';
+import { join } from 'node:path';
 import type { HookLine } from './events.js';
-import { tryFileLock } from './file-lock.js';
-import { warnOnce } from './floors.js';
+import { appendJsonLine } from './jsonl-file.js';
 import { maitreHome, roomDir, roomSlug } from './paths.js';
-import { message } from './pending.js';
 import type { PrState } from './pr-state.js';
 import { MODEL } from './room-open.js';
 import { isStartingNote } from './room-state.js';
@@ -176,38 +174,11 @@ export function buildUpdateLine(u: { room: string; createdAt: number; pr: PrStat
   return { v: 2, update: 'pr', room: slugged(u.room), createdAt: num(u.createdAt), pr: prOf(u.pr), prSeenAt: num(u.prSeenAt) };
 }
 
-// Throws on a refusal or an I/O error; the caller warns. O_NOFOLLOW: a symlink planted as the file is never written
-// through. O_NONBLOCK: a FIFO with no reader fails the open instead of blocking the process.
+// Throws on a refusal or an I/O error; the caller warns.
 export function appendOutcomeLine(obj: object, env: NodeJS.ProcessEnv = process.env, opts: { rotateBytes?: number } = {}): void {
-  const buf = Buffer.from(JSON.stringify(obj) + '\n', 'utf8');
-  if (buf.length > OUTCOMES.writeLineBytes) throw new Error('outcome line over 2 KB');
-  const file = outcomesFile(env);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const rotateBytes = opts.rotateBytes ?? OUTCOMES.rotateBytes;
-  const big = (): boolean => {
-    try {
-      const st = lstatSync(file);
-      return st.isFile() && st.size > rotateBytes;
-    } catch {
-      return false;
-    }
-  };
-  // One rotation at a time; while another process holds the lock, or when the rotation fails, the line goes to the current file.
-  try {
-    if (big()) {
-      tryFileLock(`${file}.lock`, () => {
-        if (big()) renameSync(file, `${file}.1`);
-      }, { waitMs: 200 });
-    }
-  } catch (err) {
-    warnOnce(`could not rotate ${file}: ${message(err)}`);
-  }
-  const fd = openSync(file, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600);
-  try {
-    if (!fstatSync(fd).isFile()) throw new Error(`${file} is not a regular file`);
-    fchmodSync(fd, 0o600);
-    if (writeSync(fd, buf) !== buf.length) throw new Error('outcome line not fully written');
-  } finally {
-    closeSync(fd);
-  }
+  appendJsonLine(outcomesFile(env), obj, {
+    names: { line: 'outcome', file: 'outcomes' },
+    writeLineBytes: OUTCOMES.writeLineBytes,
+    rotateBytes: opts.rotateBytes ?? OUTCOMES.rotateBytes,
+  });
 }

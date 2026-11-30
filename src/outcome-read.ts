@@ -1,9 +1,9 @@
-import { closeSync, constants, fstatSync, openSync, readSync } from 'node:fs';
+import { readJsonLines, type SkipReason } from './jsonl-file.js';
 import { OUTCOMES, outcomesFile, type CloseHow } from './outcomes.js';
 import { MODEL } from './room-open.js';
 import { isTaskType, type TaskType } from './task-types.js';
 
-export type SkipReason = 'too long' | 'not JSON' | 'version' | 'fields';
+export type { SkipReason };
 
 type PrValue = 'OPEN' | 'MERGED' | 'CLOSED';
 
@@ -140,59 +140,11 @@ export interface OutcomeRead {
   warning?: string;
 }
 
-// Opened without blocking and checked to be a file after opening: a FIFO put there must not hang a reader.
-// The newest `cap` bytes; a cut that lands mid-line drops that line's tail, one that lands on a line start keeps it.
-function readTail(path: string, cap: number): Buffer | undefined {
-  let fd: number | undefined;
-  try {
-    fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-    const st = fstatSync(fd);
-    if (!st.isFile()) throw new Error('not a regular file');
-    const cut = Math.max(0, st.size - cap);
-    const from = Math.max(0, cut - 1);
-    const buf = Buffer.alloc(st.size - from);
-    let got = 0;
-    while (got < buf.length) {
-      const n = readSync(fd, buf, got, buf.length - got, from + got);
-      if (n === 0) break;
-      got += n;
-    }
-    const data = buf.subarray(0, got);
-    if (cut === 0) return data;
-    if (data[0] === 0x0a) return data.subarray(1);
-    const nl = data.indexOf(0x0a, 1);
-    return nl === -1 ? Buffer.alloc(0) : data.subarray(nl + 1);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    throw e;
-  } finally {
-    if (fd !== undefined) closeSync(fd);
-  }
-}
-
 export function readOutcomes(env: NodeJS.ProcessEnv = process.env, opts: { capBytes?: number } = {}): OutcomeRead {
-  const cap = opts.capBytes ?? OUTCOMES.readCapBytes;
-  const file = outcomesFile(env);
-  const parsed: Parsed[] = [];
-  const skipped: OutcomeRead['skipped'] = {};
-  let read = 0;
-  let rotated = false;
-  try {
-    for (const path of [`${file}.1`, file]) {
-      const data = readTail(path, cap);
-      if (data === undefined) continue;
-      if (path !== file) rotated = true;
-      for (const raw of data.toString('utf8').split('\n')) {
-        if (raw.trim() === '') continue;
-        const p = parseOutcomeLine(raw);
-        read++;
-        if ('skip' in p) skipped[p.skip] = (skipped[p.skip] ?? 0) + 1;
-        else parsed.push(p);
-      }
-    }
-  } catch (e) {
-    const why = (e as NodeJS.ErrnoException).code ?? (e as Error).message;
-    return { outcomes: [], read: 0, skipped: {}, orphans: 0, rotated: false, warning: `outcomes unreadable: ${String(why).split('\n')[0]}` };
-  }
-  return { ...joinOutcomes(parsed), read, skipped, rotated };
+  const r = readJsonLines(outcomesFile(env), parseOutcomeLine, {
+    names: { line: 'outcome', file: 'outcomes' },
+    capBytes: opts.capBytes ?? OUTCOMES.readCapBytes,
+  });
+  const { parsed, ...rest } = r;
+  return { ...joinOutcomes(parsed), ...rest };
 }

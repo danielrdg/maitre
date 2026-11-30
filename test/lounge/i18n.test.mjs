@@ -71,3 +71,17 @@ test('the lift buttons and the facade name the roof and the lobby with the same 
 test('the en and pt-BR tables have the same keys', () => {
   assert.deepEqual(Object.keys(STRINGS['pt-BR']).sort(), Object.keys(STRINGS.en).sort());
 });
+
+test('the answer strings exist and are translated in both languages', () => {
+  const keys = ['panel.typeSomething', 'panel.typeHere', 'panel.yesOnce', 'panel.no', 'panel.inputCut', 'panel.answerSent', 'panel.sending', 'panel.movedOn', 'panel.checkRoom'];
+  for (const lang of ['en', 'pt-BR']) {
+    for (const k of keys) {
+      assert.equal(typeof STRINGS[lang][k], 'string', `${lang} ${k}`);
+      assert.ok(STRINGS[lang][k].trim().length > 0, `${lang} ${k}`);
+    }
+  }
+  for (const k of keys) assert.notEqual(t(k, 'pt-BR'), t(k, 'en'), `${k} is translated`);
+  assert.equal(t('panel.yesOnce'), 'Yes, this time');
+  assert.equal(t('panel.typeSomething'), 'Type something');
+  assert.equal(t('panel.answerSent'), 'answer sent; waiting for the room');
+});

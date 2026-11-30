@@ -23,8 +23,9 @@ function asReply(body) {
   return null;
 }
 
-export async function post(url, body, fetchImpl) {
-  const res = await fetchImpl(url, { method: 'POST', credentials: 'same-origin', headers: { ...HEADERS }, body: JSON.stringify(body) });
+export async function post(url, body, fetchImpl, { signal } = {}) {
+  const init = { method: 'POST', credentials: 'same-origin', headers: { ...HEADERS }, body: JSON.stringify(body), ...(signal ? { signal } : {}) };
+  const res = await fetchImpl(url, init);
   let parsed = null;
   try { parsed = await res.json(); } catch { /* the server's own 403/404 answers are plain text */ }
   return { status: res.status, ok: res.ok, body: parsed };
@@ -91,6 +92,73 @@ export async function openTerminal(room, fetchImpl = fetch, lang = 'en') {
   if (res.ok && res.body?.kind === 'ok') return { ok: true };
   const message = isStr(res.body?.message) ? res.body.message : t('reception.badReply', lang, { status: res.status });
   return { ok: false, message };
+}
+
+export const ANSWER_TIMEOUT_MS = 30_000;
+// A message (and a declared block's answer, which is one) may wait for the room's delivery lock, then its
+// confirm window and box watch: the lounge can take longer than for a key sent to a prompt. Longer than the
+// lounge's worst case (about 56 s), so the page does not give up on a message still on its way.
+export const MESSAGE_TIMEOUT_MS = 75_000;
+
+export const answerTimeout = body => ({ timeoutMs: body?.blockSince !== undefined ? MESSAGE_TIMEOUT_MS : ANSWER_TIMEOUT_MS });
+
+// Never throws: a browser without AbortSignal.timeout gets a timer, one without AbortController no timeout.
+export function timeoutSignal(ms) {
+  try {
+    if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
+    const c = new AbortController();
+    setTimeout(() => c.abort(), ms);
+    return c.signal;
+  } catch {
+    return undefined;
+  }
+}
+
+// Resolves to { kind: 'ok' | 'notSent' | 'moved', lines, needsYou?, open?, unconfirmed? }. A 409 is "moved":
+// the room is no longer at the block the panel showed. A reply lost on the way (a timeout, the network) is
+// unconfirmed: the lounge may have sent it all the same.
+export function sendAnswer(room, body, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+  return deliver(`api/rooms/${encodeURIComponent(room)}/answer`, body, fetchImpl, lang, timeoutMs, true);
+}
+
+// The message field's text for the room, answered like sendAnswer; there is no block to move on from.
+export function sendMessage(room, text, fetchImpl = fetch, lang = 'en', { timeoutMs = MESSAGE_TIMEOUT_MS } = {}) {
+  return deliver(`api/rooms/${encodeURIComponent(room)}/message`, { text }, fetchImpl, lang, timeoutMs, false);
+}
+
+async function deliver(url, body, fetchImpl, lang, timeoutMs, moves) {
+  const signal = timeoutSignal(timeoutMs);
+  let res;
+  try {
+    res = await post(url, body, fetchImpl, { signal });
+  } catch {
+    return { kind: 'notSent', lines: [t('reception.offline', lang)], unconfirmed: true };
+  }
+  const b = res.body;
+  if (moves && res.status === 409) return { kind: 'moved', lines: [isStr(b?.message) ? b.message : t('panel.movedOn', lang)] };
+  if (res.ok && (b?.kind === 'ok' || b?.kind === 'notSent') && Array.isArray(b.lines) && b.lines.every(isStr)) {
+    return { kind: b.kind, lines: [...b.lines], ...(b.needsYou === true ? { needsYou: true } : {}), ...(b.open === true ? { open: true } : {}) };
+  }
+  const message = !res.ok && isStr(b?.message) ? b.message : t('reception.badReply', lang, { status: res.status });
+  return { kind: 'notSent', lines: [message] };
+}
+
+// Resolves to { ok: true, turns: [{ who: 'user' | 'assistant', text }] }, or { ok: false, message }.
+export async function fetchConversation(room, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+  const signal = timeoutSignal(timeoutMs);
+  let res, body = null;
+  try {
+    res = await fetchImpl(`api/rooms/${encodeURIComponent(room)}/conversation`, {
+      method: 'GET', credentials: 'same-origin', headers: { 'x-maitre-request': '1' }, ...(signal ? { signal } : {}),
+    });
+    try { body = await res.json(); } catch { /* the server's own 403/404 answers are plain text */ }
+  } catch {
+    return { ok: false, message: t('reception.offline', lang) };
+  }
+  if (res.ok && Array.isArray(body?.turns)) {
+    return { ok: true, turns: body.turns.filter(x => (x?.who === 'user' || x?.who === 'assistant') && isStr(x.text)).map(x => ({ who: x.who, text: x.text })) };
+  }
+  return { ok: false, message: !res.ok && isStr(body?.message) ? body.message : t('reception.badReply', lang, { status: res.status }) };
 }
 
 // Resolves to { ok: true, lines } with the wake's own lines, or { ok: false, message }.

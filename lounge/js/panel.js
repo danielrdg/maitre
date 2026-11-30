@@ -6,20 +6,60 @@ import { STYLE_IDS } from './music.js';
 // Every piece of agent-sourced text goes through textContent.
 
 const letter = i => String.fromCharCode(65 + i);
+const DECLARED_TOOL = 'maitre status';
+// The only permissions the server answers; any other tool is answered in the terminal.
+const ANSWERABLE_TOOLS = new Set(['Bash', 'Edit', 'Write']);
+const MAX_TEXT = 2000;
 
-// A live block is read-only: answering from the lounge comes later, so the room's terminal answers.
-function liveBlock(b, lang) {
-  const questions = (b.questions || []).map(q => ({
-    text: q.question,
-    options: (q.options || []).map((o, i) => ({ key: letter(i), text: o.label, detail: o.description || '' })),
-  }));
+const questionsOf = b => (b.questions || []).map(q => ({
+  text: q.question,
+  options: (q.options || []).map((o, i) => ({ key: letter(i), text: o.label, detail: o.description || '' })),
+}));
+
+function readOnlyLive(b, lang, note = t('panel.answerInTerminal', lang)) {
+  const questions = questionsOf(b);
   return {
     readOnly: true,
     intro: b.kind === 'permission' ? t('panel.permission', lang, { tool: b.tool }) : null,
     reason: questions.length ? null : b.detail,
     questions,
-    note: t('panel.answerInTerminal', lang),
+    note,
   };
+}
+
+// Only the room's own terminal can answer a block the lounge can't match: a multi question, one without an id,
+// a permission for another tool, maître's own starting or trust note, a parked room, or one run by hand.
+function liveBlock(b, lang, answerable, note) {
+  if (!answerable) return readOnlyLive(b, lang, note);
+  // The server sent it filtered: its labels are not the room's, and could look like each other.
+  if (b.hidden === true) return readOnlyLive(b, lang, t('panel.hiddenChars', lang));
+  const options = qs => (qs[0]?.options || []).map((o, i) => ({ key: letter(i), text: o.label, detail: o.description || '', choice: o.label }));
+  const qs = b.questions || [];
+  if (b.tool === DECLARED_TOOL) {
+    if (b.starting === true || !Number.isFinite(b.since)) return readOnlyLive(b, lang);
+    if (b.answered === true) {
+      return { readOnly: true, intro: null, reason: null, questions: [{ text: qs[0]?.question ?? b.detail, options: [] }], note: t('panel.answerSent', lang) };
+    }
+    return {
+      live: true, kind: 'declared', key: `declared:${b.since}`, id: { blockSince: b.since },
+      intro: null, question: qs[0]?.question ?? b.detail, options: options(qs), freeText: true,
+    };
+  }
+  if (typeof b.toolUseId !== 'string' || !b.toolUseId) return readOnlyLive(b, lang);
+  const base = { live: true, key: b.toolUseId, id: { toolUseId: b.toolUseId } };
+  if (b.kind === 'permission') {
+    if (!ANSWERABLE_TOOLS.has(b.tool)) return readOnlyLive(b, lang);
+    const cut = b.truncated === true;
+    const choices = cut ? ['no'] : ['yes-once', 'no'];
+    return {
+      ...base, kind: 'permission', intro: t('panel.permission', lang, { tool: b.tool }), question: null,
+      input: typeof b.input === 'string' ? b.input : b.detail, truncated: cut,
+      options: choices.map(c => ({ key: null, text: t(c === 'no' ? 'panel.no' : 'panel.yesOnce', lang), detail: '', choice: c })),
+      freeText: false, ...(cut ? { note: t('panel.inputCut', lang) } : {}),
+    };
+  }
+  if (qs.length !== 1 || qs[0].multiSelect === true || !(qs[0].options || []).length) return readOnlyLive(b, lang);
+  return { ...base, kind: 'question', intro: null, question: qs[0].question, options: options(qs), freeText: true };
 }
 
 function usageFor(info, lang, now) {
@@ -39,7 +79,12 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
   // a parked one no longer has one: it is woken instead.
   const room = info.live && !String(agent.id).includes('/') && agent.state !== 'queue' ? String(agent.id) : undefined;
   const parked = room !== undefined && info.parked === true;
-  const block = !b ? undefined : b.kind ? liveBlock(b, lang) : {
+  // Only a room maître opened is answered, written to or read from the lounge: the server has no other.
+  const registered = room !== undefined && info.registered === true;
+  // A room sent without a kind is still starting, and its record may not be written yet: not called hand-run.
+  const placed = info.kind === 'code' || info.kind === 'scratch';
+  const handRun = room !== undefined && !registered && placed ? t('panel.handRun', lang) : undefined;
+  const block = !b ? undefined : b.kind ? liveBlock(b, lang, registered && !parked, handRun) : {
     reason: b.reason,
     options: b.options.map((o, i) => ({ key: 'ABC'[i], text: o.text, detail: o.detail, recommended: !!o.recommended })),
   };
@@ -56,7 +101,9 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     minutes: info.minutes ?? 0,
     tokens: info.tokens ?? '—',
     ...usageFor(info, lang, now),
-    ...(room === undefined ? {} : parked ? { wake: true, room } : { terminal: true, room }),
+    // The server finds a room's tab by its record: a room run by hand has none, and opens in its own terminal.
+    ...(room === undefined ? {} : parked ? { wake: true, room } : registered ? { terminal: true, room } : { room, ...(b || !placed ? {} : { handRun: t('panel.handRunIdle', lang) }) }),
+    ...(registered ? { conversation: true } : {}),
     ...waitLine(agent, info, lang),
     ...noticeFor(info, lang),
     block,
@@ -105,9 +152,9 @@ function appendTemplate(doc, parent, template, vars) {
 }
 
 // onTerminal() resolves to null when the terminal opened, else to the error message.
-function terminalRow(doc, lang, onTerminal, error) {
+function terminalRow(doc, lang, onTerminal, error, hot = false) {
   const row = el(doc, 'div', 'term');
-  const btn = el(doc, 'button', 'opt', t('panel.openTerminal', lang));
+  const btn = el(doc, 'button', hot ? 'opt hot' : 'opt', t('panel.openTerminal', lang));
   const err = el(doc, 'div', 'termerr');
   const showError = message => {
     err.textContent = message ? t('panel.terminalFailed', lang, { message }) : '';
@@ -167,10 +214,26 @@ function noticeBox(doc, lang, n) {
   return box;
 }
 
+// onRoomAnswer(body) answers a live block; answerState ({ key, phase, lines, open }), draft ({ key, open, text })
+// and answerNote ({ lines, failed }, shown once its block is gone) are kept by the caller, since a room event
+// re-renders the panel. Phases: busy, ok and moved keep the buttons
+// disabled, notSent re-enables them.
+// conversation ({ tab, onTab, turns, error, text, onDraft, onMessage, state }) gives a live room its tabs: the
+// details, and its last turns with a message field. turns null: still loading.
 export function renderPanel(root, model, onAnswer, {
   lang = 'en', portrait = null, onClose = null, onTerminal = null, terminalError = null, onWake = null, waking = false, wakeResult = null,
+  onRoomAnswer = null, answerState = null, draft = null, onDraft = null, answerNote = null, conversation = null,
 } = {}) {
   const doc = root.ownerDocument;
+  // A room event re-renders the panel while the user may be typing an answer.
+  const active = doc.activeElement;
+  const typing = !!active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && !!root.contains?.(active);
+  const caret = typing && Number.isInteger(active.selectionStart) ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
+  // The turns stay where the user scrolled them, unless they were at the newest one.
+  const before = turnLists.get(root);
+  const scroll = before !== undefined && before.room === model.room && typeof before.list.scrollTop === 'number'
+    ? (before.list.scrollHeight - before.list.scrollTop - before.list.clientHeight < 24 ? 'end' : before.list.scrollTop) : 'end';
+  turnLists.delete(root);
   root.replaceChildren();
 
   const close = el(doc, 'button', 'x', '×');
@@ -192,6 +255,17 @@ export function renderPanel(root, model, onAnswer, {
   for (const s of model.steps) list.append(el(doc, 'li', null, s));
 
   root.append(close, head);
+  const convo = conversation && model.room && model.conversation ? conversation : null;
+  if (convo) root.append(tabRow(doc, lang, convo, !!model.block));
+  if (convo?.tab === 'conversation') {
+    const shown = conversationView(doc, lang, convo, model.terminal === true);
+    root.append(shown.node);
+    turnLists.set(root, { room: model.room, list: shown.list });
+    if (typeof shown.list.scrollHeight === 'number') shown.list.scrollTop = scroll === 'end' ? shown.list.scrollHeight : scroll;
+    if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, convo.state?.open === true));
+    if (typing) shown.refocus(caret);
+    return;
+  }
   if (model.wait) root.append(el(doc, 'div', 'wait', model.wait));
   if (model.notice) root.append(el(doc, 'div', 'lbl', t('panel.notice', lang)), noticeBox(doc, lang, model.notice));
   root.append(
@@ -201,7 +275,11 @@ export function renderPanel(root, model, onAnswer, {
   );
   if (model.reply) root.append(el(doc, 'div', 'lbl', t('panel.lastReply', lang)), el(doc, 'div', 'reply', model.reply));
   if (model.usage != null) root.append(el(doc, 'div', 'lbl', model.usageLabel), el(doc, 'div', null, model.usage));
-  if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError));
+  const liveBlockShown = model.block?.live && onRoomAnswer;
+  const state = liveBlockShown && answerState?.key === model.block.key ? answerState : null;
+  if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, state?.open === true));
+  if (model.handRun) root.append(el(doc, 'div', 'note', model.handRun));
+  if (answerNote?.lines.length && !state) root.append(fillLines(doc, el(doc, 'div', answerNote.failed ? 'termerr' : 'woke'), answerNote.lines));
   if (model.wake && onWake) root.append(wakeRow(doc, lang, onWake, { waking, result: wakeResult }));
   // A woken room leaves the couch before the wake answers: its lines (a question in its tab, a fresh
   // Claude) are still shown.
@@ -209,6 +287,16 @@ export function renderPanel(root, model, onAnswer, {
 
   if (model.block?.readOnly) {
     root.append(readOnlyBlock(doc, model.block, lang));
+    return;
+  }
+  if (model.block?.live) {
+    if (!liveBlockShown) {
+      root.append(readOnlyBlock(doc, { ...model.block, questions: [], reason: model.block.input ?? model.block.question, note: t('panel.answerInTerminal', lang) }, lang));
+      return;
+    }
+    const shown = answerBlock(doc, model.block, lang, onRoomAnswer, state, draft?.key === model.block.key ? draft : null, onDraft);
+    root.append(shown.node);
+    if (typing) shown.refocus(caret);
     return;
   }
 
@@ -247,6 +335,154 @@ export function renderPanel(root, model, onAnswer, {
     root.append(stuck);
   }
   root.append(done);
+}
+
+const turnLists = new WeakMap();
+
+function tabRow(doc, lang, convo, blocked) {
+  const row = el(doc, 'div', 'tabs');
+  for (const [key, label] of [['details', 'panel.tabDetails'], ['conversation', 'panel.tabConversation']]) {
+    const on = convo.tab === key;
+    const b = el(doc, 'button', `tab${on ? ' on' : ''}${key === 'details' && blocked ? ' alert' : ''}`, t(label, lang));
+    b.setAttribute('aria-pressed', String(on));
+    b.addEventListener('click', () => { if (!on && convo.onTab) convo.onTab(key); });
+    row.append(b);
+  }
+  return row;
+}
+
+// The room's turns, oldest first, as text; a running room also takes a message. Enter sends, Shift+Enter
+// starts a new line. state is the message's answer state: busy, and an ok that may not have arrived yet,
+// keep the field disabled.
+function conversationView(doc, lang, convo, running) {
+  const box = el(doc, 'div', 'convo');
+  const list = el(doc, 'div', 'turns');
+  if (convo.error) list.append(el(doc, 'div', 'termerr', t('convo.failed', lang, { message: convo.error })));
+  if (convo.turns == null) {
+    if (!convo.error) list.append(el(doc, 'div', 'note', t('convo.loading', lang)));
+  } else if (!convo.turns.length) list.append(el(doc, 'div', 'note', t('convo.empty', lang)));
+  else {
+    for (const turn of convo.turns) {
+      const row = el(doc, 'div', `turn ${turn.who === 'user' ? 'user' : 'assistant'}`);
+      row.append(el(doc, 'b', null, t(turn.who === 'user' ? 'convo.you' : 'convo.room', lang)), el(doc, 'div', 'say', turn.text));
+      list.append(row);
+    }
+  }
+  box.append(list);
+  let refocus = () => {};
+  if (!running) return { node: box, list, refocus };
+
+  const state = convo.state;
+  const locked = state != null && (state.phase === 'busy' || (state.phase === 'ok' && state.needsYou === true));
+  const form = el(doc, 'div', 'other msg');
+  const input = el(doc, 'textarea');
+  input.rows = 2;
+  input.placeholder = t('convo.placeholder', lang);
+  input.maxLength = MAX_TEXT;
+  input.value = convo.text ?? '';
+  const go = el(doc, 'button', 'send', t('panel.send', lang));
+  const submit = () => {
+    // The lounge refuses tabs (Claude Code reads one as a completion key): pasted code keeps its indent.
+    const v = input.value.replace(/\t/g, '  ').trim();
+    if (!v || input.disabled || go.disabled) return;
+    input.disabled = go.disabled = true;
+    convo.onMessage?.(v);
+  };
+  input.addEventListener('input', () => convo.onDraft?.(input.value));
+  input.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    submit();
+  });
+  go.addEventListener('click', submit);
+  input.disabled = go.disabled = locked;
+  form.append(input, go);
+  box.append(form);
+  if (state) {
+    const out = el(doc, 'div', state.phase === 'ok' ? 'woke' : state.phase === 'busy' ? 'note' : 'termerr');
+    box.append(fillLines(doc, out, state.phase === 'busy' ? [t('panel.sending', lang)] : state.lines));
+    if (state.unconfirmed && state.phase === 'notSent') box.append(el(doc, 'div', 'note', t('convo.checkRoom', lang)));
+  }
+  refocus = caret => {
+    if (input.disabled || !input.focus) return;
+    input.focus();
+    if (caret && input.setSelectionRange) input.setSelectionRange(...caret);
+  };
+  return { node: box, list, refocus };
+}
+
+function fillLines(doc, out, lines) {
+  out.replaceChildren(...lines.map(l => el(doc, 'div', null, l)));
+  return out;
+}
+
+// A live block the lounge can answer. Room text stays verbatim and is only ever textContent.
+function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft) {
+  const stuck = el(doc, 'div', 'stuck');
+  const head = el(doc, 'div', null);
+  head.append(el(doc, 'b', null, t('panel.blocked', lang)));
+  if (block.intro) head.append(doc.createTextNode(' ' + block.intro));
+  stuck.append(head);
+  if (block.input != null) stuck.append(el(doc, 'div', 'input', block.input));
+  if (block.question) stuck.append(el(doc, 'div', 'q', block.question));
+  if (block.note) stuck.append(el(doc, 'div', 'note', block.note));
+
+  const locked = state != null && state.phase !== 'notSent';
+  const controls = [];
+  let refocus = () => {};
+  const send = body => {
+    if (controls.some(c => c.disabled)) return;
+    for (const c of controls) c.disabled = true;
+    onRoomAnswer({ ...block.id, ...body });
+  };
+  for (const o of block.options) {
+    const b = el(doc, 'button', 'opt');
+    if (o.key) b.append(el(doc, 'span', 'k', o.key));
+    b.append(doc.createTextNode(o.text));
+    if (o.detail) b.append(el(doc, 'small', null, o.detail));
+    b.addEventListener('click', () => send({ choice: o.choice }));
+    controls.push(b);
+    stuck.append(b);
+  }
+
+  if (block.freeText) {
+    const reveal = el(doc, 'button', 'opt', t('panel.typeSomething', lang));
+    const other = el(doc, 'div', 'other');
+    const input = el(doc, 'input');
+    input.placeholder = t('panel.typeHere', lang);
+    input.maxLength = MAX_TEXT;
+    input.value = draft?.text ?? '';
+    const go = el(doc, 'button', 'send', t('panel.send', lang));
+    const open = draft?.open === true;
+    other.style.display = open ? '' : 'none';
+    const report = () => onDraft && onDraft({ key: block.key, open: other.style.display !== 'none', text: input.value });
+    reveal.addEventListener('click', () => {
+      if (reveal.disabled) return;
+      other.style.display = '';
+      report();
+      if (input.focus) input.focus();
+    });
+    input.addEventListener('input', report);
+    const submit = () => { const v = input.value.trim(); if (v) send({ text: v }); };
+    go.addEventListener('click', () => { if (!go.disabled) submit(); });
+    input.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) submit(); });
+    other.append(input, go);
+    controls.push(reveal, input, go);
+    stuck.append(reveal, other);
+    refocus = caret => {
+      if (other.style.display === 'none' || input.disabled || !input.focus) return;
+      input.focus();
+      if (caret && input.setSelectionRange) input.setSelectionRange(...caret);
+    };
+  }
+  for (const c of controls) c.disabled = locked;
+
+  if (state) {
+    const out = el(doc, 'div', state.phase === 'ok' ? 'woke' : state.phase === 'busy' ? 'note' : 'termerr');
+    stuck.append(fillLines(doc, out, state.phase === 'busy' ? [t('panel.sending', lang)] : state.lines));
+    if (state.unconfirmed && state.phase === 'notSent') stuck.append(el(doc, 'div', 'note', t('panel.checkRoom', lang)));
+  }
+  return { node: stuck, refocus };
 }
 
 // Agent text stays verbatim here: a command's backticks are not markup.

@@ -150,6 +150,8 @@ export async function startLoungeServer(opts: {
         if (await opts.routes(req, res, url, auth)) return;
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') return deny(403);
+      // An API no route answered (the demo lounge has none) is never a file.
+      if (rawPath.startsWith('/api/')) return deny(403);
 
       let decoded: string;
       try {

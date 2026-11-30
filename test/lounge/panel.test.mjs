@@ -49,9 +49,10 @@ test('the music menu offers Off and the six styles, named in both languages, wit
   assert.equal(pt.volume, 100);
 });
 
+// A room maître opened: the server sends it as registered.
 const liveAgent = (id, over = {}) => ({
   id, label: id, state: 'work', look: { model: 'opus' },
-  info: { live: true, task: 'Fix it', steps: [], where: id, since: Date.now() }, ...over,
+  info: { live: true, registered: true, task: 'Fix it', steps: [], where: id, since: Date.now() }, ...over,
 });
 
 test('a live room offers its terminal, a subagent and a demo agent do not', () => {
@@ -67,7 +68,10 @@ test('a live room offers its terminal, a subagent and a demo agent do not', () =
 function clickDoc() {
   const node = tag => {
     const n = {
-      tag, children: [], attrs: {}, style: {}, listeners: {}, className: '', textContent: '', title: '', placeholder: '', disabled: false,
+      tag, tagName: tag.toUpperCase(), children: [], attrs: {}, style: {}, listeners: {}, className: '', textContent: '', title: '', placeholder: '', disabled: false,
+      focus() { doc.activeElement = n; },
+      setSelectionRange(start, end) { n.selection = [start, end]; },
+      contains(x) { return walkNodes(n).includes(x); },
       append(...c) { n.children.push(...c); },
       replaceChildren(...c) { n.children = c; },
       setAttribute(k, v) { n.attrs[k] = v; },
@@ -134,4 +138,499 @@ test('the queue and couch lines exist in both languages', () => {
     assert.match(t('panel.queued', lang, { n: 2 }), /2/);
     assert.match(t('panel.couch', lang, { reasons: 'r' }), /: r$/);
   }
+});
+
+// ---------- answering a live block ----------
+
+const convo = (over = {}) => ({ tab: 'conversation', onTab: () => {}, turns: [], error: null, text: '', onDraft: () => {}, onMessage: () => {}, state: null, ...over });
+const tabButtons = root => walkNodes(root).filter(n => n.tag === 'button' && /\btab\b/.test(n.className));
+
+const blockedRoom = (block, over = {}) => {
+  const a = liveAgent('api', { state: 'blocked', ...over });
+  a.info.block = block;
+  return a;
+};
+const hookQuestion = (over = {}) => ({
+  kind: 'question', tool: 'AskUserQuestion', detail: 'Which env?', toolUseId: 'tu1', since: 1,
+  questions: [{ question: 'Which env?', multiSelect: false, options: [{ label: 'dev', description: 'the dev cluster' }, { label: 'prod' }] }], ...over,
+});
+const permission = (over = {}) => ({ kind: 'permission', tool: 'Bash', detail: 'rm -rf build', input: 'rm -rf build && echo done', toolUseId: 'tu2', ...over });
+const declared = (over = {}) => ({
+  kind: 'question', tool: 'maitre status', detail: 'Merge now?', since: 4242,
+  questions: [{ question: 'Merge now?', options: [{ label: 'Merge' }, { label: 'Wait' }] }], ...over,
+});
+const buttons = root => walkNodes(root).filter(n => n.tag === 'button');
+const buttonText = n => textOf(n);
+const answerButtons = root => buttons(root).filter(n => n.textContent !== '×' && n.textContent !== t('panel.openTerminal') && n.className !== 'send');
+
+test('a single-select question with a toolUseId offers its options with A/B keys and Type something', () => {
+  const m = panelModel(blockedRoom(hookQuestion()));
+  assert.equal(m.block.live, true);
+  assert.equal(m.block.kind, 'question');
+  assert.equal(m.block.key, 'tu1');
+  assert.deepEqual(m.block.id, { toolUseId: 'tu1' });
+  assert.equal(m.block.question, 'Which env?');
+  assert.deepEqual(m.block.options.map(o => [o.key, o.text, o.detail, o.choice]), [['A', 'dev', 'the dev cluster', 'dev'], ['B', 'prod', '', 'prod']]);
+  assert.equal(m.block.freeText, true);
+  assert.equal(m.terminal, true, 'Open in terminal stays');
+});
+
+test('a question without a toolUseId, a multiSelect one and a multi-question one are read-only', () => {
+  for (const b of [
+    hookQuestion({ toolUseId: undefined }),
+    hookQuestion({ questions: [{ question: 'Pick', multiSelect: true, options: [{ label: 'a' }, { label: 'b' }] }] }),
+    hookQuestion({ questions: [{ question: 'One', options: [{ label: 'a' }] }, { question: 'Two', options: [{ label: 'b' }] }] }),
+  ]) {
+    const m = panelModel(blockedRoom(b));
+    assert.equal(m.block.readOnly, true, JSON.stringify(b.questions));
+    assert.equal(m.block.note, t('panel.answerInTerminal'));
+  }
+});
+
+test('a permission with a toolUseId offers only Yes, this time and No, and shows its input', () => {
+  const m = panelModel(blockedRoom(permission()));
+  assert.equal(m.block.kind, 'permission');
+  assert.equal(m.block.intro, t('panel.permission', 'en', { tool: 'Bash' }));
+  assert.equal(m.block.input, 'rm -rf build && echo done');
+  assert.deepEqual(m.block.options.map(o => [o.text, o.choice]), [[t('panel.yesOnce'), 'yes-once'], [t('panel.no'), 'no']]);
+  assert.equal(m.block.freeText, false);
+  assert.equal(panelModel(blockedRoom(permission({ input: undefined }))).block.input, 'rm -rf build', 'no input: its detail');
+});
+
+test('a truncated permission offers only No, with the cut note', () => {
+  const m = panelModel(blockedRoom(permission({ truncated: true })), 'pt-BR');
+  assert.deepEqual(m.block.options.map(o => o.choice), ['no']);
+  assert.equal(m.block.truncated, true);
+  assert.equal(m.block.note, t('panel.inputCut', 'pt-BR'));
+  assert.equal(panelModel(blockedRoom(permission({ toolUseId: undefined }))).block.readOnly, true, 'no toolUseId: read-only');
+});
+
+test('a declared block offers its options and Type something, by its since; an answered one is read-only', () => {
+  const m = panelModel(blockedRoom(declared()));
+  assert.equal(m.block.kind, 'declared');
+  assert.deepEqual(m.block.id, { blockSince: 4242 });
+  assert.equal(m.block.key, 'declared:4242');
+  assert.deepEqual(m.block.options.map(o => [o.key, o.choice]), [['A', 'Merge'], ['B', 'Wait']]);
+  assert.equal(m.block.freeText, true);
+  const none = panelModel(blockedRoom(declared({ questions: [{ question: 'Say something', options: [] }] })));
+  assert.equal(none.block.freeText, true);
+  assert.deepEqual(none.block.options, []);
+
+  const done = panelModel(blockedRoom(declared({ answered: true })));
+  assert.equal(done.block.readOnly, true);
+  assert.equal(done.block.note, t('panel.answerSent'));
+  assert.deepEqual(done.block.questions.map(q => [q.text, q.options.length]), [['Merge now?', 0]]);
+});
+
+test("maître's own starting or trust note, a parked room and a declared block with no since stay read-only", () => {
+  const note = declared({ detail: 'Room is still starting — check its tab', starting: true, questions: [{ question: 'Room is still starting — check its tab', options: [] }] });
+  const m = panelModel(blockedRoom(note));
+  assert.equal(m.block.readOnly, true);
+  assert.equal(m.block.note, t('panel.answerInTerminal'));
+  const parked = blockedRoom(declared());
+  parked.info.parked = true;
+  assert.equal(panelModel(parked).block.readOnly, true);
+  assert.equal(panelModel(blockedRoom(declared({ since: undefined }))).block.readOnly, true);
+});
+
+test('a block the server marks hidden is read-only, with a note saying why', () => {
+  for (const b of [hookQuestion({ hidden: true }), declared({ hidden: true })]) {
+    const m = panelModel(blockedRoom(b), 'pt-BR');
+    assert.equal(m.block.readOnly, true, b.tool);
+    assert.equal(m.block.note, t('panel.hiddenChars', 'pt-BR'), b.tool);
+  }
+});
+
+test('a permission for any tool but Bash, Edit and Write is read-only, with Open in terminal', () => {
+  for (const tool of ['WebFetch', 'MultiEdit', 'NotebookEdit', 'mcp__github__create_issue', '<b>Bash</b>']) {
+    const m = panelModel(blockedRoom(permission({ tool, detail: 'https://example.com' })));
+    assert.equal(m.block.readOnly, true, tool);
+    assert.equal(m.block.intro, t('panel.permission', 'en', { tool }), tool);
+    assert.equal(m.block.note, t('panel.answerInTerminal'), tool);
+    const root = clickDoc();
+    renderPanel(root, m, () => {}, { onTerminal: async () => null, onRoomAnswer: () => {} });
+    assert.deepEqual(answerButtons(root), [], tool);
+    assert.ok(buttons(root).some(n => n.textContent === t('panel.openTerminal')), tool);
+    assert.ok(walkNodes(root).every(n => !(n.tag === 'b' && n.textContent === 'Bash')), 'the tool name stays text');
+  }
+  for (const tool of ['Bash', 'Edit', 'Write']) assert.equal(panelModel(blockedRoom(permission({ tool }))).block.live, true, tool);
+});
+
+test('a room maître did not open (run by hand) shows its block read-only, with no conversation tab', () => {
+  const unregistered = b => {
+    const a = blockedRoom(b);
+    delete a.info.registered;
+    Object.assign(a.info, { project: 'scratch', kind: 'scratch' });
+    return a;
+  };
+  for (const b of [hookQuestion(), permission(), declared()]) {
+    assert.equal(panelModel(unregistered(b), 'pt-BR').block.note, t('panel.handRun', 'pt-BR'), b.tool);
+    const m = panelModel(unregistered(b));
+    assert.equal(m.block.readOnly, true, b.tool);
+    assert.equal(m.block.note, t('panel.handRun'), b.tool);
+    assert.equal(m.conversation, undefined, b.tool);
+    const root = clickDoc();
+    renderPanel(root, m, () => {}, { onTerminal: async () => null, onRoomAnswer: () => {}, conversation: convo({ tab: 'details' }) });
+    assert.deepEqual(answerButtons(root), [], b.tool);
+    assert.deepEqual(tabButtons(root), [], b.tool);
+    assert.ok(textOf(root).includes(t('panel.handRun')));
+  }
+  // Not blocked: still no conversation tab, and no message field even if the tab was left open.
+  const idle = liveAgent('api');
+  delete idle.info.registered;
+  const root = clickDoc();
+  renderPanel(root, panelModel(idle), () => {}, { onTerminal: async () => null, conversation: convo() });
+  assert.deepEqual(tabButtons(root), []);
+  assert.ok(walkNodes(root).every(n => n.tag !== 'textarea'));
+  assert.equal(panelModel(liveAgent('api')).conversation, true, 'a registered room has the tab');
+});
+
+test('a room run by hand has no Open in terminal, which the server could not find: a note says why instead', () => {
+  // As the lounge gets one once its start grace is over: on the scratch floor, with no record behind it.
+  const handRun = (b) => {
+    const a = b ? blockedRoom(b) : liveAgent('api');
+    delete a.info.registered;
+    Object.assign(a.info, { project: 'scratch', kind: 'scratch' });
+    return a;
+  };
+  for (const b of [undefined, hookQuestion(), permission(), declared()]) {
+    const name = b?.tool ?? 'not blocked';
+    const m = panelModel(handRun(b));
+    assert.equal('terminal' in m, false, name);
+    const root = clickDoc();
+    renderPanel(root, m, () => {}, { onTerminal: async () => null, onRoomAnswer: () => {} });
+    assert.ok(!buttons(root).some(n => n.textContent === t('panel.openTerminal')), name);
+    assert.ok(textOf(root).includes(b ? t('panel.handRun') : t('panel.handRunIdle')), name);
+  }
+  assert.equal(panelModel(handRun(), 'pt-BR').handRun, t('panel.handRunIdle', 'pt-BR'));
+  assert.notEqual(t('panel.handRunIdle', 'pt-BR'), t('panel.handRunIdle'));
+  assert.equal(panelModel(liveAgent('api')).terminal, true, 'a registered room keeps it');
+  assert.equal('handRun' in panelModel(liveAgent('api')), false);
+});
+
+test('a room still starting (no record, no kind yet) is not called run by hand: its block waits read-only, without a terminal', () => {
+  const starting = (b) => {
+    const a = b ? blockedRoom(b) : liveAgent('api');
+    delete a.info.registered;
+    return a;
+  };
+  for (const b of [hookQuestion(), permission(), declared()]) {
+    const m = panelModel(starting(b));
+    assert.equal(m.block.readOnly, true, b.tool);
+    assert.equal(m.block.note, t('panel.answerInTerminal'), b.tool);
+    assert.equal('terminal' in m, false, b.tool);
+    const root = clickDoc();
+    renderPanel(root, m, () => {}, { onTerminal: async () => null, onRoomAnswer: () => {} });
+    assert.ok(!textOf(root).includes(t('panel.handRun')), b.tool);
+  }
+  const idle = panelModel(starting());
+  assert.equal('handRun' in idle, false);
+  assert.equal('terminal' in idle, false);
+});
+
+test('the permission input is rendered as text in its box, never as markup', () => {
+  const root = clickDoc();
+  const input = '<img src=x onerror=alert(1)>\n`rm` -rf /';
+  renderPanel(root, panelModel(blockedRoom(permission({ input }))), () => {}, { onTerminal: async () => null, onRoomAnswer: () => {} });
+  const box = walkNodes(root).find(n => n.className === 'input');
+  assert.ok(box, 'an input box');
+  assert.equal(box.textContent, input);
+  assert.equal(box.children.length, 0);
+  assert.ok(walkNodes(root).every(n => n.tag !== 'img' && !(n.tag === 'b' && n.textContent === 'Bash')));
+  assert.deepEqual(answerButtons(root).map(buttonText), [t('panel.yesOnce'), t('panel.no')]);
+});
+
+test('a truncated permission renders the cut note and no approve button', () => {
+  const root = clickDoc();
+  renderPanel(root, panelModel(blockedRoom(permission({ truncated: true }))), () => {}, { onTerminal: async () => null, onRoomAnswer: () => {} });
+  assert.ok(textOf(root).includes(t('panel.inputCut')));
+  assert.deepEqual(answerButtons(root).map(buttonText), [t('panel.no')]);
+  assert.ok(buttons(root).some(n => n.textContent === t('panel.openTerminal')));
+});
+
+test('an answered declared block renders its question and the note, with no answer buttons', () => {
+  const root = clickDoc();
+  renderPanel(root, panelModel(blockedRoom(declared({ answered: true }))), () => {}, { onTerminal: async () => null, onRoomAnswer: () => {} });
+  assert.ok(textOf(root).includes('Merge now?'));
+  assert.ok(textOf(root).includes(t('panel.answerSent')));
+  assert.deepEqual(answerButtons(root), []);
+});
+
+test('option buttons and Type something send the room its answer; room text stays text', () => {
+  const root = clickDoc();
+  const sent = [];
+  const b = hookQuestion({ questions: [{ question: '<i>Which</i>?', options: [{ label: '<b>dev</b>', description: '<script>x</script>' }] }] });
+  renderPanel(root, panelModel(blockedRoom(b)), () => assert.fail('the demo answer'), { onTerminal: async () => null, onRoomAnswer: body => sent.push(body) });
+  assert.ok(walkNodes(root).every(n => !['i', 'script'].includes(n.tag) && !(n.tag === 'b' && n.textContent === 'dev')));
+  assert.ok(textOf(root).includes('<i>Which</i>?'));
+  const opts = answerButtons(root);
+  assert.deepEqual(opts.map(buttonText), ['A<b>dev</b><script>x</script>', t('panel.typeSomething')]);
+  opts[0].listeners.click();
+  assert.deepEqual(sent, [{ toolUseId: 'tu1', choice: '<b>dev</b>' }]);
+  assert.ok(answerButtons(root).every(n => n.disabled), 'disabled at once, before any re-render');
+  opts[0].listeners.click();
+  assert.equal(sent.length, 1, 'a second click sends nothing');
+
+  renderPanel(root, panelModel(blockedRoom(b)), () => {}, { onTerminal: async () => null, onRoomAnswer: body => sent.push(body) });
+  const field = walkNodes(root).find(n => n.className === 'other');
+  assert.equal(field.style.display, 'none', 'the text field is hidden until Type something');
+  answerButtons(root)[1].listeners.click();
+  assert.equal(field.style.display, '');
+  const input = walkNodes(field).find(n => n.tag === 'input');
+  assert.equal(input.maxLength, 2000);
+  input.value = '  staging please ';
+  input.listeners.keydown({ key: 'Enter', isComposing: true });
+  assert.equal(sent.length, 1, 'no send while composing');
+  input.listeners.keydown({ key: 'Enter' });
+  assert.deepEqual(sent[1], { toolUseId: 'tu1', text: 'staging please' });
+});
+
+test('a declared block sends its blockSince with the choice or the text', () => {
+  const root = clickDoc();
+  const sent = [];
+  renderPanel(root, panelModel(blockedRoom(declared())), () => {}, { onTerminal: async () => null, onRoomAnswer: body => sent.push(body) });
+  const opts = answerButtons(root);
+  assert.deepEqual(opts.map(buttonText), ['AMerge', 'BWait', t('panel.typeSomething')]);
+  opts[1].listeners.click();
+  renderPanel(root, panelModel(blockedRoom(declared())), () => {}, { onTerminal: async () => null, onRoomAnswer: body => sent.push(body) });
+  answerButtons(root)[2].listeners.click();
+  const field = walkNodes(root).find(n => n.className === 'other');
+  walkNodes(field).find(n => n.tag === 'input').value = 'later';
+  walkNodes(field).find(n => n.tag === 'button').listeners.click();
+  assert.deepEqual(sent, [{ blockSince: 4242, choice: 'Wait' }, { blockSince: 4242, text: 'later' }]);
+});
+
+test('while an answer is in flight or sent, the buttons are disabled; ok shows its lines', () => {
+  for (const phase of ['busy', 'ok', 'moved']) {
+    const root = clickDoc();
+    const sent = [];
+    renderPanel(root, panelModel(blockedRoom(permission())), () => {}, {
+      onTerminal: async () => null, onRoomAnswer: b => sent.push(b), answerState: { key: 'tu2', phase, lines: ['api: approved its Bash once'] },
+    });
+    const opts = answerButtons(root);
+    assert.ok(opts.length > 0 && opts.every(n => n.disabled), phase);
+    opts[0].listeners.click();
+    assert.deepEqual(sent, [], `${phase}: no second answer`);
+    if (phase !== 'busy') assert.ok(textOf(root).includes('api: approved its Bash once'));
+    else assert.ok(textOf(root).includes(t('panel.sending')));
+  }
+});
+
+test('a failed answer keeps the block, shows its line, re-enables and highlights Open in terminal when open', () => {
+  const root = clickDoc();
+  const line = 'could not match the prompt on screen; answer in the tab';
+  renderPanel(root, panelModel(blockedRoom(permission())), () => {}, {
+    onTerminal: async () => null, onRoomAnswer: () => {}, answerState: { key: 'tu2', phase: 'notSent', lines: [line], open: true },
+  });
+  assert.ok(textOf(root).includes(line));
+  assert.ok(textOf(root).includes('rm -rf build && echo done'), 'the block stays');
+  assert.ok(answerButtons(root).every(n => !n.disabled));
+  const term = buttons(root).find(n => n.textContent === t('panel.openTerminal'));
+  assert.match(term.className, /\bhot\b/);
+
+  const plain = clickDoc();
+  renderPanel(plain, panelModel(blockedRoom(permission())), () => {}, {
+    onTerminal: async () => null, onRoomAnswer: () => {}, answerState: { key: 'tu2', phase: 'notSent', lines: [line] },
+  });
+  assert.doesNotMatch(buttons(plain).find(n => n.textContent === t('panel.openTerminal')).className, /\bhot\b/);
+});
+
+test("an answer state or a draft for another block is not this block's", () => {
+  const root = clickDoc();
+  renderPanel(root, panelModel(blockedRoom(permission())), () => {}, {
+    onTerminal: async () => null, onRoomAnswer: () => {}, answerState: { key: 'old', phase: 'busy', lines: ['old line'] },
+  });
+  assert.ok(answerButtons(root).every(n => !n.disabled));
+  assert.equal(textOf(root).includes('old line'), false);
+});
+
+test('a typed answer survives a re-render, and every change is reported', () => {
+  const root = clickDoc();
+  const drafts = [];
+  renderPanel(root, panelModel(blockedRoom(declared())), () => {}, {
+    onTerminal: async () => null, onRoomAnswer: () => {}, draft: { key: 'declared:4242', open: true, text: 'half typed' }, onDraft: d => drafts.push(d),
+  });
+  const field = walkNodes(root).find(n => n.className === 'other');
+  assert.equal(field.style.display, '');
+  const input = walkNodes(field).find(n => n.tag === 'input');
+  assert.equal(input.value, 'half typed');
+  input.value = 'half typed more';
+  input.listeners.input();
+  assert.deepEqual(drafts.at(-1), { key: 'declared:4242', open: true, text: 'half typed more' });
+
+  const other = clickDoc();
+  renderPanel(other, panelModel(blockedRoom(declared())), () => {}, { onRoomAnswer: () => {}, draft: { key: 'declared:1', open: true, text: 'stale' } });
+  assert.equal(walkNodes(other).find(n => n.className === 'other').style.display, 'none');
+});
+
+test('a live block with no answer handler renders read-only', () => {
+  const root = clickDoc();
+  renderPanel(root, panelModel(blockedRoom(permission())), () => {}, { onTerminal: async () => null });
+  assert.deepEqual(answerButtons(root), []);
+  assert.ok(textOf(root).includes('rm -rf build'));
+});
+
+test("the last answer's lines stay once the server cleared the block", () => {
+  const root = clickDoc();
+  renderPanel(root, panelModel(liveAgent('api')), () => {}, { onTerminal: async () => null, onRoomAnswer: () => {}, answerNote: { lines: ['api: answered "<b>dev</b>"'] } });
+  assert.ok(textOf(root).includes('api: answered "<b>dev</b>"'));
+  assert.ok(walkNodes(root).every(n => n.tag !== 'b' || n.textContent !== 'dev'));
+  assert.ok(walkNodes(root).some(n => n.className === 'woke'));
+
+  const moved = clickDoc();
+  renderPanel(moved, panelModel(blockedRoom(declared())), () => {}, {
+    onTerminal: async () => null, onRoomAnswer: () => {}, answerNote: { lines: ['the room moved on; look again'], failed: true },
+  });
+  assert.ok(walkNodes(moved).some(n => n.className === 'termerr' && textOf(n).includes('the room moved on; look again')), 'a refused answer stays over the new block');
+  assert.ok(answerButtons(moved).every(n => !n.disabled), 'the new block has fresh buttons');
+});
+
+test('a re-render while typing keeps the focus and the caret where they were', () => {
+  const root = clickDoc();
+  const doc = root.ownerDocument;
+  const opts = { onTerminal: async () => null, onRoomAnswer: () => {}, draft: { key: 'declared:4242', open: true, text: 'half typed' } };
+  renderPanel(root, panelModel(blockedRoom(declared())), () => {}, opts);
+  const first = walkNodes(root).find(n => n.tag === 'input');
+  first.focus();
+  first.selectionStart = 2;
+  first.selectionEnd = 6;
+  renderPanel(root, panelModel(blockedRoom(declared())), () => {}, opts);
+  const again = walkNodes(root).find(n => n.tag === 'input');
+  assert.notEqual(again, first);
+  assert.equal(doc.activeElement, again);
+  assert.deepEqual(again.selection, [2, 6]);
+});
+
+test('an answer that may have gone out, re-enabled after the wait, says to check the room', () => {
+  const root = clickDoc();
+  renderPanel(root, panelModel(blockedRoom(permission())), () => {}, {
+    onTerminal: async () => null, onRoomAnswer: () => {},
+    answerState: { key: 'tu2', phase: 'notSent', lines: ['may not have been delivered; check the room'], needsYou: true, unconfirmed: true },
+  });
+  assert.ok(textOf(root).includes(t('panel.checkRoom')));
+  assert.ok(answerButtons(root).every(n => !n.disabled));
+  const plain = clickDoc();
+  renderPanel(plain, panelModel(blockedRoom(permission())), () => {}, {
+    onTerminal: async () => null, onRoomAnswer: () => {}, answerState: { key: 'tu2', phase: 'notSent', lines: ['could not match'], needsYou: true },
+  });
+  assert.equal(textOf(plain).includes(t('panel.checkRoom')), false, 'a refusal was never sent');
+});
+
+// --- the conversation tab
+
+
+test('a live room has a details and a conversation tab; a demo agent and a subagent have none', () => {
+  const root = clickDoc();
+  const tabs = [];
+  renderPanel(root, panelModel(liveAgent('api')), () => {}, { onTerminal: async () => null, conversation: convo({ tab: 'details', onTab: x => tabs.push(x) }) });
+  assert.deepEqual(tabButtons(root).map(b => b.textContent), [t('panel.tabDetails'), t('panel.tabConversation')]);
+  assert.ok(textOf(root).includes(t('panel.doing')), 'details shown');
+  tabButtons(root)[1].listeners.click();
+  assert.deepEqual(tabs, ['conversation']);
+  const demo = clickDoc();
+  renderPanel(demo, panelModel(createCast({ rng: mulberry32(1) }).find(x => x.id === 'nf-bug')), () => {}, { conversation: convo() });
+  assert.deepEqual(tabButtons(demo), []);
+  const sub = clickDoc();
+  renderPanel(sub, panelModel(liveAgent('api/s-1', { label: 'api ↳ Explore', state: 'slot' })), () => {}, { conversation: convo() });
+  assert.deepEqual(tabButtons(sub), []);
+});
+
+test('the conversation tab renders each turn as text, the user and the room told apart', () => {
+  const root = clickDoc();
+  const turns = [{ who: 'user', text: 'fix <img src=x onerror=alert(1)>' }, { who: 'assistant', text: 'done: `rm` is **not** markup\nsecond line' }];
+  renderPanel(root, panelModel(liveAgent('api')), () => {}, { onTerminal: async () => null, conversation: convo({ turns, pt: 1 }) });
+  const rows = walkNodes(root).filter(n => /\bturn\b/.test(n.className));
+  assert.equal(rows.length, 2);
+  assert.match(rows[0].className, /\buser\b/);
+  assert.match(rows[1].className, /\bassistant\b/);
+  assert.ok(textOf(rows[0]).includes(t('convo.you')));
+  assert.ok(textOf(rows[1]).includes(t('convo.room')));
+  const texts = rows.map(r => r.children.find(c => /\bsay\b/.test(c.className)));
+  assert.deepEqual(texts.map(x => x.textContent), turns.map(x => x.text));
+  assert.ok(texts.every(x => x.children.length === 0), 'one text node each, no markup');
+  assert.equal(textOf(root).includes(t('panel.doing')), false, 'the details are on the other tab');
+  const empty = clickDoc();
+  renderPanel(empty, panelModel(liveAgent('api')), () => {}, { onTerminal: async () => null, conversation: convo({ turns: [] }) });
+  assert.ok(textOf(empty).includes(t('convo.empty')));
+  const loading = clickDoc();
+  renderPanel(loading, panelModel(liveAgent('api')), () => {}, { onTerminal: async () => null, conversation: convo({ turns: null }) });
+  assert.ok(textOf(loading).includes(t('convo.loading')));
+  const failed = clickDoc();
+  renderPanel(failed, panelModel(liveAgent('api')), () => {}, { onTerminal: async () => null, conversation: convo({ turns: null, error: '<b>no</b>' }) });
+  assert.ok(textOf(failed).includes(t('convo.failed', 'en', { message: '<b>no</b>' })));
+});
+
+test('the message field sends its trimmed text, keeps new lines, and is disabled while sending', () => {
+  const root = clickDoc();
+  const sent = [], drafts = [];
+  const opts = state => ({ onTerminal: async () => null, conversation: convo({ text: '  two\nlines ', state, onMessage: x => sent.push(x), onDraft: x => drafts.push(x) }) });
+  renderPanel(root, panelModel(liveAgent('api')), () => {}, opts(null));
+  const box = walkNodes(root).find(n => n.tag === 'textarea');
+  const send = walkNodes(root).find(n => n.tag === 'button' && n.textContent === t('panel.send'));
+  assert.equal(box.value, '  two\nlines ');
+  assert.equal(box.maxLength, 2000);
+  box.value = 'hello';
+  box.listeners.input();
+  assert.deepEqual(drafts, ['hello']);
+  box.value = '  two\nlines ';
+  box.listeners.keydown({ key: 'Enter', shiftKey: true, isComposing: false, preventDefault() {} });
+  assert.deepEqual(sent, [], 'Shift+Enter is a new line');
+  send.listeners.click();
+  assert.deepEqual(sent, ['two\nlines']);
+  assert.ok(box.disabled && send.disabled, 'disabled at once');
+  let prevented = false;
+  box.disabled = false; send.disabled = false;
+  box.listeners.keydown({ key: 'Enter', shiftKey: false, isComposing: false, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(sent.length, 2);
+
+  renderPanel(root, panelModel(liveAgent('api')), () => {}, opts({ key: 'm1', phase: 'busy', lines: [] }));
+  assert.ok(walkNodes(root).find(n => n.tag === 'textarea').disabled);
+  assert.ok(textOf(root).includes(t('panel.sending')));
+  renderPanel(root, panelModel(liveAgent('api')), () => {}, opts({ key: 'm1', phase: 'ok', lines: ['sent to api — busy'], needsYou: true }));
+  assert.ok(walkNodes(root).find(n => n.tag === 'textarea').disabled, 'maybe delivered: not again until the wait is over');
+  renderPanel(root, panelModel(liveAgent('api')), () => {}, opts({ key: 'm1', phase: 'notSent', lines: ['offline'], unconfirmed: true }));
+  assert.equal(walkNodes(root).find(n => n.tag === 'textarea').disabled, false);
+  assert.ok(textOf(root).includes(t('convo.checkRoom')));
+  renderPanel(root, panelModel(liveAgent('api')), () => {}, opts({ key: 'm1', phase: 'ok', lines: ['sent to api'] }));
+  assert.equal(walkNodes(root).find(n => n.tag === 'textarea').disabled, false, 'the next message can go');
+  assert.ok(textOf(root).includes('sent to api'));
+});
+
+test('a parked room shows its conversation but no message field; a re-render keeps the caret in the message', () => {
+  const root = clickDoc();
+  renderPanel(root, panelModel(liveAgent('api', { info: { live: true, registered: true, parked: true, task: 'x', steps: [], since: 1 } })), () => {}, { onWake: async () => null, conversation: convo({ turns: [{ who: 'user', text: 'hi' }] }) });
+  assert.ok(textOf(root).includes('hi'));
+  assert.equal(walkNodes(root).some(n => n.tag === 'textarea'), false);
+  const live = clickDoc();
+  const doc = live.ownerDocument;
+  const opts = { onTerminal: async () => null, conversation: convo({ text: 'draft' }) };
+  renderPanel(live, panelModel(liveAgent('api')), () => {}, opts);
+  const first = walkNodes(live).find(n => n.tag === 'textarea');
+  first.focus();
+  first.selectionStart = 1;
+  first.selectionEnd = 3;
+  renderPanel(live, panelModel(liveAgent('api')), () => {}, opts);
+  const again = walkNodes(live).find(n => n.tag === 'textarea');
+  assert.notEqual(again, first);
+  assert.equal(doc.activeElement, again);
+  assert.deepEqual(again.selection, [1, 3]);
+});
+
+test('a blocked room marks its details tab, so a question is not missed on the conversation tab', () => {
+  const root = clickDoc();
+  const a = liveAgent('api', { state: 'blocked' });
+  a.info.block = { kind: 'permission', tool: 'Bash', detail: 'ls', toolUseId: 'tu1', input: 'ls' };
+  renderPanel(root, panelModel(a), () => {}, { onTerminal: async () => null, onRoomAnswer: () => {}, conversation: convo() });
+  assert.match(tabButtons(root)[0].className, /\balert\b/);
+});
+
+test('a tab in the message becomes two spaces before it is sent: the lounge refuses tabs', () => {
+  const root = clickDoc();
+  const sent = [];
+  renderPanel(root, panelModel(liveAgent('api')), () => {}, { onTerminal: async () => null, conversation: convo({ onMessage: x => sent.push(x) }) });
+  const box = walkNodes(root).find(n => n.tag === 'textarea');
+  box.value = 'if (x) {\n\treturn 1;\n}';
+  walkNodes(root).find(n => n.tag === 'button' && n.textContent === t('panel.send')).listeners.click();
+  assert.deepEqual(sent, ['if (x) {\n  return 1;\n}']);
 });

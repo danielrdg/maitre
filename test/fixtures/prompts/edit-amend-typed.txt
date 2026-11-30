@@ -1,0 +1,39 @@
+  the pane to see how it wraps"
+  cat dir-*/note.txt | sort | uniq -c
+
+  Did not run 1 call
+  ⎿  $ for i in 1 2 3 4 5 6; do
+     mkdir -p "dir-$i"…
+  ⎿  Interrupted · What should Claude do instead?
+
+❯ Run exactly this one Bash command: sleep 10 && touch slept.txt . Do nothing else.
+
+  Ran 1 shell command
+
+● Esperei 10 segundos e criei slept.txt, vazio, no diretório atual.
+
+✻ Crunched for 12s · done 15:14
+
+❯ Read note.txt, then use the Edit tool to replace the word apple with banana in it. Do
+  nothing else.
+
+  Read 1 file
+
+● Update(note.txt)
+
+─────────────────────────────────────────────────────────────────────────────────────────────
+ Edit file
+ note.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ 1  first line
+ 2 -fruit: apple
+ 2 +fruit: banana
+ 3  last line
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to make this edit to note.txt?
+   1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file commands) for
+      this session (shift+tab)
+ ❯ 3. No, use cherry instead
+
+ Esc to cancel

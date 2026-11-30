@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RoomActivity } from '../src/activity.js';
 import { continuedMinutes, hasMinutes, MINUTES_SYSTEM, recentMinutes, roomNotes, transcriptExcerpt, writeMinutes } from '../src/minutes.js';
@@ -44,8 +44,11 @@ async function withCtx(fn: (c: Ctx) => Promise<void> | void): Promise<void> {
       env,
       vault: join(home, 'memory'),
       claudeLog,
+      // In Claude Code's projects folder under HOME, named after its session, as maître reads only those.
       transcript(lines) {
-        const p = join(root, `t-${Math.random().toString(36).slice(2)}.jsonl`);
+        const dir = join(root, '.claude', 'projects', '-tmp-alpha');
+        mkdirSync(dir, { recursive: true });
+        const p = join(dir, `t-${Math.random().toString(36).slice(2)}.jsonl`);
         writeFileSync(p, lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))).join('\n') + '\n');
         return p;
       },
@@ -64,6 +67,7 @@ const user = (content: unknown) => ({ type: 'user', message: { role: 'user', con
 const assistant = (content: unknown) => ({ type: 'assistant', message: { role: 'assistant', content } });
 const envelope = (result: string) => JSON.stringify({ type: 'result', is_error: false, result });
 const ACT: RoomActivity = { state: 'ready', lastEventAt: 1 };
+const sessionOf = (path: string): string => basename(path, '.jsonl');
 const claudeCalls = (log: string) => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { argv: string[]; env: Record<string, string> }) : []);
 
 test('excerpt keeps prompts and answers in order and drops tool traffic', async () => {
@@ -77,7 +81,7 @@ test('excerpt keeps prompts and answers in order and drops tool traffic', async 
       user([{ type: 'text', text: 'and the tests' }]),
       assistant([{ type: 'text', text: 'done' }]),
     ]);
-    const out = transcriptExcerpt(p);
+    const out = transcriptExcerpt(p, sessionOf(p), c.env);
     assert.equal(out, 'User: fix the bug\n\nAssistant: looking\n\nUser: and the tests\n\nAssistant: done');
     assert.ok(!out.includes('TOOL-OUTPUT') && !out.includes('SECRET-CMD'));
   });
@@ -86,7 +90,8 @@ test('excerpt keeps prompts and answers in order and drops tool traffic', async 
 test('excerpt cuts a huge transcript to maxChars keeping the newest', async () => {
   await withCtx((c) => {
     const lines = Array.from({ length: 500 }, (_, i) => user(`message number ${i} ${'x'.repeat(50)}`));
-    const out = transcriptExcerpt(c.transcript(lines), 1000);
+    const t = c.transcript(lines);
+    const out = transcriptExcerpt(t, sessionOf(t), c.env, 1000);
     assert.equal(out.length, 1000);
     assert.ok(out.includes('message number 499'));
     assert.ok(!out.includes('message number 0 '));
@@ -94,14 +99,34 @@ test('excerpt cuts a huge transcript to maxChars keeping the newest', async () =
 });
 
 test('excerpt of a missing file is empty', () => {
-  assert.equal(transcriptExcerpt('/nonexistent/maitre-transcript.jsonl'), '');
+  assert.equal(transcriptExcerpt('/nonexistent/maitre-transcript.jsonl', 'maitre-transcript', { HOME: '/nonexistent' }), '');
+});
+
+test('excerpt reads only a regular <session>.jsonl inside the projects folder (CLAUDE_CONFIG_DIR or ~/.claude)', async () => {
+  await withCtx((c) => {
+    const t = c.transcript([user('the ask')]);
+    assert.equal(transcriptExcerpt(t, sessionOf(t), c.env), 'User: the ask');
+    assert.equal(transcriptExcerpt(t, 'another-session', c.env), '', 'the session names the file');
+    assert.equal(transcriptExcerpt(t, sessionOf(t), { ...c.env, CLAUDE_CONFIG_DIR: join(c.root, 'elsewhere') }), '', 'CLAUDE_CONFIG_DIR moves the folder');
+    const outside = join(c.root, 'outside.jsonl');
+    writeFileSync(outside, JSON.stringify(user('SECRET')) + '\n');
+    assert.equal(transcriptExcerpt(outside, 'outside', c.env), '');
+    const link = join(c.root, '.claude', 'projects', '-tmp-alpha', 'linked.jsonl');
+    symlinkSync(outside, link);
+    assert.equal(transcriptExcerpt(link, 'linked', c.env), '', 'a link out of the folder');
+    const cfg = join(c.root, 'cfg');
+    mkdirSync(join(cfg, 'projects', 'p'), { recursive: true });
+    const moved = join(cfg, 'projects', 'p', 'moved.jsonl');
+    writeFileSync(moved, JSON.stringify(user('from the config dir')) + '\n');
+    assert.equal(transcriptExcerpt(moved, 'moved', { ...c.env, CLAUDE_CONFIG_DIR: cfg }), 'User: from the config dir');
+  });
 });
 
 test('minutes: file name, front matter, links and the exact haiku call', async () => {
   await withCtx(async (c) => {
     c.env.FAKE_CLAUDE_STDOUT = envelope('## What was asked\nfix\n\n## What was done\nfixed\n\n## Links\nnone\n\n## Loose ends\nnone');
     const t = c.transcript([user('fix the bug'), assistant([{ type: 'text', text: 'fixed ``` it' }])]);
-    const path = await writeMinutes({ rec: c.rec(), activity: { ...ACT, transcript: t }, closedBy: 'janitor', looseEnds: ['unpushed commits'], ignoredGone: ['.env'] }, c.env);
+    const path = await writeMinutes({ rec: c.rec(), activity: { ...ACT, transcript: t, session: sessionOf(t) }, closedBy: 'janitor', looseEnds: ['unpushed commits'], ignoredGone: ['.env'] }, c.env);
     const day = new Date().toISOString().slice(0, 4);
     assert.match(path, new RegExp(`/memory/minutes/${day}-\\d\\d-\\d\\d-alpha\\.md$`));
     const text = readFileSync(path, 'utf8');
@@ -147,7 +172,7 @@ for (const [name, extra] of [
         { v: 1, ts: 3, room: 'alpha', session: 's', event: 'PreToolUse', tool: 'Bash', tool_use_id: 'a', input: { command: 'npm test' } },
         { v: 1, ts: 4, room: 'alpha', session: 's', event: 'Stop', last_message: 'All green now' },
       ]);
-      const path = await writeMinutes({ rec: c.rec(), activity: { ...ACT, transcript: t }, closedBy: 'janitor', looseEnds: ['open PR'], ignoredGone: [] }, c.env);
+      const path = await writeMinutes({ rec: c.rec(), activity: { ...ACT, transcript: t, session: sessionOf(t) }, closedBy: 'janitor', looseEnds: ['open PR'], ignoredGone: [] }, c.env);
       const text = readFileSync(path, 'utf8');
       assert.ok(text.includes('no summary'));
       assert.ok(text.includes('Fix the login bug'));
@@ -502,7 +527,7 @@ test('a project name with a newline or markdown is flattened in the links, the h
     process.env.FAKE_CLAUDE_STDOUT = envelope('## What was asked\nx');
     const t = c.transcript([user('hi'), assistant('ok')]);
     try {
-      const path = await writeMinutes({ rec: c.rec({ project: 'proj\n# Injected\n' }), activity: { ...ACT, transcript: t }, closedBy: 'user', looseEnds: [], ignoredGone: [] }, { ...c.env, FAKE_CLAUDE_STDOUT: envelope('## What was asked\nx') });
+      const path = await writeMinutes({ rec: c.rec({ project: 'proj\n# Injected\n' }), activity: { ...ACT, transcript: t, session: sessionOf(t) }, closedBy: 'user', looseEnds: [], ignoredGone: [] }, { ...c.env, FAKE_CLAUDE_STDOUT: envelope('## What was asked\nx') });
       const text = readFileSync(path, 'utf8');
       assert.doesNotMatch(text, /^# Injected/m);
       assert.match(text, /\[\[proj # Injected\]\]/);
@@ -523,7 +548,7 @@ test("meta and sidechain lines are not the user's words: left out of the excerpt
       { ...assistant([{ type: 'text', text: 'subagent reply' }]), isSidechain: true },
       assistant([{ type: 'text', text: 'done' }]),
     ]);
-    assert.equal(transcriptExcerpt(p), 'User: the real ask\n\nAssistant: done');
+    assert.equal(transcriptExcerpt(p, sessionOf(p), c.env), 'User: the real ask\n\nAssistant: done');
   });
 });
 

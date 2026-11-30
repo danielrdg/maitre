@@ -1,0 +1,37 @@
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mUse the Write tool to create a new file poem.txt containing exactly two lines: roses, then[0m[48;2;55;55;55m [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mviolets. Do nothing else.[0m[48;2;55;55;55m                                                                  [0m
+
+[0m[38;2;255;107;128m●[0m [0m[1mWrite[0m(poem.txt)
+[0m[38;2;153;153;153m  ⎿  Rejected write to [0m[1m[38;2;153;153;153mpoem.txt[0m
+     [0m[2m 1 roses[0m
+     [0m[2m 2 violets[0m
+     
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mUse the AskUserQuestion tool to ask me which colour I prefer. One question, single choice,[0m[48;2;55;55;55m [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mexactly 3 options: Red, Green, Blue, each with a short description. Do nothing else.[0m[48;2;55;55;55m       [0m
+
+[0m[38;2;153;153;153m● [0mAnswered Claude's questions:
+[0m[38;2;153;153;153m  ⎿  · Qual cor você prefere? → Magenta please[0m
+     
+[0m[38;2;255;255;255m●[0m Você escolheu [0m[1mMagenta[0m, que não estava entre as opções. Anotei a preferência. Não fiz mais
+  nada.
+
+[0m[38;2;153;153;153m✻[0m [0m[38;2;153;153;153mBaked for 2s · done 15:15[0m
+     
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mIn English: use the AskUserQuestion tool to ask me which fruits I like. One question with [0m[48;2;55;55;55m [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mmultiSelect true, exactly 3 options: Apple, Banana, Cherry, each with a short description.[0m[48;2;55;55;55m [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mDo nothing else.[0m[48;2;55;55;55m                                                                           [0m
+
+[0m[38;2;153;153;153m─────────────────────────────────────────────────────────────────────────────────────────────[0m
+←  ☒ Fruits [0m[38;2;0;0;0m[48;2;177;185;249m ✔ Submit [0m[38;2;153;153;153m →[0m
+
+[0m[1m[38;2;255;255;255mReview your answers[0m
+
+ ● Which fruits do you like?
+   [0m[38;2;78;186;101m→ Apple, Cherry[0m
+
+[0m[38;2;177;185;249m❯ [0m[38;2;153;153;153m1. [0m[38;2;177;185;249mSubmit answers[0m
+  [0m[38;2;153;153;153m2. [0mCancel
+
+     
+
+  

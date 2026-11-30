@@ -8,7 +8,7 @@ import type { RoomActivity } from './activity.js';
 import { cleanEnv } from './env.js';
 import { readIndex } from './projects.js';
 import type { RoomRecord } from './rooms.js';
-import { UNSAFE_LINE } from './text.js';
+import { safeLine } from './text.js';
 
 export interface Pending {
   reasons: string[];
@@ -121,7 +121,7 @@ const PATH_MAX = 60;
 // Outside text (file names, PR check names, logins) reaches room list, the log and the minutes:
 // unsafe characters (src/text.ts) are replaced, long text clipped.
 export function shownText(s: string, max: number): string {
-  const flat = s.replace(UNSAFE_LINE, '?');
+  const flat = safeLine(s);
   if (flat.length <= max) return flat;
   // Never half a surrogate pair at the cut.
   const cut = flat.slice(0, max - 1);

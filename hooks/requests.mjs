@@ -6,7 +6,7 @@ import { join } from 'node:path';
 const FILE = /^([0-9]{1,12})\.md$/;
 const TRIES = 50;
 // Claude Code wraps a pasted prompt in these tags. Same rule as unwrapPasted() in src/room-open.ts.
-const PASTED = /<pasted_content id="\d+">\n?|\n?<\/pasted_content id="\d+">/g;
+const PASTED = /<pasted_content id="[\w-]+">\n?|\n?<\/pasted_content id="[\w-]+">/g;
 
 export function unwrapPasted(text) {
   const out = text.replace(PASTED, '');

@@ -15,7 +15,7 @@ import { openingFile, writeQueue } from '../src/queue.js';
 import { readPr, writePr } from '../src/pr-state.js';
 import { prTick, type Gh, type PrEvent } from '../src/pr-watch.js';
 import type { LiveState, RoomState } from '../src/room-state.js';
-import { UNSENT_TEXT, openRoom, type RoomLiveness } from '../src/room-open.js';
+import { DeliveryBusy, DraftInBox, UNSENT_TEXT, openRoom, type RoomLiveness } from '../src/room-open.js';
 import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
 import type { WakeDeps, Woken } from '../src/wake.js';
 import type { Route } from '../src/router.js';
@@ -645,7 +645,6 @@ function autoWakeDeps(gh: Gh, live: RoomLiveness, woken: Partial<Woken> = {}): {
       pr: (e) => prTick(e, { gh }),
       // Running once woken.
       liveness: async () => (live === 'not running' && told.wakes.length > 0 ? 'idle' : live),
-      unsent: async () => undefined,
       wake: async (room: string, _e: NodeJS.ProcessEnv, d: WakeDeps = {}) => {
         told.wakes.push(`${room}:${d.request ?? ''}`);
         return { resumed: true, lines: [`woke ${room}: resumed its session`], needsYou: false, ...woken };
@@ -782,15 +781,34 @@ test('a merged room whose dance is over gets the janitor at the next poll, once,
 
 test('autoWake on: a draft in the room\'s input box (or one that cannot be read) is never sent with the notice', async () => {
   writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ roots: [], projects: {}, pr: { autoWake: true } }));
+  for (const [room, reason, said] of [['alpha', UNSENT_TEXT, AUTOWAKE_DRAFT], ['beta', 'could not find its input line', 'could not find its input line']] as const) {
+    const { gh } = prRoom(room, failingCheck);
+    const { told, deps } = autoWakeDeps(gh, 'idle');
+    const out: string[] = [];
+    // deliverToRoom looks at the box right before typing, and refuses.
+    ticks = startTicks(process.env, { ...deps, log: (l) => out.push(l), deliver: async (r) => { throw new DraftInBox(r, reason); } });
+    await ticks.idle();
+    await ticks.stop();
+    assert.deepEqual(told.sent, []);
+    assert.ok(out.includes(`maitre: pr: did not tell ${room} about its PR: ${said}`), out.join('\n'));
+    assert.equal(isClosing(room), false, 'the marker is released');
+  }
+  assert.notEqual(AUTOWAKE_DRAFT, UNSENT_TEXT, "autoWake says it in its own words, not the janitor's");
+});
+
+test('autoWake on: a room another delivery is busy with is skipped with a reason, never an error', async () => {
+  writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ roots: [], projects: {}, pr: { autoWake: true } }));
   const { gh } = prRoom('alpha', failingCheck);
   const { told, deps } = autoWakeDeps(gh, 'idle');
   const out: string[] = [];
-  ticks = startTicks(process.env, { ...deps, log: (l) => out.push(l), unsent: async () => UNSENT_TEXT });
+  const warns: string[] = [];
+  ticks = startTicks(process.env, { ...deps, log: (l) => out.push(l), warn: (w) => warns.push(w), deliver: async (r) => { throw new DeliveryBusy(r); } });
   await ticks.idle();
+  await ticks.stop();
   assert.deepEqual(told.sent, []);
-  assert.notEqual(AUTOWAKE_DRAFT, UNSENT_TEXT, "autoWake says it in its own words, not the janitor's");
-  assert.ok(out.includes(`maitre: pr: did not tell alpha about its PR: ${AUTOWAKE_DRAFT}`), out.join('\n'));
-  assert.equal(isClosing('alpha'), false, 'the marker is released');
+  assert.ok(out.includes('maitre: pr: did not tell alpha about its PR: another message to it is on its way'), out.join('\n'));
+  assert.deepEqual(warns.filter((w) => w.includes('alpha')), []);
+  assert.equal(isClosing('alpha'), false);
 });
 
 test('autoWake on: a room the janitor is closing or parking (marker held) is not told', async () => {

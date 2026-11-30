@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { closingFile, isClosing, processStart, releaseClosing, takeClosing } from '../src/closing.js';
 import { closeRoom, closeWithMinutes, forTests, janitorLog, janitorTick } from '../src/janitor.js';
 import { writeMinutes } from '../src/minutes.js';
+import { outcomesFile } from '../src/outcomes.js';
 import { roomDir } from '../src/paths.js';
 import { writePr, type PrState } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
@@ -83,8 +84,11 @@ function age(room: string, ms: number): void {
   writeFileSync(eventsFile(room), lines.map((l) => JSON.stringify({ ...JSON.parse(l), ts })).join('\n') + '\n');
 }
 
+// In Claude Code's projects folder, named after the room's session: the only transcripts maître reads.
 function transcript(): string {
-  const p = join(sb.dir, 'transcript.jsonl');
+  process.env.CLAUDE_CONFIG_DIR = join(sb.dir, 'claude');
+  mkdirSync(join(sb.dir, 'claude', 'projects', 'p'), { recursive: true });
+  const p = join(sb.dir, 'claude', 'projects', 'p', 's1.jsonl');
   writeFileSync(p, [{ type: 'user', message: { content: 'fix it' } }, { type: 'assistant', message: { content: [{ type: 'text', text: 'fixed' }] } }].map((l) => JSON.stringify(l)).join('\n') + '\n');
   return p;
 }
@@ -1443,4 +1447,80 @@ test('pending is never written on a record closed meanwhile', async () => {
   assert.equal(existsSync(staged), false, 'the close landed');
   assert.equal(readRoom('a')!.closedBy, 'user');
   assert.equal(readRoom('a')!.pending, undefined);
+});
+
+const outcomes = () => (existsSync(outcomesFile()) ? readFileSync(outcomesFile(), 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l)) : []);
+
+function blocks(room: string, n: number): void {
+  for (let i = 0; i < n; i++) event(room, 'PermissionRequest', { tool: 'Bash', input: { command: `touch ${i}` } });
+  event(room, 'MaitreStatus', { status: 'blocked', text: 'starting', options: [], starting: true });
+  event(room, 'MaitreStatus', { status: 'blocked', text: 'Merge?', options: ['Yes'] });
+  event(room, 'MaitreStatus', { status: 'working', text: 'merging' });
+  event(room, 'Stop', { transcript: transcript() });
+}
+
+function outcomeOf(room: string, closedBy: 'janitor' | 'user', pr: string | null, n: number) {
+  const rec = readRoom(room)!;
+  return { room, project: 'proj', kind: 'code', taskType: 'change', model: 'sonnet', createdAt: rec.createdAt, closedAt: rec.closedAt, closedBy, pr, blocks: n };
+}
+
+test('an idle close appends one outcome line with the blocks of its events, and a later tick none', async () => {
+  project();
+  await open('a', 'proj');
+  blocks('a', 2);
+  age('a', 5 * HOURS);
+  // Opened before its lines, which age() moved back in time.
+  writeRoom({ ...readRoom('a')!, createdAt: readRoom('a')!.createdAt - 6 * HOURS });
+  process.env.FAKE_CLAUDE_STDOUT = JSON.stringify({ type: 'result', is_error: false, result: SUMMARY });
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: ['idle, nothing pending'] }]);
+  assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', null, 3)]);
+  assert.equal(statSync(outcomesFile()).mode & 0o777, 0o600);
+  await janitorTick();
+  assert.equal(outcomes().length, 1);
+});
+
+test("an outcome line counts only its own opening's blocks, not those of an earlier room of the same name", async () => {
+  project();
+  mkdirSync(roomDir('a'), { recursive: true });
+  event('a', 'SessionStart', {}, 10);
+  event('a', 'PermissionRequest', { tool: 'Bash', input: { command: 'old' } }, 20);
+  event('a', 'MaitreExit', {}, 30);
+  await open('a', 'proj');
+  blocks('a', 1);
+  await closeRoom('a', process.env, { exitTimeoutMs: 2000 });
+  assert.deepEqual(outcomes(), [outcomeOf('a', 'user', null, 2)]);
+});
+
+test('a close by hand appends one outcome line; closing the closed room again appends none', async () => {
+  project();
+  await open('a', 'proj');
+  blocks('a', 1);
+  await closeRoom('a', process.env, { exitTimeoutMs: 2000 });
+  assert.deepEqual(outcomes(), [outcomeOf('a', 'user', null, 2)]);
+  await closeRoom('a', process.env, { exitTimeoutMs: 200 });
+  assert.equal(outcomes().length, 1);
+});
+
+test('a merged or a closed PR closes its room with the PR state in the outcome line', async () => {
+  project();
+  const a = await open('a', 'proj');
+  const b = await open('b', 'proj');
+  pr(a, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  pr(b, { state: 'CLOSED' });
+  assert.deepEqual(await janitorTick(), [
+    { room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] },
+    { room: 'b', decision: 'close', reasons: [`PR closed without merge: ${PR_URL}`] },
+  ]);
+  assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', 'MERGED', 0), outcomeOf('b', 'janitor', 'CLOSED', 0)]);
+});
+
+test('an outcome that cannot be written never stops the close', async () => {
+  project();
+  await open('a', 'proj');
+  mkdirSync(outcomesFile(), { recursive: true });
+  const closed = await closeRoom('a', process.env, { exitTimeoutMs: 2000 });
+  assert.ok(!('dequeued' in closed));
+  assert.equal(closed.closedBy, 'user');
+  assert.equal(readRoom('a')!.closedBy, 'user');
+  assert.deepEqual(sb.state().workspaces, {});
 });

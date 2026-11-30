@@ -262,7 +262,7 @@ test('long prompt and last message are truncated, a PR URL is found in a long st
   assert.deepEqual(post.response, { stdout: 'https://github.com/acme/app/pull/13' });
 });
 
-test('multibyte and control characters cannot push a line past 5000 bytes', () => {
+test('multibyte and control characters cannot push a line past its cap: 5000 bytes, 7096 with an asked input', () => {
   const nasty = ('\u0001\u00e9\u4e2d\u001b[31m\ud83d\ude00"\\').repeat(20_000);
   const answers: Record<string, string> = {};
   for (let i = 0; i < 50; i++) answers[nasty.slice(0, 300) + i] = nasty.slice(0, 2000);
@@ -280,9 +280,10 @@ test('multibyte and control characters cannot push a line past 5000 bytes', () =
     }
     const raw = readFileSync(eventsFile(home), 'utf8').split('\n').filter((l) => l !== '');
     assert.equal(raw.length, 3);
-    for (const l of raw) assert.ok(Buffer.byteLength(l) <= 5000, `${Buffer.byteLength(l)} bytes`);
-    const [pre, req] = raw.map((l) => JSON.parse(l) as HookLine);
-    assert.ok(Buffer.byteLength(JSON.stringify(pre!.input)) <= 2000);
+    raw.forEach((l, i) => assert.ok(Buffer.byteLength(l) <= (i < 2 ? 7096 : 5000), `line ${i + 1}: ${Buffer.byteLength(l)} bytes`));
+    const [pre, req, failure] = raw.map((l) => JSON.parse(l) as HookLine);
+    assert.ok(Buffer.byteLength(JSON.stringify(pre!.input)) <= 4096);
+    assert.ok(Buffer.byteLength(JSON.stringify(failure!.input)) <= 2000);
     assert.ok(Buffer.byteLength(JSON.stringify(pre!.prompt)) <= 400);
     assert.ok(Buffer.byteLength(JSON.stringify(pre!.last_message)) <= 600);
     assert.deepEqual(req!.input, pre!.input, 'Pre and PermissionRequest inputs stay deep-equal');
@@ -314,11 +315,60 @@ test('a 1 MB tool_input becomes one small line, truncated the same way for Pre a
   }
 });
 
-test('a wide tool_input (many keys, many items) still fits in 2000 chars', () => {
+test('an input the hook had to cut is flagged input_truncated on Pre and PermissionRequest alike; one that fits is not', () => {
+  const big = { command: 'x'.repeat(5000) };
+  for (const event of ['PreToolUse', 'PermissionRequest']) {
+    const cut = hookOne(JSON.stringify({ hook_event_name: event, session_id: 's-0005', tool_name: 'Bash', tool_use_id: 'toolu_C', tool_input: big }));
+    assert.equal(cut.input_truncated, true, event);
+    assert.ok(!('input_truncated' in (cut.input as object)), 'the flag stays out of the input');
+  }
+  const small = hookOne(JSON.stringify({ hook_event_name: 'PermissionRequest', session_id: 's-0005', tool_name: 'Bash', tool_input: { command: 'ls' } }));
+  assert.equal(small.input_truncated, undefined);
+  const none = hookOne(JSON.stringify({ hook_event_name: 'Stop', session_id: 's-0005' }));
+  assert.equal(none.input_truncated, undefined);
+});
+
+test('a 3 KB command reaches the room whole on Pre and PermissionRequest; a 5 KB one is cut the same way on both', async () => {
+  const { reduce } = await import('../src/room-state.js');
+  const run = (command: string) => {
+    const home = tmpHome();
+    try {
+      for (const [event, id] of [['PreToolUse', 'toolu_K'], ['PermissionRequest', undefined]] as const) {
+        const p = { hook_event_name: event, session_id: 's-0006', tool_name: 'Bash', tool_input: { command }, ...(id ? { tool_use_id: id } : {}) };
+        assertQuiet(runHook(JSON.stringify(p), { MAITRE_ROOM: 't1', MAITRE_HOME: home }));
+      }
+      const [pre, req] = readLines(eventsFile(home));
+      assert.deepEqual(req!.input, pre!.input, 'paired on the same input');
+      assert.equal(req!.input_truncated, pre!.input_truncated);
+      let s = reduce(undefined, { v: 1, ts: 1, room: 't1', session: 's-0006', event: 'SessionStart' })!;
+      for (const l of [pre!, req!]) s = reduce(s, l);
+      assert.equal(s.block?.toolUseId, 'toolu_K');
+      return s.block!;
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  };
+  const whole = run('y'.repeat(3 * 1024));
+  assert.equal(whole.input, 'y'.repeat(3 * 1024));
+  assert.equal(whole.truncated, false);
+  const cut = run('y'.repeat(5 * 1024));
+  assert.equal(cut.truncated, true);
+  assert.ok(cut.input!.length < 5 * 1024);
+});
+
+test('other events keep the 2000-byte input cap', () => {
+  const post = hookOne(JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's-0007', tool_name: 'Bash', tool_use_id: 'toolu_P', tool_input: { command: 'y'.repeat(3 * 1024) } }));
+  assert.ok(Buffer.byteLength(JSON.stringify(post.input)) <= 2000);
+  assert.equal(post.input_truncated, true);
+});
+
+test('a wide tool_input (many keys, many items) still fits its cap: 4096 asked, 2000 otherwise', () => {
   const wide: Record<string, unknown> = {};
   for (let i = 0; i < 5000; i++) wide[`k${i}`] = ['a'.repeat(50), i];
   const ev = hookOne(JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's-0004', tool_name: 'Edit', tool_input: wide }));
-  assert.ok(JSON.stringify(ev.input).length <= 2000);
+  assert.ok(JSON.stringify(ev.input).length <= 4096);
+  const post = hookOne(JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's-0004', tool_name: 'Edit', tool_input: wide }));
+  assert.ok(JSON.stringify(post.input).length <= 2000);
 });
 
 test('huge notification messages, answers and ids are capped too', () => {

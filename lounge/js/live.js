@@ -44,6 +44,7 @@ export function roomToAgents(room) {
   if (Number.isInteger(room.queuePosition)) info.queuePosition = room.queuePosition;
   if (Array.isArray(room.couchReasons)) info.couchReasons = room.couchReasons.filter(r => typeof r === 'string');
   if (room.state === 'parked' || room.parked === true) info.parked = true;
+  if (room.registered === true) info.registered = true;
   const notice = noticeOf(room.notice);
   if (notice) info.notice = notice;
   return {

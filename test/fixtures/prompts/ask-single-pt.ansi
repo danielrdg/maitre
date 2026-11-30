@@ -1,0 +1,39 @@
+
+[0m[38;2;78;186;101m●[0m [0m[1mUpdate[0m(note.txt)
+[0m[38;2;153;153;153m  ⎿  [0mAdded [0m[1m1[0m line, removed [0m[1m1[0m line
+     [0m[2m 1 [0m first line
+     [0m[38;2;220;90;90m[48;2;61;1;0m 2 -[0m[38;2;248;248;242m[48;2;61;1;0mfruit: apple                                                                 [0m
+     [0m[38;2;80;200;80m[48;2;2;40;0m 2 +[0m[38;2;248;248;242m[48;2;2;40;0mfruit: cherry                                                                [0m
+     [0m[2m 3 [0m last line
+     
+[0m[38;2;255;255;255m●[0m Li [0m[38;2;177;185;249m/tmp/x/note.txt [0me troquei [0m[38;2;177;185;249mapple [0mpor [0m[38;2;177;185;249mcherry[0m, como você pediu depois de rejeitar [0m[38;2;177;185;249mbanana[0m. A
+  linha agora é [0m[38;2;177;185;249mfruit: cherry[0m.
+     
+[0m[38;2;153;153;153m✻ Churned for 5s · done 15:15[0m
+     
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mUse the Write tool to create a new file poem.txt containing exactly two lines: roses, then[0m[48;2;55;55;55m [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mviolets. Do nothing else.[0m[48;2;55;55;55m                                                                  [0m
+
+[0m[38;2;255;107;128m●[0m [0m[1mWrite[0m(poem.txt)
+[0m[38;2;153;153;153m  ⎿  Rejected write to [0m[1m[38;2;153;153;153mpoem.txt[0m
+     [0m[2m 1 roses[0m
+     [0m[2m 2 violets[0m
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mUse the AskUserQuestion tool to ask me which colour I prefer. One question, single choice,[0m[48;2;55;55;55m [0m
+[0m[48;2;55;55;55m  [0m[38;2;255;255;255m[48;2;55;55;55mexactly 3 options: Red, Green, Blue, each with a short description. Do nothing else.[0m[48;2;55;55;55m       [0m
+[0m[38;2;153;153;153m─────────────────────────────────────────────────────────────────────────────────────────────[0m
+[0m[38;2;0;0;0m[48;2;177;185;249m ☐ Cor [0m
+     
+[0m[1m[38;2;255;255;255mQual cor você prefere?[0m
+
+[0m[38;2;177;185;249m❯[0m [0m[38;2;153;153;153m1.[0m [0m[38;2;177;185;249mRed[0m
+     [0m[38;2;153;153;153mVermelho: cor quente e intensa.[0m
+  [0m[38;2;153;153;153m2.[0m Green
+     [0m[38;2;153;153;153mVerde: cor associada a natureza e calma.[0m
+  [0m[38;2;153;153;153m3.[0m Blue
+     [0m[38;2;153;153;153mAzul: cor fria e serena.[0m
+  [0m[38;2;153;153;153m4. Type something.[0m
+[0m[38;2;153;153;153m─────────────────────────────────────────────────────────────────────────────────────────────[0m
+  5. Chat about this
+
+[0m[38;2;153;153;153mEnter to select · ↑/↓ to navigate · Esc to cancel[0m

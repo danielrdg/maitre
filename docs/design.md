@@ -233,7 +233,67 @@ The daemon computes each room's state by combining three sources, in order of tr
 
 ### 6.5 Answering from the lounge
 
-The stuck agent's panel sends `POST /rooms/:id/answer` to the daemon. The daemon delivers the answer to the room's tab through herdr: free text via `herdr agent prompt`, and option choice in selection prompts via `herdr agent send-keys`. If delivery cannot be confirmed (`herdr agent read` / `wait`), the lounge shows "couldn't deliver, answer in the tab" with a button that focuses the tab. This is **spike 2**.
+**M5a (done).** The panel of a room that needs you answers it through `POST /api/rooms/<room>/answer`. The route has the same checks as the other lounge POSTs:
+
+- the token, plus the lounge's own `Origin` and `x-maitre-request: 1` for a cookie;
+- a room name that passes `roomSlug(x) === x`;
+- a capped body, parsed safely;
+- 403 in the demo lounge, which answers on the page only.
+
+The key recipes come from the [M5a spike](spikes/2026-11-28-m5a-prompts.md) of the real prompt screens.
+
+- **What a block carries.**
+  - A hook `PermissionRequest` sets the room's block: `kind`, `tool`, `detail`, `toolUseId`, and the questions with their `multiSelect` flag.
+  - It also carries the tool's input: the Bash command, Edit's `old_string`/`new_string`, Write's content.
+    - The input is filtered like other outside text: control, bidi and invisible characters become `?` (a zero-width joiner only when it does not join two emoji), and variation selectors are removed.
+    - It is capped at 4 KB, with a `truncated` flag.
+    - The hook keeps up to 4096 bytes of `tool_input` for `PreToolUse` and `PermissionRequest` only.
+  - The question, its labels and descriptions are kept as the room wrote them, since the page sends a label back as the answer. When any of them holds a control, bidi or invisible character, the lounge sends the block filtered (`?` in their place) and marked `hidden`: it gets no buttons in the panel or the notification, and the route refuses it ("this question holds hidden or control characters; answer in the tab"), a hook question and a declared block alike, whichever option or text the request carries. Two labels told apart only by an invisible character, or one reversed by a bidi override, are never answered from the lounge. That includes two labels that differ only by a zero-width joiner or a variation selector, whitespace aside (as the route compares labels), which are otherwise kept between emoji: a joiner that forms no known emoji draws as the two emoji alone. Such a question is marked `hidden` too, with its joiners and variation selectors shown as `?`. The `detail` is always sent filtered.
+- **What can be answered.**
+  - **A single question that takes one option:** `{toolUseId, choice: <label>}`, or one line of text, `{toolUseId, text}`.
+  - **A Bash, Edit or Write permission:** `yes-once` or `no`, nothing else. "Don't ask again" and "switch to auto mode" are never offered, and a `truncated` input takes only `no`.
+  - **A declared block** (`maitre status blocked … --option …`): `{blockSince, choice}` or `{blockSince, text}`, delivered as a message (below).
+  - **Everything else is refused:** "answer in the room's terminal" or "answer in the tab". That covers multi-question and multiSelect forms, other tools, and more than one open permission request at once, which answers "several prompts are waiting; answer in the tab".
+- **Three checks before any key**, all of which must match. Right before the key, the room's events are read again: the block must still be the one with that `toolUseId`, with no other permission request open, and the room must not be closing. herdr's status and the screen are not read again for an option's or a permission's digit; a free-text answer reads both again between its steps (below).
+  1. The room's current block has that `toolUseId`.
+  2. herdr's `agent status` is `blocked`, read fresh.
+  3. The prompt parsed from `pane read --source visible --format ansi` is the block's. The parser finds the box from the last full-width `─` row that is followed by a tool or question header, and compares:
+     - for a question, its text and its options in order, each read by its text alone: its first row holds exactly the option's label (whitespace aside) and the rows under it, if any, its description: whitespace aside, as written or with its inline markdown marks (`**`, `__`, `*`, `_`, `~~`, backticks) dropped, or cut short with a trailing `…` after at least 8 characters of its start. Only the description is read this loosely; the label decides the digit. Colour plays no part, so every Claude Code theme reads the same. A row under the label counts as the description only when its first word (up to a plain space, U+0020: a no-break or other space does not end it) would have fit on the label's row (counting every character outside ASCII as two columns, and ending at least 3 columns short of the box's rule): otherwise it may as well be the label wrapping, and the question is refused. So a label that wraps onto a second row, in a narrow pane, is answered in the tab. One case is accepted: when the screen shows a different prompt with the same question and option count, and one of its labels holds a long run of plain spaces where it wraps, the spaces vanish at the wrap and nothing on screen shows them, so its two rows can read as a label and a description;
+     - for Bash, the tool and its command, ignoring whitespace so that wrapping does not matter;
+     - for Edit and Write, the file and the rows shown in the box.
+
+  A mismatch answers "could not match the prompt on screen; answer in the tab", with `needsYou` and Open in terminal.
+- **Keys.**
+  - Every digit is read from the pane, never assumed: the option's digit, the first "Yes" for `yes-once`, and the row labelled `No` for `no`. A digit alone selects and confirms.
+  - **Free text:**
+    1. the digit of "Type something.";
+    2. a re-read that the field has focus and is empty: its row holds "Type something." alone, drawn dim (SGR 2), as Claude Code draws its own placeholder while focused. Typed text is never dim, so a draft that reads exactly "Type something." is refused here, after the focus key alone. A theme that does not dim the placeholder is refused the same way ("may not have been delivered"): that is the cost of never typing into a draft, until a capture of such a theme shows what marks its placeholder;
+    3. `herdr pane send-text <pane> <text>`, with the text as an argv item;
+    4. a re-read that the field holds the text;
+    5. Enter.
+
+    Text with a newline, a leading `-` or hidden characters is refused.
+  - No key is ever sent while herdr shows the agent idle or working.
+- **Confirmation.**
+  - An answer counts as delivered when, within 10 s, herdr leaves `blocked` and the prompt is gone from the visible pane, or a `PostToolUse`/`PostToolUseFailure` with the same `toolUseId` arrives.
+  - maître then appends `MaitreAnswered {tool_use_id, kind, choice}` to the room's `events.jsonl`, and the reducer clears the block. A `no` on a permission leaves the room `ready`, since a denial fires no hook.
+  - Anything else answers "may not have been delivered; check the room" with `needsYou`. Text that was typed but not submitted is reported as such.
+- **Declared blocks.**
+  - Their buttons send the option's label, or the user's text, as a message through `deliverToRoom`, under the M3 delivery rules: the input box is checked for a draft right before typing, and delivery is confirmed by `UserPromptSubmit` or answers with `needsYou`.
+  - The block's identity is its `since`. Once the text may have been typed, the block is recorded with `MaitreAnswered {declared_since}` and never sent twice. The room's next prompt, or its next `Stop`, clears it.
+  - Labels starting with `/`, `!`, `#` or `@` are never delivered.
+  - maître's own starting and trust notes get no buttons.
+- **One at a time.** The lounge process sends one answer and one delivery per room at a time, and one lounge runs per `MAITRE_HOME`. A message or a declared answer to a room that already has one on its way is refused at once, saying which of the two is on its way ("a message to this room is already on its way" or "an answer …"), not queued behind it, so a page that gave up waiting cannot send it twice; the page waits 75 s, longer than the lounge's worst case for a delivery.
+- **The panel.**
+  - Every text from the room renders as text.
+  - The room leaves the bell only when the server says it was answered; nothing moves ahead of that.
+  - Every block of a registered room keeps Open in terminal; a room run by hand has none (below).
+- **Rooms opened by hand** (`maitre room run`) are not registered, so the routes answer them `no room named …`: they are answered in their terminal. The lounge is told which rooms are registered (`registered: true` on a room it opened and has not closed), and only those get answer buttons, the Conversation tab and the message field; a hand-run room's block is shown read-only with a note saying why, and its desktop notification offers only Open lounge. A room the lounge has no record for yet, or only an earlier opening's closed one (`closedBy` set, with lines after its close: a name opened again keeps the old record until the new one is written), is not taken for hand-run while it is still starting (sent without a `kind`, for up to 10 s from its first event, or from when a record it had goes missing; a room maître opens gets its `room.json` in that window): its panel shows its block read-only without the hand-run note, and its desktop notification waits, so a block raised then is notified once, with buttons, when the record lands, or with Open lounge only once the 10 s are over. Its panel has no Open in terminal button either: the terminal route finds a room's tab from its record, and a hand-run room has none (it runs in whatever terminal the user started it in, herdr or not), so a note says so instead. Nothing in its events names a pane the route could trust.
+- **Permissions for other tools** (WebFetch, MultiEdit, NotebookEdit, an MCP tool, …) are shown read-only, with Open in terminal in a registered room: the panel offers Yes and No only for Bash, Edit and Write, the tools the route answers.
+- **Outcome record.**
+  - Every close path (the janitor, `maitre room close`, a merged or closed PR) appends one line to `state/outcomes.jsonl`, opened for append with mode 0600.
+  - The fields are `room`, `project`, `kind`, `taskType`, `model`, `createdAt`, `closedAt`, `closedBy`, `pr` and `blocks`, the number of blocks in the room's `events.jsonl` during this opening of the room (a reopened name keeps its folder and the lines of earlier openings), maître's own starting notes left out. An opening's first lines can come up to a minute before its record is written (its tab's start and the folder-trust wait), or after it, so its blocks are counted from a minute before the record's `createdAt`, and after its last `SessionStart` or starting note in that minute; wakes are included.
+  - M5b will read it.
 
 ### 6.6 Janitor
 
@@ -295,7 +355,7 @@ The stuck agent's panel sends `POST /rooms/:id/answer` to the daemon. The daemon
   - **building facade**: one floor per project with an open room (running, parked, queued, couched or dancing), stacked in floor-number order with no gaps; windows in the floor's theme with silhouettes of its rooms; a floor with someone stuck blinking red with a "!"; the queue and the doorman on the sidewalk, the smokers on the roof; an elevator shaft with a call button per floor; and, on the right, the list of open floors (number, project, theme swatch), where a click rides there. Four project floors fit at the mockup's 42 px per floor; from the fifth on, the facade scrolls vertically;
   - **floor**: that project's table, slots, bar, VIP, couch, dance floor and musician, in its theme, with the "floor N theme: … ▸" button;
   - **lobby + terrace**: reception, the bell, the queue and the doorman; smokers from every floor on the roof.
-- **Where agents are.** `blocked` → the lobby bell, `smoke` → the terrace, `queue` → the sidewalk, from every floor; every other state on its project's floor, with the M3b behaviour unchanged. A room without `project` belongs to the `scratch` floor, and a room whose floor doesn't exist yet waits in the lobby. A room the server has no record for yet (an open writes `room.json` just after the room's first event) waits in the lobby too, sent without a `kind`; if no record shows up within 10 s of its first event, as with a room started by hand (`maitre room run`, the replay script), the server counts it under `scratch` and sends it with `kind: scratch`. The lounge only reads that `kind`: it never guesses a floor, so a starting room never shows on the scratch floor and its alert names no project.
+- **Where agents are.** `blocked` → the lobby bell, `smoke` → the terrace, `queue` → the sidewalk, from every floor; every other state on its project's floor, with the M3b behaviour unchanged. A room without `project` belongs to the `scratch` floor, and a room whose floor doesn't exist yet waits in the lobby. A room the server has no record for yet (an open writes `room.json` just after the room's first event), or only a closed one from an earlier opening of the same name, waits in the lobby too, sent without a `kind`; if no record shows up within 10 s of its first event (or of a record it had going missing), as with a room started by hand (`maitre room run`, the replay script), the server counts it under `scratch` and sends it with `kind: scratch`. The lounge only reads that `kind`: it never guesses a floor, so a starting room never shows on the scratch floor and its alert names no project.
 - **The elevator.** Clicking a floor, a call button, a row of the list or a button of the corner lift panel rides the car there on the facade with the mockup's easing, then opens that view. Only the user moves the car. An agent changing place walks to its view's lift door, disappears, and steps out at the destination's door.
 - **Default view:** the facade with two or more open floors; with one, straight onto that floor; with none, the lobby. A lounge that opened with no floors switches to the default view when its first floor appears, unless the user already acted (any click on the canvas, opening the reception or typing in it) or the reception box is open, a request is in flight or a reply is held.
 - The "needs you" alert shows and plays in every view: the red chip at the top rides to the lobby and opens that room's panel.
@@ -349,8 +409,19 @@ The terminal keeps working, but the user can use all of maître without opening 
    - The new room's character walks in through the door.
    - **"Open in terminal", pulled forward from item 2.** A room's panel has a button that focuses the room's herdr tab and opens a terminal on the session (`x-terminal-emulator -e herdr --session <session>`, else `gnome-terminal`). Without it, a room blocked on a new project's folder-trust dialog could not be answered without a terminal. The service takes the display from its own environment, or else from `systemctl --user show-environment`.
    - **Cross-site requests.** A POST authenticated by cookie or ticket must carry the lounge's own `Origin` and the header `x-maitre-request: 1`, or it gets 403 and does nothing. The CLI sends the token in the `x-maitre-token` header instead, which no other website can know. Request text travels only as a file and through the router, never in a shell string.
-2. **Room chat in the panel (M5).**
-   - The agent panel gets a "conversation" tab with the room's latest messages (read with `herdr agent read`) and a field to send (delivered with `herdr agent prompt`).
+2. **Room chat in the panel (M5a, done).**
+   - **The conversation tab.** The agent panel has a **Conversation** tab with the room's latest turns, from `GET /api/rooms/<room>/conversation`.
+     - The turns come from the tail of the room's transcript, at most 2 MB of it, through the existing transcript reader.
+     - The newest turns are kept up to 8 KB, at most 2 KB each, filtered like other outside text.
+     - The transcript is read only when it is the session's own `<session>.jsonl` under Claude Code's projects folder (`CLAUDE_CONFIG_DIR` or `~/.claude`, links resolved), and only as a regular file opened non-blocking. A FIFO cannot hang the lounge. The minutes read it the same way.
+     - The path is taken only from the hook lines of the room's current session, so a late line of the session before a `/clear` cannot hide it.
+     - The projects folder is the one the lounge process sees. A room whose Claude runs with another `CLAUDE_CONFIG_DIR` (one set in a shell profile that the login service does not read) has its transcript elsewhere: its conversation tab stays empty, and its minutes fall back to "no summary".
+     - The page asks again every few seconds while the tab is open. The lounge parses the tail again only when the transcript changed (its file, size or time), so open tabs on a long transcript do not each read 2 MB every poll.
+   - **The message field.** It sends with `POST /api/rooms/<room>/message`, at most 2,000 characters, delivered like `maitre room send` through `deliverToRoom` with `herdr agent prompt`.
+     - Every delivery to a room looks at its input box right before typing and refuses a draft. A box that is not drawn yet, such as Claude Code still painting after a wake, is read again for up to 5 s.
+     - It is confirmed by `UserPromptSubmit`, or answers `needsYou`.
+     - One delivery to a room runs at a time in the lounge process. The message field and a declared answer wait up to 12 s for that lock.
+     - A room on a hook prompt refuses a message: answer the prompt first. During a declared block, the message counts as its answer.
    - The "open tab" button focuses the room's herdr tab, for whoever wants the terminal. It shipped early, in M2b, as "Open in terminal" (item 1).
    - Text read from the room is always rendered as text.
 3. **Icon and global shortcut (M2b, done).**
@@ -363,7 +434,16 @@ The terminal keeps working, but the user can use all of maître without opening 
    - **The wrapper.** The unit, the icon and the shortcut run `$MAITRE_HOME/bin/maitre`, a small script with the absolute Node path, since none of them loads nvm. When that Node or the clone is gone, it says to re-run setup (stderr, plus `notify-send` except under the service, where `Restart=on-failure` would repeat it) and exits 1. `~/.local/bin/maitre` is only a copy for the terminal.
    - **Setup rules.** Every file setup writes carries the line `# Managed by maitre setup`, and a file without it is never overwritten. Each change is recorded in `$MAITRE_HOME/installed.json`, so `--uninstall` undoes exactly that and keeps maître's data. `--dry-run` prints every action and changes nothing.
    - On GNOME the shortcut is a `gsettings` custom keybinding; in other environments, setup prints the command and the README shows how to bind it by hand.
-4. **Notification with buttons (M5).** When a room gets stuck, a desktop notification arrives with the options (A/B/C) as actions, via `notify-send --action` or D-Bus. The choice follows the same path as `POST /rooms/:id/answer`. The lounge bell keeps ringing.
+4. **Notification with buttons (M5a, done).**
+   - **When.** The lounge process sends one desktop notification per block, keyed by its `toolUseId` (a declared block by its `since`). A block is never notified twice, and blocks already there when the lounge starts are not notified.
+   - **How.** It runs `notify-send --action=<key>=<label> … --wait -- <title> <body>` as an async child that it reads from stdout and always reaps: after 10 minutes, or on stop, it gets SIGTERM, then SIGKILL. It never uses `spawnSync`.
+   - **The buttons.**
+     - A single question asked by the hook, or a declared block of the room's Claude, gets up to 3 options as actions, plus "Open lounge".
+     - A permission, a multi-question or multiSelect form, or maître's own note gets only "Open lounge".
+   - **A chosen action** goes through `answerBlock`, the answer route's own checks (§6.5), so a block that moved on is refused. The result comes back as a plain notification.
+   - **Fallback.** Where `notify-send --help` does not mention `--action`, or a call fails with nothing picked, it sends the plain notification it sent before M5a.
+   - **Escaping.** Labels and the body are flattened and filtered, and the body is escaped for the markup notification servers read.
+   - The lounge bell keeps ringing.
 
 ### 6.9 maître and firstmate
 
@@ -390,7 +470,9 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
   - **M3a · Doorman and janitor (done):** `capacity` and the FIFO queue on the sidewalk (`state/queue.json`, a failed list after three failed opens), the janitor with the never-lose-work checks, the couch, minutes in the vault and `maitre janitor --dry-run`, all running in the lounge process (§6.6, §7.1).
   - **M3b · Seats, PRs and memory (done):** a couched room or one with an open PR gives up its seat and wakes with `claude --resume` (`maitre room wake`, a follow-up, the lounge's Wake button); PR watching (CI and review notices, merge dance, PR closed without merge, optional `pr.autoWake`); the router reading recent minutes, and a new room born with an old room's minutes (§6.2, §6.6, §7.1).
 - **M4 · Building (done):** the facade, a themed floor per project with its theme button and `projects.<name>.theme`, the lobby + terrace, the elevator and the multi-project demo (§6.8, §7.1).
-- **M5 · Answer from the lounge** and routing that learns.
+- **M5 · Answer from the lounge, and routing that learns**, split in two by the owner on 28-11-2026:
+  - **M5a · Answer from the lounge (done):** panel answers to a single question, to a Bash, Edit or Write permission ("Yes, this time" and "No" only) and to declared blocks, each one sent only after the prompt on screen is matched; the conversation tab and the message field; desktop notifications with buttons; and the outcome record on every close (§6.5, §6.8.1, §7.1).
+  - **M5b · Routing that learns:** the router reads a short, bounded summary of `state/outcomes.jsonl` per task type inside its data fence; an optional `routing.learn` lets maître suggest a table change; nothing rewrites `config/routing.json` on its own.
 
 ## 7.1 Designer's decisions (open to review)
 
@@ -448,6 +530,36 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
 - **The scratch floor is locked.** It always wears `hall` and is sent with `locked: true`: its button shows the theme with "the scratch floor keeps maître's look" and does nothing, a POST for it gets 409, and a `projects.scratch.theme` in the config is ignored.
 - **Changing a floor's theme is a button, not a setting.** The floor's "floor N theme: … ▸" button cycles to the next of the six themes and saves it through `POST /api/floors/<project>/theme` into maître's own `floors.json`; it never writes the owner's `config.json`. A theme in `projects.<name>.theme` wins and locks the button ("set in config"). The facade's right column is the list of open floors and only rides there; it no longer applies a theme. The demo changes the theme on the page only.
 - **The reception desk lives in the lobby.** The maître, the desk, the bell and the doorman work the lobby; on a project floor, the theme's signature piece takes the desk's spot.
+
+**M5a calls for the owner to confirm.** The owner approved the split into M5a and M5b, and "Yes, this time" and "No" as the only permission answers (28-11-2026). The choices below were made by the designer after the builder check, or during the build, and each one is easy to change.
+
+- **The pane confirms an answer.**
+  - An answer counts as delivered when, within 10 s, herdr leaves `blocked` and the prompt is gone from the screen, or when a `PostToolUse`/`PostToolUseFailure` with the same `toolUseId` arrives.
+  - A denial fires no hook, and a long tool fires `PostToolUse` only once it ends, so a hook alone could not confirm them.
+  - The draft spec said 5 s and hooks only.
+- **The room's own questions are answered as messages.** A declared block's button sends its label through `deliverToRoom`, with the M3 rules, and its notification shows the options too. maître's own starting and trust notes never get buttons.
+- **Forms with several questions, and multiSelect questions, stay in the terminal.** The panel shows them read-only, and their notification has only "Open lounge". Each key there moves the form on, so the screen would have to be read again between keys.
+- **What you see before approving.**
+  - The block carries the tool's input, filtered and capped at 4 KB: the Bash command, Edit's `old_string`/`new_string`, Write's content.
+  - An input cut at the cap offers no approve button, only "No" and "Open in terminal".
+  - To make room for it, the hook keeps up to 4096 bytes of `tool_input` for `PreToolUse` and `PermissionRequest` only, so those two event lines grow (R43).
+- **The outcome record starts in M5a.** One line per close, on every close path, with `blocks` counted at close. maître's own starting notes are not counted. Parked and woken counts are left to M5b.
+- **Free text uses `herdr pane send-text`.** herdr has no `agent send-text`.
+- **A "No" from the lounge rests the room** (R44). `MaitreAnswered {choice: "no"}` on a permission sends the room to `ready` at the bar, because the denial fires no hook that would.
+- **Invisible characters.**
+  - The wider filter of hidden characters applies to all outside text the lounge shows, not only to block input: control, bidi and zero-width characters, the Tag block and similar become `?`.
+  - Variation selectors are removed without a mark, since they cannot hide content and a `?` broke common emoji (R46).
+  - R45, a worry about emoji joined with U+200D, was moot: that character was already filtered before M5a. Since that filter also marks a question `hidden`, a zero-width joiner between two emoji (Extended_Pictographic, the first maybe with its variation selector or skin tone) is now kept everywhere the filter runs: shown text, block input, the hidden check, and the text typed into a room. Anywhere else it is still replaced and still marks a question hidden. The hidden check drops variation selectors first, as the shown text does, so a question is marked hidden exactly when its shown text holds a `?`.
+- **Several prompts at once are refused** (R47). With more than one open permission request (parallel subagents), every answer from the lounge is refused with "several prompts are waiting; answer in the tab": the prompt on screen may not be the block's. The cost is that parallel subagent prompts always need the tab.
+- **The Edit match is exact** (R48). Replacing `old_string` with `new_string` in the old rows shown on screen must give exactly the new rows shown. This is stricter than looking for each `+` row in `new_string`, and it works on whole-line diffs.
+- **A grey input box is not a draft** (R49). An input box whose text is all dim is Claude Code's suggestion, since typed text is never dim. This also lets the janitor's `/exit` through over a suggestion, which is safe.
+- **Pasted text and image chips are drafts, even when dim** (R52). This is the safe side for the janitor's `/exit`.
+- **Declared labels that read as commands are never delivered** (R50). An option label starting with `/`, `!`, `#` or `@` answers "answer in the tab". Text the user types is sent as typed.
+- **A declared block is known by its `since`** (R51). The answer carries `blockSince`. Once a declared answer may have been typed, it is recorded as `MaitreAnswered {declared_since}` and never sent again, even if the delivery was not confirmed.
+- **A `Stop` clears an answered declared block** (R54), since the room has replied. Any prompt the room receives clears a declared block too, the delivered answer included.
+- **One lounge per `MAITRE_HOME`** (R53). The per-room answer and delivery locks live in the lounge process, with no claim shared across processes. A `maitre room send` from a terminal at the same moment is not locked out.
+- **Notifications that need no answer don't wait** (R55). The plain fallback and the result notice run `notify-send` async, without `--wait`: the old `spawnSync` would block the lounge's event loop. `--` goes before the title and the body.
+- **Rooms run by hand are answered in their terminal.** `maitre room run` rooms are not registered, so the answer, conversation and message routes answer `no room named …`.
 
 ## 8. Left to whoever builds it
 

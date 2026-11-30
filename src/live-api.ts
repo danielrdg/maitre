@@ -10,8 +10,9 @@ import { roomDir } from './paths.js';
 import { shownText } from './pending.js';
 import { ownsPr, patchPr, readPr, readsNotice, type PrState } from './pr-state.js';
 import { queueFile, readQueue, type QueueEntry } from './queue.js';
+import { isRecord } from './room-open.js';
 import { couchHolds, parked, readRoom, type RoomRecord } from './rooms.js';
-import { isStartingNote, modelKey, reduce, type RoomState } from './room-state.js';
+import { isStartingNote, modelKey, reduce, shownBlock, startingOnly, type RoomState } from './room-state.js';
 import { isSessionId, offersWake, unfinishedClose } from './wake.js';
 
 const PING_MS = 15_000;
@@ -176,15 +177,20 @@ export class LiveRooms {
   }
 
   // `kind` on the wire says where a room belongs: a room sent without one is still starting, and waits in the lobby.
-  private view(state: RoomState, isParked = false): RoomState {
+  private view(reduced: RoomState, isParked = false): RoomState {
+    const block = reduced.block === undefined ? undefined : shownBlock(startingOnly(reduced) ? { ...reduced.block, starting: true as const } : reduced.block);
+    const state = block === reduced.block ? reduced : { ...reduced, block };
     const rec = this.record(state.room);
-    if (!rec) {
-      // A record that went away starts a fresh grace, from the first time it is missed.
-      if (state.state !== 'exit' && !this.firstSeen.has(state.room)) this.firstSeen.set(state.room, this.now());
-      return this.now() - (this.firstSeen.get(state.room) ?? -Infinity) >= START_GRACE_MS ? { ...state, kind: 'scratch' } : state;
-    }
+    // A record that went away starts a fresh grace, from the first time it is missed.
+    if (!rec && state.state !== 'exit' && !this.firstSeen.has(state.room)) this.firstSeen.set(state.room, this.now());
+    const starting = this.now() - (this.firstSeen.get(state.room) ?? -Infinity) < START_GRACE_MS;
+    if (!rec) return starting ? state : { ...state, kind: 'scratch' };
+    // A closed record seen with lines after its close is an earlier opening's: this one may not have written its own yet.
+    if (rec.closedBy !== undefined && starting) return state;
     this.firstSeen.delete(state.room);
     const out: RoomState = { ...state };
+    // As the answer, message and conversation routes read the registry; a hand-run room has no record.
+    if (isRecord(rec) && rec.closedBy === undefined) out.registered = true;
     if (typeof rec.project === 'string' && rec.project !== '') out.project = rec.project;
     if (typeof rec.branch === 'string' && rec.branch !== '') out.branch = rec.branch;
     out.kind = rec.kind === 'code' || rec.kind === 'scratch' ? rec.kind : out.project !== undefined ? 'code' : 'scratch';
@@ -311,14 +317,17 @@ export class LiveRooms {
     };
   }
 
-  apply(line: HookLine): RoomState {
+  apply(line: HookLine): RoomState | undefined {
+    const before = this.rooms.get(line.room);
+    // A closed room's line after its close is a new opening, with or without an exit line (a hard kill, a reboot).
+    const reopens = before !== undefined && typeof line.ts === 'number' && this.closed(before) && line.ts > (this.record(line.room)?.closedAt ?? Infinity);
     if (typeof line.ts === 'number' && countsAsActivity(line) && !isStartingNote(line)) this.lastEvent.set(line.room, Math.max(this.lastEvent.get(line.room) ?? -Infinity, line.ts));
     this.promptSeen(line);
     const prev = this.rooms.get(line.room);
     const next = reduce(prev, line);
-    if (next === prev) return next;
+    if (next === undefined || next === prev) return next;
     this.rooms.set(line.room, next);
-    if (prev === undefined || (prev.state === 'exit' && next.state !== 'exit')) this.firstSeen.set(line.room, typeof line.ts === 'number' ? line.ts : this.now());
+    if (prev === undefined || reopens || (prev.state === 'exit' && next.state !== 'exit')) this.firstSeen.set(line.room, typeof line.ts === 'number' ? line.ts : this.now());
     if (prev?.state === 'exit' && next.state === 'exit') return next;
     this.emit(this.present(line.room)!);
     if (next.state === 'exit') this.firstSeen.delete(line.room);

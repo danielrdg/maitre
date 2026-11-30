@@ -1,5 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { cleanEnv } from './env.js';
+import { unsafeLine } from './text.js';
 
 export type PaneStatus = 'working' | 'blocked' | 'idle' | 'unknown' | 'gone';
 
@@ -228,6 +229,14 @@ export async function readPane(paneId: string, lines?: number, opts: { ansi?: bo
 
 export async function sendKeys(paneId: string, ...keys: string[]): Promise<void> {
   await herdr(['agent', 'send-keys', paneId, ...keys]);
+}
+
+// Types text into the pane without pressing Enter. The text is one argv item, right after the pane id.
+export async function sendText(paneId: string, text: string): Promise<void> {
+  const args = ['pane', 'send-text', paneId, text];
+  // A newline may reach Claude Code as Enter and submit half the text; bidi and invisible characters hide it.
+  if (unsafeLine(text)) throw new HerdrError('bad_text', 'pane send-text: the text holds control or invisible characters', args);
+  await herdr(args);
 }
 
 export async function prompt(

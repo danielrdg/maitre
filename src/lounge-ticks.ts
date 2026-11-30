@@ -7,7 +7,7 @@ import { notifyDesktop } from './open-app.js';
 import { NOTICE_PROMPT, readPr } from './pr-state.js';
 import { prTick, type PrEvent } from './pr-watch.js';
 import { liveReservations } from './queue.js';
-import { UNSENT_TEXT, deliverToRoom, isRecord, probeRoom, unsentInput, type Delivered, type RoomLiveness } from './room-open.js';
+import { DeliveryBusy, DraftInBox, UNSENT_TEXT, deliverToRoom, isRecord, probeRoom, type Delivered, type RoomLiveness } from './room-open.js';
 import { listRooms, readRoom, type RoomRecord } from './rooms.js';
 import type { RoomState } from './room-state.js';
 import { offersWake, wakeRoom, type WakeDeps, type Woken } from './wake.js';
@@ -33,9 +33,8 @@ export interface TickDeps {
   pollMs?: number;
   liveness?: (rec: RoomRecord, env: NodeJS.ProcessEnv) => Promise<RoomLiveness>;
   wake?: (room: string, env: NodeJS.ProcessEnv, deps?: WakeDeps) => Promise<Woken>;
+  // Refuses a draft in the room's input box (DraftInBox) before typing.
   deliver?: (room: string, text: string, env: NodeJS.ProcessEnv, opts: { closing: string; woken: boolean }) => Promise<Pick<Delivered, 'result'>>;
-  // What the room's input box holds that is not sent (undefined: nothing), as closing checks it.
-  unsent?: (rec: RoomRecord) => Promise<string | undefined>;
 }
 
 export interface Ticks {
@@ -70,6 +69,7 @@ const message = (err: unknown): string => firstLine(err instanceof Error ? err.m
 
 // Why autoWake did not tell a room, in its own words: a reworded janitor reason must not change it.
 export const AUTOWAKE_DRAFT = 'a draft sits in its input box';
+const AUTOWAKE_BUSY = 'another message to it is on its way';
 
 // What pr.autoWake tells a room: the kind, the author's login and the URL, never text from the PR
 // (a comment body or a check name could carry instructions).
@@ -213,7 +213,6 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
   const wake = deps.wake ?? wakeRoom;
   const deliver = deps.deliver ?? ((room, text, e, opts) => deliverToRoom(room, text, e, opts));
   const probe = deps.liveness ?? liveness;
-  const unsentOf = deps.unsent ?? (async (rec: RoomRecord) => (rec.herdr === undefined ? 'it has no tab' : unsentInput(rec.herdr.paneId)));
   // The gh failures being told (by text): told once with the rooms, again only after they stopped.
   let ghFailing = new Set<string>();
   // Merged rooms whose dance ended: the janitor is run once for each, so the room closes without waiting
@@ -262,10 +261,15 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
       if (now === undefined || now.closedBy !== undefined) return;
       if ((await probe(now, env)) === 'not running') return skip('it is not running');
       for (const l of lines) {
-        // A draft in its input box would be sent along with the line.
-        const unsent = await unsentOf(now);
-        if (unsent !== undefined) return skip(unsent === UNSENT_TEXT ? AUTOWAKE_DRAFT : unsent);
-        if ((await deliver(room, l, env, { closing: held.token, woken: woke })).result === 'unsent') return skip('the line may be typed in its input, not sent');
+        let sent: Pick<Delivered, 'result'>;
+        try {
+          sent = await deliver(room, l, env, { closing: held.token, woken: woke });
+        } catch (err) {
+          if (err instanceof DraftInBox) return skip(err.reason === UNSENT_TEXT ? AUTOWAKE_DRAFT : err.reason);
+          if (err instanceof DeliveryBusy) return skip(AUTOWAKE_BUSY);
+          throw err;
+        }
+        if (sent.result === 'unsent') return skip('the line may be typed in its input, not sent');
       }
     } finally {
       releaseClosing(room, held.token, env);

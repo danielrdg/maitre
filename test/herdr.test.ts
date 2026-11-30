@@ -18,6 +18,7 @@ import {
   readPane,
   runInPane,
   sendKeys,
+  sendText,
   shellQuote,
 } from '../src/herdr.js';
 
@@ -81,6 +82,14 @@ test('runInPane, readPane, sendKeys, listWorkspaces use the expected argv', asyn
     ['--session', 'maitre', 'agent', 'send-keys', 'w1:p1', 'down', 'enter'],
     ['--session', 'maitre', 'workspace', 'list'],
   ]);
+});
+
+test('sendText types the text as one argv item after the pane, and refuses control characters and newlines', async () => {
+  const text = "it's $(id) `x` -- --model next";
+  await sendText('w1:p1', text);
+  assert.deepEqual(calls(), [['--session', 'maitre', 'pane', 'send-text', 'w1:p1', text]]);
+  for (const bad of ['a\nb', 'a\rb', 'a\x1b[2Jb', 'a\tb', 'a\x7fb', 'a\x9bb', 'a\u2028b', 'a\u2029b', 'a\u202eb', 'a\u200bb']) await assert.rejects(sendText('w1:p1', bad), /control or invisible characters/);
+  assert.equal(calls().length, 1);
 });
 
 test('prompt waits by default and reports idle; --timeout is passed through', async () => {

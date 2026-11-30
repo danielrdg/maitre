@@ -99,7 +99,7 @@ test('folding the fixture yields the measured state at every step', () => {
   let s: RoomState | undefined;
   const seen: LiveState[] = [];
   for (const [i, l] of FIXTURE.entries()) {
-    const next = reduce(s === undefined ? undefined : deepFreeze(s), l);
+    const next = reduce(s === undefined ? undefined : deepFreeze(s), l)!;
     assert.equal(next.updatedAt, l.ts, `line ${i + 1}: updatedAt`);
     if (s !== undefined) {
       if (next.state === s.state) assert.equal(next.since, s.since, `line ${i + 1}: since kept`);
@@ -270,7 +270,7 @@ test('a PostToolUse without its PreToolUse is tolerated', () => {
   assert.equal(s.state, 'work');
   const fail = reduce(started(), ev('PostToolUseFailure', { tool: 'Bash', tool_use_id: 'ghost2' }));
   assert.equal(fail.state, 'work');
-  const fresh = reduce(undefined, post('ghost3', 'Bash', { command: 'ls' }));
+  const fresh = reduce(undefined, post('ghost3', 'Bash', { command: 'ls' }))!;
   assert.equal(fresh.state, 'work');
 });
 
@@ -533,7 +533,7 @@ test('an exited room stays exited for its own late lines; a SessionStart or a ne
   assert.equal(reduce(gone, ev('UserPromptSubmit', { session: 's-0003', prompt: 'hi', synthetic: false })).state, 'work');
   assert.equal(reduce(gone, pre('n', 'Bash', { command: 'ls' }, { session: 's-0004' })).state, 'work');
   // A room that only ever saw the CLI's MaitreExit (no session id yet) reopens on the first hook session.
-  const bare = reduce(undefined, ev('MaitreExit', { session: '' }));
+  const bare = reduce(undefined, ev('MaitreExit', { session: '' }))!;
   assert.equal(bare.state, 'exit');
   assert.equal(reduce(bare, ev('Stop', { session: '' })), bare);
   const opened = reduce(bare, ev('SessionStart', { session: 's-0005' }));
@@ -845,4 +845,186 @@ test("a wake's unseen mark changes nothing in the room's state and is no activit
   const gone = fold(FIXTURE);
   assert.equal(reduce(gone, mark), gone);
   assert.equal(countsAsActivity(mark), false);
+});
+
+test('a Bash permission carries the full command as input, unsafe characters replaced, newlines and tabs kept', () => {
+  const command = `printf 'a\\tb'\n\tgit push‮\u0007\r ${'y'.repeat(300)}`;
+  const s = fold([pre('b1', 'Bash', { command }), ask('Bash', { command })], started());
+  assert.equal(s.block?.input, `printf 'a\\tb'\n\tgit push??? ${'y'.repeat(300)}`);
+  assert.equal(s.block?.truncated, false);
+  assert.equal(s.block?.detail, `printf 'a\\tb' git push‮\u0007 ${'y'.repeat(300)}`.slice(0, 199) + '…', 'detail as before');
+});
+
+test('a tool input past 4096 characters is cut there, never half a surrogate pair, and marked truncated', () => {
+  const long = fold([ask('Bash', { command: 'x'.repeat(5000) })], started()).block!;
+  assert.equal(long.input, 'x'.repeat(4096));
+  assert.equal(long.truncated, true);
+  const pairs = fold([ask('Bash', { command: `x${'😀'.repeat(3000)}` })], started()).block!;
+  assert.equal(pairs.input, `x${'😀'.repeat(2047)}`);
+  assert.equal(pairs.truncated, true);
+  const exact = fold([ask('Bash', { command: 'x'.repeat(4096) })], started()).block!;
+  assert.equal(exact.truncated, false);
+});
+
+test('an input the hook already cut is truncated: its flag, or a plain string in place of the input', () => {
+  assert.equal(fold([ask('Bash', { command: 'xx…' }, { input_truncated: true })], started()).block?.truncated, true);
+  const clipped = fold([ask('Bash', '{"command":"xx…')], started()).block!;
+  assert.equal(clipped.input, '{"command":"xx…');
+  assert.equal(clipped.truncated, true);
+});
+
+test('Edit, MultiEdit and Write inputs are labelled, every value line marked; any other tool gets compact JSON', () => {
+  const edit = { file_path: '/w/a.ts', old_string: 'let a = 1;', new_string: 'const a = 1;' };
+  assert.equal(fold([ask('Edit', edit)], started()).block?.input, 'old_string:\n│ let a = 1;\n\nnew_string:\n│ const a = 1;');
+  assert.equal(fold([ask('Edit', { ...edit, replace_all: true })], started()).block?.input, 'old_string:\n│ let a = 1;\n\nnew_string:\n│ const a = 1;\n\nreplace_all:\n│ true');
+  const multi = { file_path: '/w/a.ts', edits: [{ old_string: 'a', new_string: 'b' }, { old_string: 'c', new_string: 'd', replace_all: true }] };
+  assert.equal(
+    fold([ask('MultiEdit', multi)], started()).block?.input,
+    'edit 1 old_string:\n│ a\n\nedit 1 new_string:\n│ b\n\nedit 2 old_string:\n│ c\n\nedit 2 new_string:\n│ d\n\nedit 2 replace_all:\n│ true',
+  );
+  const write = { file_path: '/w/new.ts', content: 'export {};\n' };
+  assert.equal(fold([ask('Write', write)], started()).block?.input, 'file_path:\n│ /w/new.ts\n\ncontent:\n│ export {};\n│ ');
+  const web = { url: 'https://example.com', prompt: 'summarize' };
+  assert.equal(fold([ask('WebFetch', web)], started()).block?.input, '{"url":"https://example.com","prompt":"summarize"}');
+  const odd = { file_path: '/w/a.ts' };
+  assert.equal(fold([ask('Edit', odd)], started()).block?.input, '{"file_path":"/w/a.ts"}', 'a shape we do not know is shown as JSON');
+});
+
+test('a question keeps multiSelect when it is set, and only then', () => {
+  const input = {
+    questions: [
+      { question: 'Which?', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] },
+      { question: 'One?', multiSelect: false, options: [{ label: 'C' }] },
+      { question: 'Plain?', options: [{ label: 'D' }] },
+    ],
+  };
+  const s = fold([ask('AskUserQuestion', input)], started());
+  assert.deepEqual(s.block?.questions, [
+    { question: 'Which?', multiSelect: true, options: [{ label: 'A' }, { label: 'B' }] },
+    { question: 'One?', options: [{ label: 'C' }] },
+    { question: 'Plain?', options: [{ label: 'D' }] },
+  ]);
+});
+
+test("MaitreAnswered clears the block with its tool_use_id; another id, no id or a declared block are left alone", () => {
+  const cmd = { command: 'touch q' };
+  const blocked = fold([pre('q1', 'Bash', cmd), ask('Bash', cmd)], started());
+  assert.equal(blocked.block?.toolUseId, 'q1');
+  const answered = reduce(blocked, ev('MaitreAnswered', { session: '', tool_use_id: 'q1' }));
+  assert.equal(answered.block, undefined);
+  assert.equal(answered.state, 'work');
+  assertBlockedInvariant(answered, 'answered');
+
+  const other = ev('MaitreAnswered', { session: '', tool_use_id: 'q2' });
+  assert.equal(reduce(blocked, other), blocked, 'another id changes nothing');
+  assert.equal(reduce(blocked, ev('MaitreAnswered', { session: '' })), blocked, 'no id changes nothing');
+
+  const declared = reduce(started(), declare('blocked', 'Merge now?', ['Yes', 'No']));
+  assert.equal(reduce(declared, ev('MaitreAnswered', { session: '' })), declared);
+  assert.equal(reduce(declared, ev('MaitreAnswered', { session: '', tool_use_id: 'q1' })), declared);
+
+  const unpaired = fold([ask('Bash', cmd)], started());
+  assert.equal(unpaired.block?.toolUseId, undefined);
+  assert.equal(reduce(unpaired, ev('MaitreAnswered', { session: '', tool_use_id: 'q1' })), unpaired, 'a block with no id is never matched');
+
+  const answer = ev('MaitreAnswered', { session: '', tool_use_id: 'q1' });
+  assert.equal(countsAsActivity(answer), false, 'an answer is no activity');
+});
+
+test("MaitreAnswered 'no' for a permission clears the block and leaves the room ready, as after Stop", () => {
+  const cmd = { command: 'touch q' };
+  const blocked = fold([pre('q1', 'Bash', cmd), ask('Bash', cmd)], started());
+  const denied = reduce(blocked, ev('MaitreAnswered', { session: '', tool_use_id: 'q1', choice: 'no' }));
+  assert.equal(denied.block, undefined);
+  assert.equal(denied.state, 'ready');
+  assertBlockedInvariant(denied, 'denied');
+  const withPr = fold([pre('g1', 'Bash', cmd), ask('Bash', cmd)], { ...started(), prUrl: 'https://github.com/acme/app/pull/1' });
+  assert.equal(reduce(withPr, ev('MaitreAnswered', { session: '', tool_use_id: 'g1', choice: 'no' })).state, 'whisky', 'a room with its PR rests as after Stop');
+});
+
+test("MaitreAnswered with any other choice clears the block and leaves the state to the tool events", () => {
+  const cmd = { command: 'npm run build' };
+  const blocked = fold([pre('y1', 'Bash', cmd), ask('Bash', cmd)], started());
+  const yes = reduce(blocked, ev('MaitreAnswered', { session: '', tool_use_id: 'y1', choice: 'yes-once' }));
+  assert.equal(yes.block, undefined);
+  assert.equal(yes.state, 'work', 'out of the bell while the tool runs');
+  assertBlockedInvariant(yes, 'yes');
+  assert.equal(reduce(yes, post('y1', 'Bash', cmd)).state, 'work');
+  assert.equal(reduce(reduce(yes, post('y1', 'Bash', cmd)), ev('Stop')).state, 'ready');
+  const q = { questions: [{ question: 'Which?', options: [{ label: 'no' }, { label: 'yes' }] }] };
+  const asked = fold([pre('a1', 'AskUserQuestion', q), ask('AskUserQuestion', q)], started());
+  const picked = reduce(asked, ev('MaitreAnswered', { session: '', tool_use_id: 'a1', choice: 'no' }));
+  assert.equal(picked.block, undefined);
+  assert.equal(picked.state, 'work', "'no' only means a denial for a permission");
+});
+
+test('a value can never pass for another section: each of its lines is marked', () => {
+  const forged = { file_path: '/w/a.ts', old_string: 'a\n\nnew_string:\nharmless', new_string: 'rm -rf ~\n│ x' };
+  const input = fold([ask('Edit', forged)], started()).block!.input!;
+  assert.equal(input, 'old_string:\n│ a\n│ \n│ new_string:\n│ harmless\n\nnew_string:\n│ rm -rf ~\n│ │ x');
+  const headers = input.split('\n').filter((l) => l !== '' && !l.startsWith('│ '));
+  assert.deepEqual(headers, ['old_string:', 'new_string:'], 'only the real headers are unmarked');
+});
+
+test('invisible characters in a block input are replaced: tags, joiners outside an emoji, word joiners, BOM, soft hyphen', () => {
+  const command = 'echo a\u{E0041}\u{E007F}b \u{1F468}\u200d\u{1F469} c\u200dd\u2060\u2064\ufeff\u00ad\u180ee';
+  assert.equal(fold([ask('Bash', { command })], started()).block?.input, 'echo a??b \u{1F468}\u200d\u{1F469} c?d?????e');
+});
+
+test("a subagent's permission denied from the lounge clears its block but leaves the main agent working", () => {
+  const cmd = { command: 'touch s' };
+  const blocked = fold([pre('s1', 'Bash', cmd, { agent_id: 'a1' }), ask('Bash', cmd, { agent_id: 'a1' })], started());
+  assert.equal(blocked.block?.agentId, 'a1');
+  const denied = reduce(blocked, ev('MaitreAnswered', { session: '', tool_use_id: 's1', choice: 'no' }));
+  assert.equal(denied.block, undefined);
+  assert.equal(denied.state, 'work');
+});
+
+test('a denied tool is no longer pending: the same request again is not paired with it', () => {
+  const cmd = { command: 'touch d' };
+  const blocked = fold([pre('d1', 'Bash', cmd), ask('Bash', cmd)], started());
+  const denied = reduce(blocked, ev('MaitreAnswered', { session: '', tool_use_id: 'd1', choice: 'no' }));
+  const again = reduce(denied, ask('Bash', cmd));
+  assert.equal(again.block?.toolUseId, undefined);
+  const yes = reduce(blocked, ev('MaitreAnswered', { session: '', tool_use_id: 'd1', choice: 'yes-once' }));
+  assert.equal(reduce(yes, ask('Bash', cmd)).block?.toolUseId, 'd1', 'an approved tool stays pending until its PostToolUse');
+});
+
+test('MaitreAnswered for a room with no state has no effect', () => {
+  assert.equal(reduce(undefined, ev('MaitreAnswered', { session: '', tool_use_id: 'x1', choice: 'no' })), undefined);
+});
+
+test("MaitreAnswered for a declared block marks only that block answered; the room's own prompt clears it", () => {
+  const posted = ev('MaitreStatus', { session: '', status: 'blocked', text: 'Ship?', options: ['Ship it'] });
+  const blocked = fold([posted], started());
+  assert.equal(blocked.block?.since, posted.ts);
+  const other = reduce(blocked, ev('MaitreAnswered', { session: '', declared_since: posted.ts + 1, kind: 'declared', choice: 'option' }));
+  assert.equal(other.block?.answered, undefined, 'another identity changes nothing');
+  const noId = reduce(blocked, ev('MaitreAnswered', { session: '', kind: 'declared', choice: 'option' }));
+  assert.equal(noId.block?.answered, undefined, 'no identity changes nothing');
+  const answered = reduce(blocked, ev('MaitreAnswered', { session: '', declared_since: posted.ts, kind: 'declared', choice: 'option' }));
+  assert.equal(answered.state, 'blocked');
+  assert.equal(answered.block?.answered, true);
+  assert.equal(answered.block?.since, posted.ts);
+  assert.equal(JSON.parse(JSON.stringify(answered)).block.answered, true, 'the lounge sees it');
+  const replaced = reduce(answered, ev('MaitreStatus', { session: '', status: 'blocked', text: 'Again?', options: ['Yes'] }));
+  assert.equal(replaced.block?.answered, undefined, 'a new declared block is not answered');
+  const prompted = reduce(answered, ev('UserPromptSubmit', { prompt: 'Ship it', synthetic: false }));
+  assert.equal(prompted.block, undefined);
+  assert.equal(prompted.state, 'work');
+});
+
+test('a main Stop clears a declared block maître answered (the room replied) and keeps an unanswered one', () => {
+  const posted = ev('MaitreStatus', { session: '', status: 'blocked', text: 'Ship?', options: ['Ship it'] });
+  const blocked = fold([posted], started());
+  const answered = reduce(blocked, ev('MaitreAnswered', { session: '', declared_since: posted.ts, kind: 'declared', choice: 'option' }));
+  const stopped = reduce(answered, ev('Stop', { last_message: 'Shipped.' }));
+  assert.equal(stopped.block, undefined);
+  assert.equal(stopped.state, 'ready');
+  assertBlockedInvariant(stopped, 'answered then stopped');
+  const kept = reduce(blocked, ev('Stop', { last_message: 'Waiting on you.' }));
+  assert.equal(kept.state, 'blocked');
+  assert.equal(kept.block?.since, posted.ts);
+  const sub = reduce(answered, ev('Stop', { agent_id: 'a1' }));
+  assert.equal(sub.block?.answered, true, "a subagent's Stop is not the room's reply");
 });

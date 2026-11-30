@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sendRequest, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
+import { sendRequest, sendAnswer, sendMessage, fetchConversation, answerTimeout, MESSAGE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
 import { t } from '../../lounge/js/i18n.js';
 
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -257,4 +257,124 @@ test('one wake at a time: Wake on another room while one wakes says so, the same
   assert.equal(wakes.waking, null);
   assert.deepEqual(await wakes.run('b'), { ok: true, lines: ['woke b'] });
   assert.deepEqual(calls, ['a', 'b']);
+});
+
+test('sendAnswer posts the answer to the room with the lounge headers and passes an ok through', async () => {
+  const f = fakeFetch(json(200, { kind: 'ok', lines: ['api: answered "Ship it"'] }));
+  const r = await sendAnswer('api', { toolUseId: 'tu1', choice: 'Ship it' }, f);
+  assert.deepEqual(r, { kind: 'ok', lines: ['api: answered "Ship it"'] });
+  const { url, init } = f.calls[0];
+  assert.equal(url, 'api/rooms/api/answer');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.credentials, 'same-origin');
+  assert.equal(init.headers['x-maitre-request'], '1');
+  assert.equal(init.headers['content-type'], 'application/json');
+  assert.deepEqual(JSON.parse(init.body), { toolUseId: 'tu1', choice: 'Ship it' });
+  await sendAnswer('a b', { blockSince: 5, text: 'hi' }, f);
+  assert.equal(f.calls[1].url, 'api/rooms/a%20b/answer');
+  const needs = await sendAnswer('api', { toolUseId: 'tu1', choice: 'no' }, fakeFetch(json(200, { kind: 'ok', lines: ['sent'], needsYou: true, open: true })));
+  assert.deepEqual(needs, { kind: 'ok', lines: ['sent'], needsYou: true, open: true });
+});
+
+test('sendAnswer: notSent keeps its lines and open, a 409 is moved, anything else is notSent with a line', async () => {
+  assert.deepEqual(await sendAnswer('api', { toolUseId: 't', choice: 'no' }, fakeFetch(json(200, { kind: 'notSent', lines: ['could not match the prompt on screen; answer in the tab'], needsYou: true, open: true }))),
+    { kind: 'notSent', lines: ['could not match the prompt on screen; answer in the tab'], needsYou: true, open: true });
+  assert.deepEqual(await sendAnswer('api', { toolUseId: 't', choice: 'no' }, fakeFetch(json(409, { kind: 'error', message: 'the room moved on; look again' }))),
+    { kind: 'moved', lines: ['the room moved on; look again'] });
+  assert.deepEqual(await sendAnswer('api', { toolUseId: 't', choice: 'no' }, fakeFetch({ ok: false, status: 409, json: async () => { throw new SyntaxError('x'); } })),
+    { kind: 'moved', lines: [t('panel.movedOn')] });
+  assert.deepEqual(await sendAnswer('api', { toolUseId: 't', choice: 'no' }, fakeFetch(json(404, { kind: 'error', message: 'no room named api' }))),
+    { kind: 'notSent', lines: ['no room named api'] });
+  assert.deepEqual(await sendAnswer('api', { toolUseId: 't', choice: 'no' }, async () => { throw new TypeError('Failed to fetch'); }, 'pt-BR'),
+    { kind: 'notSent', lines: [t('reception.offline', 'pt-BR')], unconfirmed: true }, 'the request may have reached the lounge');
+  assert.deepEqual(await sendAnswer('api', { toolUseId: 't', choice: 'no' }, fakeFetch(json(200, { kind: 'ok', lines: [1] }))),
+    { kind: 'notSent', lines: [t('reception.badReply', 'en', { status: 200 })] });
+  assert.deepEqual(await sendAnswer('api', { toolUseId: 't', choice: 'no' }, fakeFetch(json(200, { kind: 'ok', lines: ['x'], open: 'yes' }))),
+    { kind: 'ok', lines: ['x'] }, 'open only when true');
+});
+
+test('sendAnswer gives up after its timeout: a fetch that never answers is notSent', async () => {
+  const seen = [];
+  const hang = (url, init) => new Promise((_, reject) => {
+    seen.push(init.signal);
+    init.signal.addEventListener('abort', () => reject(init.signal.reason));
+  });
+  // AbortSignal.timeout does not hold the event loop open; this does, until the abort lands.
+  const keep = setTimeout(() => {}, 5000);
+  const r = await sendAnswer('api', { toolUseId: 't', choice: 'no' }, hang, 'en', { timeoutMs: 20 });
+  clearTimeout(keep);
+  assert.deepEqual(r, { kind: 'notSent', lines: [t('reception.offline')], unconfirmed: true });
+  assert.ok(seen[0] instanceof AbortSignal);
+  const f = fakeFetch(json(200, { kind: 'ok', lines: ['x'] }));
+  await sendAnswer('api', { toolUseId: 't', choice: 'no' }, f);
+  assert.ok(f.calls[0].init.signal instanceof AbortSignal, 'a timeout by default');
+  assert.equal(ANSWER_TIMEOUT_MS, 30000);
+});
+
+test('sendAnswer still sends, and still times out, on a browser without AbortSignal.timeout', async () => {
+  const own = Object.getOwnPropertyDescriptor(AbortSignal, 'timeout');
+  Object.defineProperty(AbortSignal, 'timeout', { value: undefined, configurable: true, writable: true });
+  try {
+    const f = fakeFetch(json(200, { kind: 'ok', lines: ['x'] }));
+    // A short timeout: the fallback's timer would otherwise hold the test process for 30 s.
+    assert.deepEqual(await sendAnswer('api', { toolUseId: 't', choice: 'no' }, f, 'en', { timeoutMs: 50 }), { kind: 'ok', lines: ['x'] });
+    assert.equal(f.calls.length, 1);
+    assert.ok(f.calls[0].init.signal instanceof AbortSignal);
+    const hang = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+    assert.deepEqual(await sendAnswer('api', { toolUseId: 't', choice: 'no' }, hang, 'en', { timeoutMs: 20 }),
+      { kind: 'notSent', lines: [t('reception.offline')], unconfirmed: true });
+  } finally {
+    Object.defineProperty(AbortSignal, 'timeout', own);
+  }
+});
+
+test('fetchConversation reads the room\'s turns with the lounge header, keeping only well-formed ones', async () => {
+  const f = fakeFetch(json(200, { turns: [{ who: 'user', text: 'hi' }, { who: 'assistant', text: 'hello' }, { who: 'system', text: 'x' }, { who: 'user', text: 3 }] }));
+  assert.deepEqual(await fetchConversation('a b', f), { ok: true, turns: [{ who: 'user', text: 'hi' }, { who: 'assistant', text: 'hello' }] });
+  const { url, init } = f.calls[0];
+  assert.equal(url, 'api/rooms/a%20b/conversation');
+  assert.equal(init.method, 'GET');
+  assert.equal(init.credentials, 'same-origin');
+  assert.equal(init.headers['x-maitre-request'], '1');
+  assert.equal(init.body, undefined);
+  assert.ok(init.signal instanceof AbortSignal);
+  assert.deepEqual(await fetchConversation('p', fakeFetch(json(404, { kind: 'error', message: 'no room named p' }))), { ok: false, message: 'no room named p' });
+  assert.deepEqual(await fetchConversation('p', fakeFetch(json(200, { turns: 'x' }))), { ok: false, message: t('reception.badReply', 'en', { status: 200 }) });
+  assert.deepEqual(await fetchConversation('p', async () => { throw new TypeError('Failed to fetch'); }, 'pt-BR'), { ok: false, message: t('reception.offline', 'pt-BR') });
+});
+
+test('sendMessage posts { text } to the room and answers like sendAnswer; a 409 is notSent, never moved', async () => {
+  const f = fakeFetch(json(200, { kind: 'ok', lines: ['sent to api'] }));
+  assert.deepEqual(await sendMessage('api', 'two\nlines', f), { kind: 'ok', lines: ['sent to api'] });
+  assert.equal(f.calls[0].url, 'api/rooms/api/message');
+  assert.equal(f.calls[0].init.method, 'POST');
+  assert.equal(f.calls[0].init.headers['x-maitre-request'], '1');
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { text: 'two\nlines' });
+  assert.ok(f.calls[0].init.signal instanceof AbortSignal);
+  assert.deepEqual(await sendMessage('api', 'x', fakeFetch(json(200, { kind: 'ok', lines: ['busy'], needsYou: true, open: true }))), { kind: 'ok', lines: ['busy'], needsYou: true, open: true });
+  assert.deepEqual(await sendMessage('api', 'x', fakeFetch(json(200, { kind: 'notSent', lines: ['p: a draft sits in its input box'], needsYou: true, open: true }))),
+    { kind: 'notSent', lines: ['p: a draft sits in its input box'], needsYou: true, open: true });
+  assert.deepEqual(await sendMessage('api', 'x', fakeFetch(json(409, { kind: 'error', message: 'conflict' }))), { kind: 'notSent', lines: ['conflict'] });
+  assert.deepEqual(await sendMessage('api', 'x', fakeFetch(json(400, { kind: 'error', message: 'the text is too long' }))), { kind: 'notSent', lines: ['the text is too long'] });
+  assert.deepEqual(await sendMessage('api', 'x', async () => { throw new TypeError('Failed to fetch'); }), { kind: 'notSent', lines: [t('reception.offline')], unconfirmed: true });
+  const hang = (url, init) => new Promise((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
+  const keep = setTimeout(() => {}, 5000);
+  assert.deepEqual(await sendMessage('api', 'x', hang, 'en', { timeoutMs: 20 }), { kind: 'notSent', lines: [t('reception.offline')], unconfirmed: true });
+  clearTimeout(keep);
+});
+
+test('a message, and a declared answer typed as one, wait 75 s for the lounge; a hook answer keeps 30 s', async () => {
+  assert.equal(MESSAGE_TIMEOUT_MS, 75000);
+  assert.deepEqual(answerTimeout({ blockSince: 5, choice: 'Ship it' }), { timeoutMs: MESSAGE_TIMEOUT_MS });
+  assert.deepEqual(answerTimeout({ toolUseId: 't', choice: 'no' }), { timeoutMs: ANSWER_TIMEOUT_MS });
+  const own = Object.getOwnPropertyDescriptor(AbortSignal, 'timeout');
+  const asked = [];
+  Object.defineProperty(AbortSignal, 'timeout', { value: ms => { asked.push(ms); return new AbortController().signal; }, configurable: true, writable: true });
+  try {
+    await sendMessage('api', 'x', fakeFetch(json(200, { kind: 'ok', lines: ['sent'] })));
+    await sendAnswer('api', { toolUseId: 't', choice: 'no' }, fakeFetch(json(200, { kind: 'ok', lines: ['sent'] })));
+  } finally {
+    Object.defineProperty(AbortSignal, 'timeout', own);
+  }
+  assert.deepEqual(asked, [75000, 30000]);
 });

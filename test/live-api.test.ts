@@ -6,6 +6,7 @@ import { request, type ClientRequest, type IncomingMessage } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { roomActivity } from '../src/activity.js';
 import type { HookLine } from '../src/events.js';
 import { EventTail } from '../src/event-tail.js';
 import { LiveRooms, liveRoutes } from '../src/live-api.js';
@@ -204,7 +205,7 @@ test('LiveRooms: emits changes, emits exit once, omits exit rooms from the snaps
   assert.equal(seen.length, 2, 'a stale-session event changes nothing and is not emitted');
 
   const exited = rooms.apply(ev('SessionEnd'));
-  assert.equal(exited.state, 'exit');
+  assert.equal(exited?.state, 'exit');
   rooms.apply(ev('SessionEnd'));
   rooms.apply(ev('MaitreExit', { session: '' }));
   assert.deepEqual(
@@ -419,6 +420,50 @@ test('LiveRooms: a registered room carries project and branch, and the registry 
   assert.equal(by.plain?.model, 'opus');
   assert.equal(JSON.stringify(by.none), JSON.stringify(fold([JSON.stringify(START('none'))])), 'no registry: unchanged');
   assert.equal(seen.find((r) => r.room === 'r1')?.project, 'backend', 'SSE room events are enriched too');
+});
+
+test('LiveRooms: only a room maître opened, still open, is sent as registered', () => {
+  const home = tmp('maitre-live-reg-');
+  const env = { MAITRE_HOME: home };
+  writeRoomRecord({ ...REC }, env);
+  writeRoomRecord({ ...REC, room: 'gone', closedAt: 5, closedBy: 'user' }, env);
+  mkdirSync(roomDir('odd', env), { recursive: true });
+  writeFileSync(join(roomDir('odd', env), 'room.json'), JSON.stringify({ project: 'backend' }));
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  const seen: RoomState[] = [];
+  rooms.on((r) => seen.push(r));
+  // 'gone' runs again by hand under the old name, after its close; 'none' was never opened by maître.
+  for (const room of ['r1', 'gone', 'odd', 'none']) rooms.apply({ ...START(room), ts: 10 });
+  const by = Object.fromEntries(rooms.snapshot().map((r) => [r.room, r]));
+  assert.equal(by.r1?.registered, true);
+  assert.equal(seen.find((r) => r.room === 'r1')?.registered, true, 'on the SSE events too');
+  for (const room of ['gone', 'odd', 'none']) assert.equal(by[room]?.registered, undefined, room);
+});
+
+test('LiveRooms: a block holding hidden or bidi characters is sent filtered and marked hidden; a plain one as it is', () => {
+  const home = tmp('maitre-live-hidden-');
+  const env = { MAITRE_HOME: home };
+  const ask = (room: string, options: { label: string; description?: string }[], question = 'Pick one') => {
+    const input = { questions: [{ question, options }] };
+    rooms.apply({ ...START(room), ts: 1 });
+    rooms.apply({ v: 1, ts: 2, room, session: 's', event: 'PreToolUse', tool: 'AskUserQuestion', tool_use_id: `t-${room}`, input });
+    rooms.apply({ v: 1, ts: 3, room, session: 's', event: 'PermissionRequest', tool: 'AskUserQuestion', input });
+  };
+  const rooms = new LiveRooms(env);
+  ask('plain', [{ label: 'Red ❤️', description: 'warm' }, { label: 'Blue' }]);
+  ask('label', [{ label: 'Red' }, { label: '\u202edeR' }]);
+  ask('desc', [{ label: 'Red', description: 'wa\u200brm' }, { label: 'Blue' }]);
+  ask('question', [{ label: 'Red' }, { label: 'Blue' }], 'Pick\u2066 one');
+  const by = Object.fromEntries(rooms.snapshot().map((r) => [r.room, r.block!]));
+  assert.equal(by.plain!.hidden, undefined);
+  assert.deepEqual(by.plain!.questions, [{ question: 'Pick one', options: [{ label: 'Red ❤️', description: 'warm' }, { label: 'Blue' }] }], 'a plain block is sent as it is');
+  assert.equal(by.label!.hidden, true);
+  assert.deepEqual(by.label!.questions![0]!.options.map((o) => o.label), ['Red', '?deR']);
+  assert.equal(by.desc!.hidden, true);
+  assert.equal(by.desc!.questions![0]!.options[0]!.description, 'wa?rm');
+  assert.equal(by.question!.hidden, true);
+  assert.equal(by.question!.questions![0]!.question, 'Pick? one');
+  assert.equal(by.question!.detail, 'Pick? one', 'the detail is filtered too');
 });
 
 test('LiveRooms: the reducer model wins over the registry once known', () => {
@@ -1145,6 +1190,96 @@ test('LiveRooms: a registered room whose record lands within the grace never pas
   assert.equal(JSON.parse(readFileSync(join(env.MAITRE_HOME, 'state', 'floors.json'), 'utf8')).scratch, undefined, 'no scratch number');
 });
 
+test('LiveRooms: a reopened name whose old record is still closed on disk is starting, not hand-run, until its new record lands', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
+  const clock = [1_000];
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => clock[0]! });
+  writeRoomRecord({ ...REC, closedAt: 500, closedBy: 'janitor' }, env);
+  const wire: RoomState[] = [];
+  rooms.on((r) => wire.push(r));
+  rooms.apply(at('r1', 'SessionStart', 1_000, { session: 's2' }));
+  rooms.refresh();
+  clock[0] = 9_000;
+  rooms.refresh();
+  const starting = rooms.snapshot().find((r) => r.room === 'r1')!;
+  assert.equal(starting.kind, undefined, 'still starting: no floor, no hand-run');
+  assert.equal(starting.registered, undefined);
+  assert.equal(starting.project, undefined, "not the old opening's project");
+  assert.ok(wire.every((r) => r.kind === undefined), `kinds sent: ${wire.map((r) => r.kind)}`);
+  // The new opening writes its record over the closed one.
+  writeRoomRecord({ ...REC }, env);
+  rooms.refresh();
+  const opened = rooms.snapshot().find((r) => r.room === 'r1')!;
+  assert.equal(opened.registered, true);
+  assert.equal(opened.kind, 'code');
+});
+
+test('LiveRooms: a reopened name keeps the grace of its reopen when the closed record goes away, and gets a fresh one when its new record does', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
+  const clock = [1_000];
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => clock[0]! });
+  writeRoomRecord({ ...REC, closedAt: 500, closedBy: 'janitor' }, env);
+  rooms.apply(at('r1', 'SessionStart', 1_000, { session: 's2' }));
+  clock[0] = 5_000;
+  rooms.refresh();
+  rmSync(join(roomDir('r1', env), 'room.json'));
+  clock[0] = 10_999;
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.kind, undefined);
+  clock[0] = 11_000;
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.kind, 'scratch', 'counted from the reopen, not from when the closed record went away');
+  writeRoomRecord({ ...REC }, env);
+  clock[0] = 50_000;
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.registered, true);
+  rmSync(join(roomDir('r1', env), 'room.json'));
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.kind, undefined, 'its own record gone: a fresh grace');
+  clock[0] = 60_000;
+  rooms.refresh();
+  assert.equal(rooms.snapshot()[0]?.kind, 'scratch');
+});
+
+test('LiveRooms: a name reopened after a close this lounge saw, with no exit line, is starting again', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
+  const clock = [1_000];
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => clock[0]! });
+  writeRoomRecord({ ...REC }, env);
+  rooms.apply(at('r1', 'SessionStart', 1_000));
+  rooms.apply(at('r1', 'Stop', 5_000));
+  // Closed with its Claude killed hard, or across a reboot: no exit line.
+  writeRoomRecord({ ...REC, closedAt: 60_000, closedBy: 'janitor' }, env);
+  clock[0] = 60_000;
+  rooms.refresh();
+  assert.deepEqual(rooms.snapshot(), []);
+  clock[0] = 100_000;
+  rooms.apply(at('r1', 'MaitreStatus', 100_000, { status: 'blocked', text: 'starting', options: [], starting: true }));
+  clock[0] = 102_000;
+  rooms.apply(at('r1', 'SessionStart', 102_000, { session: 's2' }));
+  clock[0] = 105_000;
+  const starting = rooms.snapshot().find((r) => r.room === 'r1')!;
+  assert.equal(starting.kind, undefined, 'its grace counts from the new opening');
+  assert.equal(starting.registered, undefined);
+  writeRoomRecord({ ...REC }, env);
+  const opened = rooms.snapshot().find((r) => r.room === 'r1')!;
+  assert.equal(opened.registered, true);
+  assert.equal(opened.kind, 'code');
+});
+
+test('LiveRooms: a name run by hand over a closed record is placed once the grace ends, still unregistered', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-reopen-') };
+  const clock = [1_000];
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => clock[0]! });
+  writeRoomRecord({ ...REC, closedAt: 500, closedBy: 'user' }, env);
+  rooms.apply(at('r1', 'SessionStart', 1_000, { session: 's2' }));
+  assert.equal(rooms.snapshot()[0]!.kind, undefined);
+  clock[0] = 11_000;
+  const placed = rooms.snapshot()[0]!;
+  assert.notEqual(placed.kind, undefined);
+  assert.equal(placed.registered, undefined);
+});
+
 test('LiveRooms: replaying rooms that already ended mints no floor for them', () => {
   const env = { MAITRE_HOME: tmp('maitre-live-floors-') };
   writeRoomRecord(onFloor('old', 'docs'), env);
@@ -1233,4 +1368,59 @@ test('/api/events: the snapshot carries floors, and a floors event follows when 
     for (const c of clients) c.close();
     await d.stop();
   }
+});
+
+test('LiveRooms: a permission block goes on the wire with its input and truncated flag; MaitreAnswered clears it and is no activity', () => {
+  const rooms = new LiveRooms({ MAITRE_HOME: tmp('maitre-live-') });
+  const sent: RoomState[] = [];
+  rooms.on((r) => sent.push(JSON.parse(JSON.stringify(r)) as RoomState));
+  const command = `rm -rf build\n${'x'.repeat(5000)}`;
+  rooms.apply({ v: 1, ts: 1, room: 'a', session: 's', event: 'SessionStart' });
+  rooms.apply({ v: 1, ts: 2, room: 'a', session: 's', event: 'PreToolUse', tool: 'Bash', tool_use_id: 'u1', input: { command } });
+  rooms.apply({ v: 1, ts: 3, room: 'a', session: 's', event: 'PermissionRequest', tool: 'Bash', input: { command } });
+  const block = sent.at(-1)!.block!;
+  assert.equal(block.input, command.slice(0, 4096));
+  assert.equal(block.truncated, true);
+  assert.equal(block.toolUseId, 'u1');
+  const before = sent.length;
+  rooms.apply({ v: 1, ts: 4, room: 'a', session: '', event: 'MaitreAnswered', tool_use_id: 'u2' });
+  assert.equal(sent.length, before, 'another id sends nothing');
+  rooms.apply({ v: 1, ts: 5, room: 'a', session: '', event: 'MaitreAnswered', tool_use_id: 'u1' });
+  assert.equal(sent.at(-1)!.block, undefined);
+  assert.equal(sent.at(-1)!.state, 'work');
+
+  const home = tmp('maitre-live-');
+  writeRoom(home, 'b', [
+    JSON.stringify({ v: 1, ts: 10, room: 'b', session: 's', event: 'Stop' }),
+    JSON.stringify({ v: 1, ts: 20, room: 'b', session: '', event: 'MaitreAnswered', tool_use_id: 'u1' }),
+  ]);
+  assert.equal(roomActivity('b', { MAITRE_HOME: home }).lastEventAt, 10);
+});
+
+test('LiveRooms: a MaitreAnswered line for a room it has never seen sends nothing and adds no room', () => {
+  const rooms = new LiveRooms({ MAITRE_HOME: tmp('maitre-live-') });
+  const sent: RoomState[] = [];
+  rooms.on((r) => sent.push(r));
+  rooms.apply({ v: 1, ts: 1, room: 'ghost', session: '', event: 'MaitreAnswered', tool_use_id: 'x1', choice: 'no' });
+  assert.deepEqual(sent, []);
+  assert.deepEqual(rooms.snapshot(), []);
+});
+
+test("LiveRooms: maître's own starting note is marked on the wire, a room's own declared block is not", () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-own-note-') };
+  writeRoomRecord({ ...REC }, env);
+  writeRoomRecord({ ...REC, room: 'r2' }, env);
+  const rooms = new LiveRooms(env);
+  const told: RoomState[] = [];
+  rooms.on((r) => told.push(JSON.parse(JSON.stringify(r)) as RoomState));
+  rooms.apply(at('r1', 'SessionStart', 10));
+  rooms.apply(at('r1', 'MaitreStatus', 20, { session: '', status: 'blocked', text: 'Room is still starting — check its tab', options: [], starting: true }));
+  assert.equal(told.filter((r) => r.room === 'r1').at(-1)?.block?.starting, true, 'the live event carries it too');
+  rooms.apply(at('r2', 'SessionStart', 10));
+  rooms.apply(at('r2', 'MaitreStatus', 20, { session: '', status: 'blocked', text: 'Which env?', options: [] }));
+  const wire = JSON.parse(JSON.stringify(rooms.snapshot())) as RoomState[];
+  assert.equal(wire.find((r) => r.room === 'r1')?.block?.starting, true);
+  assert.equal(wire.find((r) => r.room === 'r2')?.block?.starting, undefined);
+  rooms.apply(at('r1', 'MaitreStatus', 30, { session: '', status: 'blocked', text: 'Ship?', options: ['Yes'] }));
+  assert.equal(rooms.snapshot().find((r) => r.room === 'r1')?.block?.starting, undefined, 'the room took over');
 });

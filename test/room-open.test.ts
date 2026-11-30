@@ -11,7 +11,7 @@ import { readPr, writePr } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
 import { closeRoom } from '../src/janitor.js';
 import { closingFile, releaseClosing, takeClosing } from '../src/closing.js';
-import { BRIEF_HEADER, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
+import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
@@ -438,11 +438,15 @@ test('an input box captured as herdr gives it (ANSI, wrapped, status lines below
 
 test("text in the input box that maître did not type never gets an Enter: the request is reported unsent", async () => {
   await openScratch();
+  // A draft before typing stops the delivery; this one shows up once the text was typed.
+  const later = `${sb.stateFile}.draft`;
   const st = sb.state();
   st.panes['w1:p1']!.screen = `${'─'.repeat(40)}\n❯\u00a0my own draft\n${'─'.repeat(40)}\n`;
-  sb.setState(st);
+  writeFileSync(later, JSON.stringify(st));
+  process.env.FAKE_HERDR_THEN_agent_prompt = JSON.stringify([later, sb.stateFile]);
   process.env.FAKE_HERDR_PROMPT_HOOK = '0';
   assert.deepEqual(await deliverToRoom('x', 'check the logout too', process.env, { confirmMs: 300 }), { result: 'unsent', busy: false });
+  assert.match(sb.state().panes['w1:p1']!.screen ?? '', /my own draft/);
   assert.deepEqual(enters(), []);
 });
 
@@ -548,6 +552,92 @@ test('a close that takes the marker after the first check, before the typing, st
   }
 });
 
+const DRAFT_SCREEN = `${'─'.repeat(40)}\n❯\u00a0my own draft\n${'─'.repeat(40)}\n`;
+
+test('a draft in the input box, or a box that cannot be found, stops a delivery before anything is typed', async () => {
+  await openScratch();
+  for (const [screen, reason] of [[DRAFT_SCREEN, 'unsent text in its input'], ['$ \n', 'could not find its input line']] as const) {
+    const st = sb.state();
+    st.panes['w1:p1']!.screen = screen;
+    sb.setState(st);
+    let typed = false;
+    await assert.rejects(deliverToRoom('x', 'hello', process.env, { confirmMs: 300, boxWaitMs: 300, typed: () => (typed = true) }), (err: unknown) => {
+      assert.ok(err instanceof DraftInBox, String(err));
+      assert.equal(err.reason, reason);
+      return true;
+    });
+    assert.equal(typed, false);
+    assert.deepEqual(herdrCalls('agent', 'prompt'), [], screen);
+  }
+});
+
+test('a box not drawn yet (right after a wake) is read again until it shows, and the request is delivered', async () => {
+  await openScratch();
+  const st = sb.state();
+  st.panes['w1:p1']!.screen = 'Resuming the session…\n';
+  sb.setState(st);
+  const later = `${sb.stateFile}.box`;
+  const drawn = sb.state();
+  delete drawn.panes['w1:p1']!.screen;
+  writeFileSync(later, JSON.stringify(drawn));
+  process.env.FAKE_HERDR_THEN_pane_read = JSON.stringify([later, sb.stateFile]);
+  assert.deepEqual(await deliverToRoom('x', 'hello', process.env, { confirmMs: 300, woken: true }), { result: 'delivered', busy: false });
+  assert.ok(sb.calls().filter((c) => c[0] === 'pane' && c[1] === 'read').length >= 2, 'read again');
+  assert.deepEqual(herdrCalls('agent', 'prompt').map((c) => c[3]), ['hello']);
+});
+
+test('a real draft is refused at once, never waited on', async () => {
+  await openScratch();
+  const st = sb.state();
+  st.panes['w1:p1']!.screen = DRAFT_SCREEN;
+  sb.setState(st);
+  const t0 = Date.now();
+  await assert.rejects(deliverToRoom('x', 'hello', process.env, { confirmMs: 300, boxWaitMs: 5_000 }), DraftInBox);
+  assert.ok(Date.now() - t0 < 2_000, `${Date.now() - t0} ms`);
+  assert.equal(sb.calls().filter((c) => c[0] === 'pane' && c[1] === 'read').length, 1);
+});
+
+test('the draft check is the last look before typing: a draft that shows up after the probe still stops it', async () => {
+  await openScratch();
+  const later = `${sb.stateFile}.draft`;
+  const st = sb.state();
+  st.panes['w1:p1']!.screen = DRAFT_SCREEN;
+  writeFileSync(later, JSON.stringify(st));
+  process.env.FAKE_HERDR_THEN_agent_get = JSON.stringify([later, sb.stateFile]);
+  await assert.rejects(deliverToRoom('x', 'hello', process.env, { confirmMs: 300 }), DraftInBox);
+  assert.deepEqual(herdrCalls('agent', 'prompt'), []);
+});
+
+test("a caller's own last check (beforeTyping) that fails stops the delivery before typing", async () => {
+  await openScratch();
+  let typed = false;
+  await assert.rejects(deliverToRoom('x', 'hello', process.env, { confirmMs: 300, beforeTyping: () => false, typed: () => (typed = true) }), StaleDelivery);
+  assert.equal(typed, false);
+  assert.deepEqual(herdrCalls('agent', 'prompt'), []);
+  assert.deepEqual(await deliverToRoom('x', 'hello', process.env, { confirmMs: 300, beforeTyping: () => true }), { result: 'delivered', busy: false });
+});
+
+test('two deliveries to one room never interleave: the second waits for the first, or is refused as busy', async () => {
+  await openScratch();
+  process.env.FAKE_HERDR_PROMPT_HOOK = '0';
+  let promptsWhenFirstEnded = -1;
+  const first = deliverToRoom('x', 'first', process.env, { confirmMs: 600 }).then((r) => {
+    promptsWhenFirstEnded = herdrCalls('agent', 'prompt').length;
+    return r;
+  });
+  const second = deliverToRoom('x', 'second', process.env, { confirmMs: 300, lockWaitMs: 20_000 });
+  const busy = deliverToRoom('x', 'third', process.env, { confirmMs: 300, lockWaitMs: 50 });
+  await assert.rejects(busy, (err: unknown) => {
+    assert.ok(err instanceof DeliveryBusy, String(err));
+    assert.equal(err.message, 'x: another message to it is on its way; try again in a moment');
+    return true;
+  });
+  assert.equal((await first).result, 'unsent');
+  assert.equal(promptsWhenFirstEnded, 1, 'the second was not typed while the first was still being confirmed');
+  assert.equal((await second).result, 'unsent');
+  assert.deepEqual(herdrCalls('agent', 'prompt').map((c) => c[3]), ['first', 'second']);
+});
+
 test('room send to a room whose record is not an object says so, instead of a TypeError', async () => {
   mkdirSync(roomDir('x'), { recursive: true });
   writeFileSync(join(roomDir('x'), 'room.json'), 'null');
@@ -600,6 +690,14 @@ test('promptMatches ignores Claude Code\'s pasted-content wrapper on the stored 
   assert.ok(!promptMatches('\n\n<pasted_content id="3999">\nsomething else entirely, not the message\n</pasted_content id="3999">', sent));
   assert.equal(unwrapPasted('look:\n\n<pasted_content id="1">\nA\nB\n</pasted_content id="1">\n'), 'look:\n\nA\nB');
   assert.equal(unwrapPasted('  plain\n'), '  plain\n', 'text without a wrapper is untouched');
+  const hex = `Reply with only the word ok. ${'Padding sentence, ignore it. '.repeat(40)}`;
+  assert.ok(promptMatches(`\n\n<pasted_content id="67d3">\n${hex.slice(0, 250)}…`, hex), 'hex id, clipped by the hook');
+  assert.ok(promptMatches(`\n\n<pasted_content id="67d3">\n${hex}\n</pasted_content id="67d3">\n`, hex), 'hex id, whole prompt');
+  assert.equal(unwrapPasted('\n\n<pasted_content id="67d3">\nA\nB\n</pasted_content id="67d3">\n'), 'A\nB');
+  for (const id of ['ABC1', 'a_b', 'x-y-9']) {
+    assert.equal(unwrapPasted(`<pasted_content id="${id}">\nA\n</pasted_content id="${id}">`), 'A', id);
+  }
+  assert.equal(unwrapPasted('<other id="1">\nA'), '<other id="1">\nA', 'only the pasted_content wrapper is stripped');
 });
 
 test('a detected agent with status unknown is still running', async () => {
@@ -718,6 +816,18 @@ test('maitre room open takes the brief from a file, and room send to a blocked r
   assert.equal(r.stderr, 'maitre: room x is waiting on you — answer it in its tab\n');
 });
 
+test('maitre room send over a draft in the input box exits 1 with one line and types nothing', () => {
+  const open = cli(['room', 'open', 'x', '--model', 'sonnet', '--task', 'change', '--brief', 'b']);
+  assert.equal(open.status, 0, open.stderr);
+  const s = sb.state();
+  s.panes['w1:p1'].screen = DRAFT_SCREEN;
+  sb.setState(s);
+  const r = cli(['room', 'send', 'x', 'hi']);
+  assert.equal(r.status, 1);
+  assert.equal(r.stderr, 'maitre: x: a draft sits in its input box; send or clear it in its tab\n');
+  assert.deepEqual(herdrCalls('agent', 'prompt').filter((c) => c[3] === 'hi'), []);
+});
+
 test('maitre room send to a busy room says it will see it during this turn', () => {
   const open = cli(['room', 'open', 'x', '--model', 'sonnet', '--task', 'change', '--brief', 'b']);
   assert.equal(open.status, 0, open.stderr);
@@ -788,12 +898,26 @@ test('inputText: spaces are text: a box holding only spaces is a draft, only the
   assert.equal(inputText(boxed('❯\u00a0', '')), '\n', 'an empty second line is a newline typed');
 });
 
-test('inputText: dim text is dropped only when it is the placeholder alone; other dim content is a draft', () => {
+test('inputText: a box all dim is the placeholder or a grey suggestion, empty; any plain character, or a pasted or image chip, is a draft', () => {
   assert.equal(inputText(boxed(`❯\u00a0${ESC}[2mTry "fix the tests"${ESC}[0m`)), '');
+  assert.equal(inputText(boxed(`❯\u00a0${ESC}[2mwhat's in hello.txt?${ESC}[0m`)), '');
+  assert.equal(inputText(boxed(`❯\u00a0${ESC}[2mTry "fix the tests"${ESC}[0m`, `${ESC}[2mmore${ESC}[0m`)), '');
   assert.equal(inputText(boxed(`❯\u00a0${ESC}[2m[Pasted text #1 +3 lines]${ESC}[0m`)), '[Pasted text #1 +3 lines]');
   assert.equal(inputText(boxed(`❯\u00a0${ESC}[2m[Image #1]${ESC}[0m`)), '[Image #1]');
+  assert.equal(inputText(boxed(`❯\u00a0${ESC}[2mlook at ${ESC}[0m`, `${ESC}[2m[Image #2]${ESC}[0m`)), 'look at \n[Image #2]');
+  for (const chip of ['[Pasted image #1]', '[Pasted text]', '[Image]', '[Image: shot.png]', '[Some other chip]', '[]']) {
+    assert.equal(inputText(boxed(`❯\u00a0${ESC}[2m${chip}${ESC}[0m`)), chip, chip);
+  }
   assert.equal(inputText(boxed(`❯\u00a0${ESC}[2mTry "fix the tests"${ESC}[0m and more`)), 'Try "fix the tests" and more');
-  assert.equal(inputText(boxed(`❯\u00a0${ESC}[2mTry "fix the tests"${ESC}[0m`, `${ESC}[2mmore${ESC}[0m`)), 'Try "fix the tests"\nmore');
+  assert.equal(inputText(boxed(`❯\u00a0what${ESC}[2m's in hello.txt?${ESC}[0m`)), "what's in hello.txt?", 'typed text with a dim tail');
+  assert.equal(inputText(boxed(`❯\u00a0${ESC}[2mwhat's in${ESC}[0m `)), "what's in ", 'a plain space after the dim text');
+});
+
+test("inputText on Claude Code's real idle screens: the grey suggestion is empty, the same words typed are a draft", () => {
+  const screen = (name: string) => readFileSync(join(ROOT, 'test', 'fixtures', 'prompts', `${name}.ansi`), 'utf8');
+  assert.equal(inputText(screen('idle-suggestion')), '');
+  assert.equal(inputText(screen('idle-placeholder')), '');
+  assert.equal(inputText(screen('idle-typed')), "what's in hello.txt?");
 });
 
 test('inputText: only the bottom pair of rules is the box: a rule typed in a draft, or a box without ❯, never falls back', () => {
@@ -893,4 +1017,11 @@ test('room list shows a PR notice, filtered and clipped, until the room\'s next 
   assert.match(rows.a!, /^coffee; PR review: New comment from \?rev x+…$/);
   assert.ok(rows.a!.length < 140, rows.a);
   assert.equal(rows.b, 'work', 'read: a real prompt after it');
+});
+
+test('the two PASTED patterns (room-open and the hook copy) stay identical', () => {
+  const pattern = (file: string) => /const PASTED = (\/.*\/g);/.exec(readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8'))?.[1];
+  const src = pattern('../../src/room-open.ts');
+  assert.ok(src);
+  assert.equal(pattern('../../hooks/requests.mjs'), src);
 });

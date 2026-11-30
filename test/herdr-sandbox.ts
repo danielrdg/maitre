@@ -6,10 +6,17 @@ import { fileURLToPath } from 'node:url';
 const FAKE = fileURLToPath(new URL('../../test/fixtures/fake-herdr.mjs', import.meta.url));
 const FAKE_KEYS = /^FAKE_HERDR_|^MAITRE_/;
 
+// What one `agent send-keys` (keyed by its keys, space-joined) or any `pane send-text` (key 'text') does to a pane.
+export interface FakeReact {
+  agent?: string;
+  screen?: string;
+  hook?: Record<string, unknown>;
+}
+
 export interface FakeState {
   next: number;
   workspaces: Record<string, { label: string; cwd?: string; env?: Record<string, string> }>;
-  panes: Record<string, { ws: string; agent: string; trust?: boolean; screen?: string; ran?: string[] }>;
+  panes: Record<string, { ws: string; agent: string; trust?: boolean; screen?: string; ran?: string[]; react?: Record<string, FakeReact> }>;
 }
 
 export interface HerdrSandbox {

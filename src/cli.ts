@@ -6,6 +6,7 @@ import { VERSION } from './version.js';
 import { EventTail } from './event-tail.js';
 import { LiveRooms, liveRoutes } from './live-api.js';
 import { startTicks, type Ticks } from './lounge-ticks.js';
+import { blockNotifier, type BlockNotifier } from './notify.js';
 import { ReceptionQueue, receptionRoutes } from './lounge-reception.js';
 import { claimLounge, liveLounge, loungeToken, releaseLounge } from './lounge-file.js';
 import { startLoungeServer, TicketStore } from './lounge-server.js';
@@ -502,15 +503,17 @@ export async function main(argv: string[]): Promise<void> {
   tail?.start();
   const unwatch = rooms?.watch();
   let ticks: Ticks | undefined;
+  let notes: BlockNotifier | undefined;
   let stopping = false;
   // A tick in flight finishes first: a close cut by the exit would be resumed later from its marker.
   const stop = () => {
     // A second signal: the user does not want to wait for the tick.
     if (stopping) process.exit(0);
     stopping = true;
+    notes?.stop();
     void (async () => {
       // Not forever: a tick stuck on a call that never returns must not keep the service from stopping.
-      await Promise.race([ticks?.stop(), new Promise((r) => setTimeout(r, STOP_WAIT_MS).unref())]);
+      await Promise.race([Promise.all([ticks?.stop(), notes?.idle()]), new Promise((r) => setTimeout(r, STOP_WAIT_MS).unref())]);
       unwatch?.();
       tail?.stop();
       if (live) releaseLounge();
@@ -536,5 +539,13 @@ export async function main(argv: string[]): Promise<void> {
     ticks = t;
     // After the replay above, so only changes from here on wake the doorman.
     rooms.on((room) => t.roomUpdate(room));
+    // The lounge has no page for one room: its button opens the lounge.
+    notes = blockNotifier(process.env, {
+      open: (denv) => {
+        const lang = uiLang(process.env);
+        openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${lang === 'en' ? '' : `&lang=${lang}`}`, denv);
+      },
+    });
+    notes.watch(rooms);
   }
 }

@@ -95,6 +95,28 @@ To pick a different model for a task type, put it in `$MAITRE_HOME/config.json`:
 
 The override is read entry by entry, on top of `config/routing.json`: a type you leave out keeps the shipped model. An unknown task type or model is ignored with a warning, and a `routing` or `models` of the wrong shape, or a `config.json` that cannot be read, gives one warning and the shipped table. A missing section is silent. A request already queued keeps the model it was routed with. Nothing writes either file, and `maitre stats` prints the table in force with where each model comes from. Inside a room, Claude can hand reading to a `reader` subagent on Haiku and research to an `explorer` on Sonnet.
 
+To have `maitre stats` suggest changes to the table, turn on `routing.learn` (off by default):
+
+```json
+{"routing": {"learn": true}}
+```
+
+`maitre stats` then adds a `Suggestions` section with one line per task type, either a suggestion or the reason there is none. It counts only routed rooms closed in the last 90 days (whatever `--days` says), on the model the table now gives that type; hand-opened rooms and your own sessions never count. A type goes up a model when at least 8 of its PRs were settled and under 60% merged. It goes one model down, as an experiment, when at least 15 were settled, 90% or more merged, none of the newest 10 closed unmerged and fewer than 25% of its code rooms ended without a PR; it is not suggested when the cheaper model's own record in that window would send it back up. The thresholds are provisional until there is real data. When there is a suggestion, `maitre stats` also prints the whole `routing` section with it applied, ready to paste into `$MAITRE_HOME/config.json`:
+
+```
+  To apply, replace the "routing" section of $MAITRE_HOME/config.json with:
+  {
+    "routing": {
+      "learn": true,
+      "models": {
+        "change": "opus"
+      }
+    }
+  }
+```
+
+You apply it by hand: nothing writes `config.json` or `config/routing.json`, and the router never sees any of it. A `learn` that is not `true` or `false` is off, with a warning in `maitre stats` only.
+
 **Where the work happens.** A room for a project gets a git worktree at `$MAITRE_HOME/worktrees/<project>/<room>`, on a new branch `maitre/<room>` cut from `origin/<base>` after a `git fetch`, from your local clone (nothing is cloned). A request without a project gets a scratch folder at `$MAITRE_HOME/scratch/<room>`. Each room is a herdr tab named `<project> / <room>` running your own Claude Code with `--permission-mode auto`, so your skills and global rules work there. Walk into the tab to talk to it. Follow-ups typed at the reception go to the room that has the topic; a room that is waiting on you (a permission or a question) is not interrupted, and the reception tells you to answer it in its tab (or [from the lounge](#answering-from-the-lounge-works-today)). From any terminal, `maitre room send <room> "<text>"` does the same.
 
 **Closing a room.** Tell the reception "close fix-login", or run `maitre room close fix-login`: it writes the room's minutes (it prints "writing the minutes…"; the Haiku call takes up to a minute), then an idle room gets `/exit`, then the tab closes. A room that is still working is closed mid-turn: the tab closes and that turn is cut off, so wait for it to finish if you want its result. A room closed by hand keeps its worktree, its branch and its scratch folder, and opening a room with the same name later reuses them and says so; remove a worktree by hand from your clone when you are done with it (`git worktree remove <path>`). On a queued room, `maitre room close` takes it off the sidewalk (or out of the failed list) instead. If a room's Claude dies or herdr restarts, `maitre room list` shows the room as `not running` (and as `parked — wake: maitre room wake <room>` when its session is known), and the next `maitre` closes its leftover tab. Rooms left idle are closed for you by [the janitor](#the-doorman-and-the-janitor-works-today).
@@ -198,7 +220,7 @@ A button goes through the same checks as the panel. If you already answered in t
 - **A room's PR is followed for 14 days** after it closes for good. About every 15 minutes the lounge asks `gh` for the PR's state, and a change (merged, closed) adds a small update line to the file. A room with no PR on file, such as one closed by hand, has its PR looked up by branch. The follow-up stops at a merge, after 10 failed `gh` or `git` checks (a failure counts at most once an hour, and a check that works clears the count, so an outage of a few hours does not end it), or after the 14 days, and it never raises a notice, a dance or an event.
 - **The file stays small.** At 1 MB it is renamed to `outcomes.jsonl.1`, and the older `.1` is deleted without asking. That keeps about 1,700 to 3,400 lines, two to four months at 30 rooms a day.
 - **What a line never holds:** the request text, the transcript, the branch or a PR link. Each line is capped at 2 KB.
-- **`maitre stats`** reads the file and prints the numbers: three tables (`Routed`, `Opened by hand`, `Origin unknown`) with one row per task type and model, covering the rooms closed in the last 90 days (`--days <n>` changes it). Counts only, no request text. The file can be deleted at any time: stats starts again from empty, and a failed write never stops a route or a close. Above them it prints the table in force: each task type, its model and whether it comes from `routing.json` or from your override, with any warning about the override. Nothing writes `config/routing.json` or feeds the router from it; suggestions for the table are M5b3.
+- **`maitre stats`** reads the file and prints the numbers: three tables (`Routed`, `Opened by hand`, `Origin unknown`) with one row per task type and model, covering the rooms closed in the last 90 days (`--days <n>` changes it). Counts only, no request text. The file can be deleted at any time: stats starts again from empty, and a failed write never stops a route or a close. Above them it prints the table in force: each task type, its model and whether it comes from `routing.json` or from your override, with any warning about the override. Nothing writes `config/routing.json` or feeds the router from it; with `routing.learn` on, it also prints [suggestions for the table](#your-first-reception-works-today).
 - **Your own sessions as context.** `maitre history import [--days <n>] [--dry-run] [--yes]` (90 days by default) reads the Claude Code transcripts of your own sessions, so that stats can show how the models you pick yourself do.
   - **What it reads:** interactive sessions (`claude-desktop` or `cli`) changed in the window. It leaves out maître's own rooms, sessions run in a temp dir, and any session not quiet for 6 hours. `--dry-run` only counts and prints what it would do. Otherwise it asks before it starts (`--yes` skips the question), because each new session costs one Haiku call to name its task type. The calls run with `--no-session-persistence`, so they leave no transcripts or sessions of their own.
   - **What it writes:** only `$MAITRE_HOME/state/history.jsonl` (readable only by you) and `history.salt`. Nothing is written under the Claude config dir. Claude Code itself still updates its own caches and the counters in `~/.claude.json` on every run, as it already does for maître's router.
@@ -327,6 +349,7 @@ The interface stays out of the way. The stage fills the window; one corner holds
 |---|---|---|---|
 | Routing table | `config/routing.json` | Maps each task type to a model. Code applies it; a follow-up goes to its room as it is, on the room's model. | **today** |
 | `routing.models` | none | `routing.models` in `$MAITRE_HOME/config.json`: a model (`haiku`, `sonnet` or `opus`) per task type, on top of the routing table. See [Which model](#your-first-reception-works-today). | **today** |
+| `routing.learn` | `false` | `routing.learn` in `$MAITRE_HOME/config.json`: `true` makes `maitre stats` suggest routing-table changes from the outcome record. It only prints; you apply it. See [Which model](#your-first-reception-works-today). | **today** |
 | Project roots | none | `roots` in `$MAITRE_HOME/config.json`: folders `maitre index` scans for repos. `./setup` asks for them. | **today** |
 | Window language | your `LANG` | `lang` in `$MAITRE_HOME/config.json`: `en` or `pt-BR`, for the windows `maitre open`, `maitre prompt` and `maitre` open. | **today** |
 | Base branch | the remote's `HEAD` | Per project, e.g. `"projects": { "backend": { "base": "dev" } }`. Worktrees branch from it. | **today** |

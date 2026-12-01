@@ -129,6 +129,15 @@ test('a room opened from the queue records via route and the model stored when i
   assert.equal(readRoom('q')?.via, 'route');
 });
 
+test('a queued open keeps its stored model under an override', async () => {
+  writeFileSync(join(sb.home, 'config.json'), '{"routing":{"models":{"change":"opus"}}}');
+  request(1, 'queued work\n');
+  writeQueue([{ room: 'q', requestIds: ['1'], route: { ...route('q'), taskType: 'change', model: 'haiku' }, queuedAt: 1, attempts: 0 }]);
+  assert.deepEqual((await doormanTick()).opened, ['q']);
+  assert.equal(readRoom('q')?.tableModel, 'haiku');
+  assert.equal(readRoom('q')?.model, 'haiku');
+});
+
 test('the tick returns at once when the queue is empty: no herdr call', async () => {
   await open('a');
   const before = sb.calls().length;

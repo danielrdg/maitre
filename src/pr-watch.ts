@@ -19,6 +19,8 @@ export interface PrEvent {
 // stdout of `gh <args>` run in `cwd`; throws on failure.
 export type Gh = (args: string[], cwd: string) => Promise<string>;
 
+export const ghRunner = (env: NodeJS.ProcessEnv): Gh => async (args, cwd) => must('gh', args, await run('gh', args, cwd, toolEnv(env), NET_TIMEOUT_MS));
+
 export interface PrTickDeps {
   now?: () => number;
   gh?: Gh;
@@ -174,7 +176,7 @@ function parseView(out: string): View {
 }
 
 // The follow-up of a closed room asks gh for the state alone.
-function parseViewState(text: string): PrState['state'] {
+export function parseViewState(text: string): PrState['state'] {
   let v: unknown;
   try {
     v = JSON.parse(text);
@@ -229,7 +231,7 @@ function isDir(path: string): boolean {
   }
 }
 
-function limiter(n: number): <T>(fn: () => Promise<T>) => Promise<T> {
+export function limiter(n: number): <T>(fn: () => Promise<T>) => Promise<T> {
   let active = 0;
   const waiting: (() => void)[] = [];
   return async (fn) => {
@@ -603,8 +605,7 @@ function followed(rec: RoomRecord, now: number): boolean {
 export async function prTick(env: NodeJS.ProcessEnv = process.env, deps: PrTickDeps = {}): Promise<PrEvent[]> {
   try {
     const limit = limiter(Math.max(1, deps.concurrency ?? 4));
-    const call: Gh =
-      deps.gh ?? (async (args, cwd) => must('gh', args, await run('gh', args, cwd, toolEnv(env), NET_TIMEOUT_MS)));
+    const call: Gh = deps.gh ?? ghRunner(env);
     const gh: Gh = (args, cwd) => limit(() => call(args, cwd));
     const clock = deps.now ?? Date.now;
     const now = clock();

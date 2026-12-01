@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { HookLine } from '../src/events.js';
-import { HELP, parseArgs } from '../src/cli.js';
+import { HELP, parseArgs, runHistoryImport } from '../src/cli.js';
 import { loungeFile } from '../src/lounge-file.js';
 import { roomDir } from '../src/paths.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
@@ -578,4 +578,39 @@ test('parseArgs parses stats and stats --days; bad values are usage; HELP lists 
   }
   assert.ok(HELP.includes('  maitre stats [--days <n>]'));
   assert.ok(HELP.includes('  stats         Print how closed rooms turned out, per task type and model (numbers only)'));
+});
+
+test('a failed history import prints its message, whatever was thrown, and exits 1', async () => {
+  for (const [thrown, shown] of [[new Error('history.salt vanished; nothing imported'), 'history.salt vanished; nothing imported'], [null, 'null'], [undefined, 'undefined'], ['plain', 'plain']] as const) {
+    const err: string[] = [];
+    assert.equal(await runHistoryImport(() => Promise.reject(thrown), (l) => err.push(l)), 1);
+    assert.deepEqual(err, [`maitre: ${shown}`]);
+  }
+  const err: string[] = [];
+  assert.equal(await runHistoryImport(async () => undefined, (l) => err.push(l)), 0);
+  assert.deepEqual(err, []);
+});
+
+test('parseArgs parses history import and its flags; bad values are usage; HELP lists it', () => {
+  assert.deepEqual(parseArgs(['history', 'import']), { cmd: 'history-import', days: 90, dryRun: false, yes: false });
+  assert.deepEqual(parseArgs(['history', 'import', '--yes', '--days', '7', '--dry-run']), { cmd: 'history-import', days: 7, dryRun: true, yes: true });
+  assert.deepEqual(parseArgs(['history', 'import', '--dry-run']), { cmd: 'history-import', days: 90, dryRun: true, yes: false });
+  const bad = [
+    ['history'],
+    ['history', 'export'],
+    ['history', 'import', '--days', '0'],
+    ['history', 'import', '--days', '-1'],
+    ['history', 'import', '--days', '1.5'],
+    ['history', 'import', '--days', 'abc'],
+    ['history', 'import', '--days', '99999999999999999999'],
+    ['history', 'import', '--days'],
+    ['history', 'import', '--yes', '--yes'],
+    ['history', 'import', '--dry-run', '--dry-run'],
+    ['history', 'import', '--days', '3', '--days', '4'],
+    ['history', 'import', '--force'],
+    ['history', 'import', 'x'],
+  ];
+  for (const argv of bad) assert.deepEqual(parseArgs(argv), { cmd: 'usage', error: 'usage: maitre history import [--days <n>] [--dry-run] [--yes]' }, argv.join(' '));
+  assert.ok(HELP.includes('  maitre history import [--days <n>] [--dry-run] [--yes]'));
+  assert.ok(HELP.includes('  history import Import your own Claude Code sessions as context for stats (one Haiku call per new session)'));
 });

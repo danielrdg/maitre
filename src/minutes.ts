@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, fstatSync, statSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, isAbsolute, join, sep } from 'node:path';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, sep } from 'node:path';
 import type { RoomActivity } from './activity.js';
 import { settings } from './config.js';
 import { cleanEnv } from './env.js';
@@ -13,6 +13,7 @@ import { roomPr } from './pr-state.js';
 import { reduce, type RoomState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
 import { safeBody } from './text.js';
+import { claudeProjectsDir } from './transcripts.js';
 import { ownFolder } from './vault.js';
 
 const TIMEOUT_MS = 60_000;
@@ -29,18 +30,12 @@ export function minutesArgs(prompt: string): string[] {
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
-function textOf(content: unknown): string {
+export function textOf(content: unknown): string {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';
   return content
     .flatMap((p) => (isObject(p) && p.type === 'text' && typeof p.text === 'string' ? [p.text] : []))
     .join('\n');
-}
-
-// Claude Code keeps a session's transcript as <session>.jsonl under its projects folder.
-function projectsDir(env: NodeJS.ProcessEnv): string {
-  const config = env.CLAUDE_CONFIG_DIR;
-  return join(config !== undefined && isAbsolute(config) ? config : join(env.HOME || homedir(), '.claude'), 'projects');
 }
 
 // The transcript path a room's events give, only when it is that session's own file in Claude Code's projects
@@ -49,7 +44,7 @@ function ownTranscript(path: string, session: string | undefined, env: NodeJS.Pr
   if (session === undefined || session === '' || basename(path) !== `${session}.jsonl`) return undefined;
   try {
     const real = realpathSync(path);
-    return real.startsWith(realpathSync(projectsDir(env)) + sep) && basename(real) === `${session}.jsonl` ? real : undefined;
+    return real.startsWith(realpathSync(claudeProjectsDir(env)) + sep) && basename(real) === `${session}.jsonl` ? real : undefined;
   } catch {
     return undefined;
   }

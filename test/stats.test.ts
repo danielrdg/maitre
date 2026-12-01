@@ -7,10 +7,13 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseOutcomeLine, type Outcome, type OutcomeRead } from '../src/outcome-read.js';
+import type { HistorySession } from '../src/history.js';
 import { outcomesFile } from '../src/outcomes.js';
-import { formatStats, summarize } from '../src/stats.js';
+import { formatHistory, formatStats, formatTable, summarize, summarizeHistory, tableLines } from '../src/stats.js';
+import { effectiveTable } from '../src/routing-table.js';
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const DAY = 86_400_000;
 const NOW = Date.UTC(2026, 10, 29, 12);
 const MIN = 60_000;
@@ -157,7 +160,18 @@ const day = (ms: number): string => new Date(ms).toISOString().slice(0, 10);
 const v2line = (room: string, closedAt: number, extra: Record<string, unknown> = {}): string =>
   JSON.stringify({ v: 2, room, project: 'p', kind: 'code', taskType: 'change', model: 'sonnet', tableModel: 'sonnet', via: 'route', createdAt: closedAt - 1000, closedAt, closedFinalAt: closedAt, closedHow: 'idle', pr: null, blocks: 0, ...extra });
 
+const TABLE = [
+  'Table in force',
+  '  simple  haiku  routing.json',
+  '  explore sonnet routing.json',
+  '  change  sonnet routing.json',
+  '  build   opus   routing.json',
+  '  decide  opus   routing.json',
+  '  requests already queued keep the model they were routed with',
+];
+
 const EMPTY = [
+  ...TABLE,
   'outcomes: nothing recorded yet',
   'rooms closed in the last 90 days: 0',
   'Routed',
@@ -165,6 +179,10 @@ const EMPTY = [
   'Opened by hand',
   '  none',
   'Origin unknown',
+  '  none',
+  'history: nothing imported yet (maitre history import)',
+  'sessions in the last 90 days: 0',
+  'Outside maître (your picks)',
   '  none',
 ];
 
@@ -186,16 +204,16 @@ test('the first run prints the header and none', () => {
     r = run(s.env);
     assert.equal(r.status, 0, r.stderr);
     let lines = r.stdout.split('\n').slice(0, -1);
-    assert.deepEqual(lines.slice(0, 6), [`outcomes: 2 lines read, ${day(t1)} to ${day(t2)}`, 'rooms closed in the last 90 days: 2', 'Routed', '  none', 'Opened by hand', '  none']);
-    assert.equal(lines[6], 'Origin unknown');
-    assert.equal(lines.length, 9);
-    assert.equal(lines[7].trim().replace(/\s+/g, ' '), 'type model rooms code pr merged closed open no-pr merge% no-pr% parked% blocks open-min');
-    assert.match(lines[8].trim().replace(/\s+/g, ' '), /^change sonnet 2 .* too few to read$/);
+    assert.deepEqual(lines.slice(TABLE.length, TABLE.length + 6), [`outcomes: 2 lines read, ${day(t1)} to ${day(t2)}`, 'rooms closed in the last 90 days: 2', 'Routed', '  none', 'Opened by hand', '  none']);
+    assert.equal(lines[TABLE.length + 6], 'Origin unknown');
+    assert.equal(lines.length, TABLE.length + 13);
+    assert.equal(lines[TABLE.length + 7].trim().replace(/\s+/g, ' '), 'type model rooms code pr merged closed open no-pr merge% no-pr% parked% blocks open-min');
+    assert.match(lines[TABLE.length + 8].trim().replace(/\s+/g, ' '), /^change sonnet 2 .* too few to read$/);
 
     writeFileSync(s.file, [1, 2, 3].map((i) => v2line(`r${i}`, t1 + i * 1000)).join('\n') + '\n');
     r = run(s.env);
     lines = r.stdout.split('\n');
-    assert.equal(lines[0], `outcomes: 3 lines read, ${day(t1 + 1000)} to ${day(t1 + 3000)}`);
+    assert.equal(lines[TABLE.length], `outcomes: 3 lines read, ${day(t1 + 1000)} to ${day(t1 + 3000)}`);
   } finally {
     s.done();
   }
@@ -205,15 +223,175 @@ test('maitre stats leaves config/routing.json and config.json byte-identical', (
   const s = sandbox();
   try {
     mkdirSync(join(s.home, 'config'), { recursive: true });
-    const files = [join(s.home, 'config', 'routing.json'), join(s.home, 'config.json')];
+    const files = [join(s.home, 'config', 'routing.json'), join(s.home, 'config.json'), join(ROOT, 'config', 'routing.json')];
     writeFileSync(files[0], '{"table":1}\n');
-    writeFileSync(files[1], '{"roots":[]}\n');
+    writeFileSync(files[1], '{"roots":[],"routing":{"models":{"change":"opus"}}}\n');
+    mkdirSync(join(s.home, 'state'), { recursive: true });
+    writeFileSync(join(s.home, 'state', 'history.jsonl'), '{"v":1}\n');
+    writeFileSync(join(s.home, 'state', 'history.salt'), 'ab'.repeat(32));
+    files.push(join(s.home, 'state', 'history.jsonl'), join(s.home, 'state', 'history.salt'));
     writeFileSync(s.file, v2line('x', Date.now() - DAY) + '\n');
     const hash = (): string[] => files.map((f) => createHash('sha256').update(readFileSync(f)).digest('hex'));
     const before = hash();
     const r = run(s.env, '--days', '30');
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(hash(), before);
+  } finally {
+    s.done();
+  }
+});
+
+const loaded = () => effectiveTable({ simple: 'haiku', explore: 'sonnet', change: 'sonnet', build: 'opus', decide: 'opus' }, { routing: { models: { change: 'opus', refactor: 'opus' } } });
+
+test('formatTable lists every type with its model and source, then the warnings, then the queued note', () => {
+  assert.deepEqual(formatTable(loaded()), [
+    'Table in force',
+    '  simple  haiku  routing.json',
+    '  explore sonnet routing.json',
+    '  change  opus   override',
+    '  build   opus   routing.json',
+    '  decide  opus   routing.json',
+    '  warning: config: routing.models.refactor is not a task type; ignoring it',
+    '  requests already queued keep the model they were routed with',
+  ]);
+});
+
+test('formatTable says the table is unreadable', () => {
+  assert.deepEqual(formatTable({ error: 'cannot read x: boom' }), ['Table in force', '  unreadable: cannot read x: boom']);
+});
+
+test('tableLines never throws', () => {
+  assert.deepEqual(
+    tableLines(() => {
+      throw new Error('cannot read x: boom\nmore');
+    }),
+    ['Table in force', '  unreadable: cannot read x: boom'],
+  );
+  assert.equal(tableLines(loaded).length, 8);
+});
+
+test('tableLines never throws on a thrown non-Error', () => {
+  for (const [thrown, shown] of [[null, 'null'], [undefined, 'undefined'], ['plain\ntext', 'plain'], [{ message: 42 }, '[object Object]']] as const) {
+    assert.deepEqual(
+      tableLines(() => {
+        throw thrown;
+      }),
+      ['Table in force', `  unreadable: ${shown}`],
+    );
+  }
+});
+
+test('maitre stats prints the table in force first', () => {
+  const s = sandbox();
+  try {
+    writeFileSync(join(s.home, 'config.json'), '{"routing":{"models":{"change":"opus","refactor":"opus"}}}\n');
+    const r = run(s.env);
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stderr, '');
+    assert.deepEqual(r.stdout.split('\n').slice(0, 8), [
+      'Table in force',
+      '  simple  haiku  routing.json',
+      '  explore sonnet routing.json',
+      '  change  opus   override',
+      '  build   opus   routing.json',
+      '  decide  opus   routing.json',
+      '  warning: config: routing.models.refactor is not a task type; ignoring it',
+      '  requests already queued keep the model they were routed with',
+    ]);
+  } finally {
+    s.done();
+  }
+});
+
+test('maitre stats with a malformed config.json prints the shipped table and one warning, exit 0', () => {
+  const s = sandbox();
+  try {
+    writeFileSync(join(s.home, 'config.json'), '{not json');
+    const r = run(s.env);
+    assert.equal(r.status, 0, r.stderr);
+    const lines = r.stdout.split('\n');
+    assert.deepEqual(lines.slice(0, 8), [...TABLE.slice(0, 6), '  warning: config: config.json is unreadable; the routing override is ignored', TABLE[6]]);
+  } finally {
+    s.done();
+  }
+});
+
+const hs = (extra: Partial<HistorySession> = {}): HistorySession => ({
+  session: 'a'.repeat(64),
+  kind: 'code',
+  project: 'p',
+  taskType: 'change',
+  typeGuessed: false,
+  model: 'opus',
+  startedAt: null,
+  lastEventAt: NOW - DAY,
+  pr: null,
+  ...extra,
+});
+const hread = (sessions: HistorySession[]) => ({ sessions, read: sessions.length, skipped: {}, orphans: 0, rotated: false });
+const norm = (l: string): string => l.trim().replace(/\s+/g, ' ');
+
+test('history cells count like rooms, with - for blocks, parked% and open-min', () => {
+  const prs = ['MERGED', 'MERGED', 'CLOSED', 'OPEN', null, null] as const;
+  const sessions = prs.map((pr) => hs({ pr }));
+  const h = summarizeHistory(sessions, { now: NOW, days: 90 });
+  assert.equal(h.counted, 6);
+  assert.equal(h.cells[0].mergeRate, undefined);
+  const lines = formatHistory(h, hread(sessions), 90);
+  assert.equal(lines[2], 'Outside maître (your picks)');
+  assert.equal(lines[3], '  these models were picked by you, so their numbers reflect the tasks you gave them');
+  assert.equal(norm(lines[4]), 'type model rooms code pr merged closed open no-pr merge% no-pr% parked% blocks open-min');
+  assert.equal(norm(lines[5]), 'change opus 6 6 4 2 1 1 2 - 33% - - -');
+});
+
+test('history outside the window is not counted', () => {
+  const h = summarizeHistory([hs(), hs({ lastEventAt: NOW - 100 * DAY })], { now: NOW, days: 90 });
+  assert.equal(h.counted, 1);
+  assert.equal(h.cells.length, 1);
+  assert.equal(h.cells[0].rooms, 1);
+});
+
+const hline = (extra: Record<string, unknown> = {}): string =>
+  JSON.stringify({ v: 1, source: 'claude-code', session: 'b'.repeat(64), kind: 'code', project: 'proj', taskType: 'change', model: 'opus', startedAt: null, lastEventAt: Date.now() - DAY, pr: null, ...extra });
+
+test('the history section prints apart, after Origin unknown, and Routed is unchanged by it', () => {
+  const s = sandbox();
+  try {
+    writeFileSync(s.file, [1, 2, 3].map((i) => v2line(`r${i}`, Date.now() - i * DAY)).join('\n') + '\n');
+    const bare = run(s.env).stdout.split('\n');
+    mkdirSync(join(s.home, 'state'), { recursive: true });
+    writeFileSync(join(s.home, 'state', 'history.jsonl'), `${hline()}\n`);
+    const withHistory = run(s.env).stdout.split('\n');
+    const upto = (ls: string[]) => ls.slice(ls.indexOf('Routed'), ls.indexOf('Opened by hand'));
+    assert.deepEqual(upto(withHistory), upto(bare));
+    assert.ok(withHistory.indexOf('Outside maître (your picks)') > withHistory.indexOf('Origin unknown'));
+    assert.ok(withHistory.some((l) => l.startsWith('history: 1 lines read, ')));
+    assert.ok(withHistory.includes('sessions in the last 90 days: 1'));
+  } finally {
+    s.done();
+  }
+});
+
+test('hostile values in history.jsonl never print', () => {
+  const s = sandbox();
+  try {
+    mkdirSync(join(s.home, 'state'), { recursive: true });
+    const lines = [
+      hline({ taskType: '\u001b[31mbuild' }),
+      hline({ session: 'c'.repeat(64), model: 'a b' }),
+      hline({ session: 'd'.repeat(64), model: '\u001b[2J' }),
+      hline({ session: 'e'.repeat(64), project: 'x\ny' }),
+    ];
+    writeFileSync(join(s.home, 'state', 'history.jsonl'), lines.join('\n') + '\n');
+    const r = run(s.env);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(!r.stdout.includes('\u001b'));
+    for (const bad of ['a b', 'x\ny', '[31m', '[2J']) assert.ok(!r.stdout.includes(bad), bad);
+    const ls = r.stdout.split('\n');
+    assert.ok(ls.some((l) => l.startsWith('history: 4 lines read') && l.includes('1 skipped (1 fields)')), r.stdout);
+    assert.ok(ls.includes('sessions in the last 90 days: 3'));
+    assert.ok(ls.some((l) => norm(l).startsWith('change other 2 ')), r.stdout);
+    assert.ok(ls.some((l) => norm(l).startsWith('change opus 1 ')), r.stdout);
   } finally {
     s.done();
   }

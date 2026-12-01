@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 // Test double for the `claude` CLI as the router calls it.
 // Appends {argv, env} (env: only CLAUDE*/ANTHROPIC* keys) as one JSON line to $FAKE_CLAUDE_LOG.
+// FAKE_CLAUDE_REPLIES: a JSON file of [substring, stdout] pairs; the first pair whose substring occurs in any argv
+// element answers, else FAKE_CLAUDE_STDOUT.
 // FAKE_CLAUDE_STDOUT: what to print. FAKE_CLAUDE_SLEEP_MS: sleep before answering. FAKE_CLAUDE_EXIT: exit code.
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
 const log = process.env.FAKE_CLAUDE_LOG;
 if (log) {
@@ -11,5 +13,16 @@ if (log) {
 }
 const sleep = Number(process.env.FAKE_CLAUDE_SLEEP_MS ?? 0);
 if (sleep > 0) await new Promise((r) => setTimeout(r, sleep));
-process.stdout.write(process.env.FAKE_CLAUDE_STDOUT ?? '');
+let reply = process.env.FAKE_CLAUDE_STDOUT ?? '';
+const replies = process.env.FAKE_CLAUDE_REPLIES;
+if (replies && !existsSync(replies)) {
+  process.stderr.write(`fake claude: FAKE_CLAUDE_REPLIES not found: ${replies}\n`);
+  process.exit(2);
+}
+if (replies) {
+  const argv = process.argv.slice(2);
+  const hit = JSON.parse(readFileSync(replies, 'utf8')).find(([needle]) => argv.some((a) => a.includes(needle)));
+  if (hit) reply = hit[1];
+}
+process.stdout.write(reply);
 process.exit(Number(process.env.FAKE_CLAUDE_EXIT ?? 0));

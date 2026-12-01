@@ -176,6 +176,13 @@ test('maitre room open of a worktree room prints the warning and the trust quest
   assert.equal(r.stderr, 'maitre: warning: reopened existing worktree on maitre/x\n');
 });
 
+test("maitre room open records the effective table's model", () => {
+  writeFileSync(join(sb.home, 'config.json'), '{"routing":{"models":{"change":"opus"}}}');
+  const r = cli(['room', 'open', 'k', '--model', 'haiku', '--task', 'change', '--brief', 'b']);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(readRoom('k')?.tableModel, 'opus');
+});
+
 test("maitre room open records via hand, the table's model for a known type, null for any other", () => {
   const known = cli(['room', 'open', 'k', '--model', 'haiku', '--task', 'change', '--brief', 'b']);
   assert.equal(known.status, 0, known.stderr);

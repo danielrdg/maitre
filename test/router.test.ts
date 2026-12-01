@@ -12,7 +12,9 @@ import { readRoom, writeRoom } from '../src/rooms.js';
 import { BRIEF_HEADER } from '../src/room-open.js';
 import { continuedMinutes, hasMinutes, recentMinutes, withMinutes } from '../src/minutes.js';
 import { MAX_BRIEF_BYTES } from '../src/room-open.js';
-import { ROUTER_SYSTEM, RouterError, buildRouterPrompt, dispatchRouteDetailed, modelFor, parseRoute, route, routerArgs, type Route } from '../src/router.js';
+import { ROUTER_SYSTEM, RouterError, buildRouterPrompt, classifyArgs, classifyRequest, dispatchRouteDetailed, modelFor, parseRoute, parseTaskType, route, routerArgs, type Route } from '../src/router.js';
+import { ROUTING_FILE, type ModelTable } from '../src/routing-table.js';
+import { readJson } from '../src/config.js';
 import { queuedRooms, readFailed, readQueue } from '../src/doorman.js';
 import { openingFile, queueLock, writeQueue } from '../src/queue.js';
 import { QUEUE_HINT } from '../src/router.js';
@@ -141,6 +143,63 @@ test("a routed open records via route and the route's model as tableModel", asyn
   writeFileSync(routeFile(22), JSON.stringify({ route: { ...stored, room: { kind: 'new', name: 'guessed' }, typeGuessed: true }, requestIds: ['22'] }));
   await dispatchRouteDetailed('22', process.env, { confirmMs: 300 });
   assert.equal(readRoom('guessed')?.typeGuessed, true);
+});
+
+const SHIPPED = readJson(ROUTING_FILE) as ModelTable;
+const writeConfig = (text: string) => writeFileSync(join(sb.home, 'config.json'), text);
+
+test('parseRoute takes the model from the table it is given', () => {
+  assert.equal(parseRoute(JSON.stringify(NEW_ROOM), PROJECTS, [], [], undefined, { ...SHIPPED, build: 'sonnet' }).model, 'sonnet');
+});
+
+test('a route uses the override, and a malformed config.json routes on the shipped table with one warning', () => {
+  writeIndex(PROJECTS);
+  writeRequest(21, 'build the thing');
+  writeConfig('{"routing":{"models":{"build":"sonnet"}}}');
+  reply(envelope(NEW_ROOM));
+  const ok = cli(['route', '21', '--json']);
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.equal(JSON.parse(ok.stdout).model, 'sonnet');
+  assert.equal(JSON.parse(readFileSync(routeFile(21), 'utf8')).route.model, 'sonnet');
+  assert.equal(ok.stderr, '');
+
+  writeConfig('not json');
+  const bad = cli(['route', '21', '--json']);
+  assert.equal(bad.status, 0, bad.stderr);
+  assert.equal(JSON.parse(bad.stdout).model, 'opus');
+  const lines = bad.stderr.trim().split('\n');
+  assert.equal(lines.length, 1, bad.stderr);
+  assert.match(lines[0], /^maitre: warning: config: config\.json is unreadable/);
+});
+
+test("a routed open records the override's model as tableModel", async () => {
+  writeIndex(PROJECTS);
+  writeRequest(21, 'build the thing');
+  writeConfig('{"routing":{"models":{"build":"sonnet"}}}');
+  reply(envelope({ ...NEW_ROOM, project: null, room: { kind: 'new', name: 'built-o' } }));
+  const r = cli(['route', '21']);
+  assert.equal(r.status, 0, r.stderr);
+  await dispatchRouteDetailed('21', process.env, { confirmMs: 300 });
+  const rec = readRoom('built-o');
+  assert.equal(rec?.tableModel, 'sonnet');
+  assert.equal(rec?.model, 'sonnet');
+});
+
+test("the router's prompt and argv are identical with and without an override", async () => {
+  writeIndex(PROJECTS);
+  const env = reply(envelope(NEW_ROOM));
+  await route('fix the invoice bug', env);
+  writeConfig('{"routing":{"models":{"build":"sonnet"}}}');
+  await route('fix the invoice bug', env);
+  mkdirSync(join(sb.home, 'state'), { recursive: true });
+  writeFileSync(join(sb.home, 'state', 'history.jsonl'), '{"v":1,"source":"claude-code"}\n');
+  writeFileSync(join(sb.home, 'state', 'history.salt'), 'ab'.repeat(32));
+  await route('fix the invoice bug', env);
+  const calls = claudeCalls();
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[0].argv, calls[1].argv);
+  assert.deepEqual(calls[0].argv, calls[2].argv);
+  assert.ok(!calls[0].argv.includes('--no-session-persistence'));
 });
 
 test('modelFor maps each task type and falls back to sonnet', () => {
@@ -1082,4 +1141,30 @@ test('a delivery whose typing herdr failed (it may have typed already) never say
   assert.equal(r.needsYou, true);
   assert.match(r.lines.join('\n'), /may not have been sent; check the room/);
   assert.doesNotMatch(r.lines.join('\n'), /was not sent/);
+});
+
+test('classifyArgs is routerArgs plus --no-session-persistence', () => {
+  assert.deepEqual(classifyArgs('p'), [...routerArgs('p'), '--no-session-persistence']);
+});
+
+test('classifyRequest sends the router\'s prompt with no projects or rooms, and the import-only flag', async () => {
+  const env = reply(envelope({ taskType: 'explore' }), { DISABLE_AUTOUPDATER: '1' });
+  assert.deepEqual(await classifyRequest('read the docs', env), { taskType: 'explore' });
+  const calls = claudeCalls();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0]!.argv, classifyArgs(buildRouterPrompt('read the docs', [], [])));
+});
+
+test('parseTaskType: an unknown type is change, guessed; garbage is a RouterError', () => {
+  assert.deepEqual(parseTaskType(envelope({ taskType: 'mystery' })), { taskType: 'change', typeGuessed: true });
+  assert.deepEqual(parseTaskType(envelope({ taskType: 'build' })), { taskType: 'build' });
+  for (const bad of ['', 'not json', envelope({ taskType: 7 }), JSON.stringify({ type: 'result', is_error: true, result: 'x' })]) {
+    assert.throws(() => parseTaskType(bad), RouterError, bad);
+  }
+});
+
+test('classifyRequest fails with a RouterError on a timeout or a non-zero exit', async () => {
+  const slow = { ...reply(envelope({ taskType: 'explore' }), { FAKE_CLAUDE_SLEEP_MS: '2000' }), MAITRE_ROUTER_TIMEOUT_MS: '200' };
+  await assert.rejects(classifyRequest('hi', slow), /^RouterError: the router timed out/);
+  await assert.rejects(classifyRequest('hi', reply('', { FAKE_CLAUDE_EXIT: '1' })), /^RouterError: the router failed \(exit 1\)/);
 });

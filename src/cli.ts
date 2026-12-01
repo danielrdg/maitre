@@ -11,7 +11,7 @@ import { ReceptionQueue, receptionRoutes } from './lounge-reception.js';
 import { claimLounge, liveLounge, loungeToken, releaseLounge } from './lounge-file.js';
 import { startLoungeServer, TicketStore } from './lounge-server.js';
 import { ensureLounge, hasDisplay, notifyDesktop, openWindow, ticketUrl, uiLang } from './open-app.js';
-import { loadConfig, saveConfig } from './config.js';
+import { configPath, loadConfig, saveConfig } from './config.js';
 import { maitreHome, roomSlug } from './paths.js';
 import { readIndex, scanProjects, writeIndex } from './projects.js';
 import { closeRoom, formatDecisions, janitorTick } from './janitor.js';
@@ -27,7 +27,9 @@ import { isTaskType } from './task-types.js';
 import { readOutcomes } from './outcome-read.js';
 import { HISTORY, readHistory } from './history.js';
 import { importHistory } from './history-import.js';
-import { formatHistory, formatStats, summarize, summarizeHistory, tableLines } from './stats.js';
+import { formatHistory, formatStats, formatTable, loadTableSafe, summarize, summarizeHistory } from './stats.js';
+import { formatSuggestions, suggest } from './suggest.js';
+import { safeLine } from './text.js';
 import { STATUSES, runStatus, type RoomStatus } from './status.js';
 
 export interface LoungeArgs {
@@ -501,10 +503,15 @@ export async function main(argv: string[]): Promise<void> {
     return;
   }
   if (args.cmd === 'stats') {
-    for (const line of tableLines(() => loadTable(process.env))) console.log(line);
+    const t = loadTableSafe(() => loadTable(process.env));
+    for (const line of formatTable(t)) console.log(line);
     const r = readOutcomes(process.env);
     if (r.warning !== undefined) console.error(`maitre: warning: ${r.warning}`);
     for (const line of formatStats(summarize(r.outcomes, { now: Date.now(), days: args.days }), r, args.days)) console.log(line);
+    if (!('error' in t) && t.learn) {
+      const ctx = { configPath: safeLine(configPath(process.env)), unreadable: r.warning !== undefined };
+      for (const line of formatSuggestions(suggest(r.outcomes, t, { now: Date.now() }), t, ctx)) console.log(line);
+    }
     const h = readHistory(process.env);
     if (h.warning !== undefined) console.error(`maitre: warning: ${h.warning}`);
     for (const line of formatHistory(summarizeHistory(h.sessions, { now: Date.now(), days: args.days }), h, args.days)) console.log(line);

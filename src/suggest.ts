@@ -62,6 +62,17 @@ function countsOf(os: Outcome[]): Counts {
 
 const upFires = (c: Counts): boolean => c.settled >= LEARN.upSettled && c.mergeRate! < LEARN.upBelow;
 
+function runsOn(model: RouteModel, lines: Outcome[]): Outcome[][] {
+  const runs: Outcome[][] = [];
+  let run: Outcome[] | undefined;
+  for (const o of [...lines].sort((a, b) => a.createdAt - b.createdAt)) {
+    if (o.tableModel !== model) run = undefined;
+    else if (run !== undefined) run.push(o);
+    else runs.push((run = [o]));
+  }
+  return runs;
+}
+
 function verdictFor(taskType: TaskType, model: RouteModel, lines: Outcome[]): Verdict {
   const restart = lines.reduce((m, o) => (o.tableModel === model ? m : Math.max(m, o.createdAt)), -Infinity);
   const cell = lines.filter((o) => o.tableModel === model && o.createdAt > restart);
@@ -89,8 +100,8 @@ function verdictFor(taskType: TaskType, model: RouteModel, lines: Outcome[]): Ve
   if (counts.noPrShare! >= LEARN.downNoPrBelow) return { ...v, reason: { why: 'down-unmet', unmet: 'no-pr-share' } };
   if (i === 0) return { ...v, reason: { why: 'bottom' } };
   const to = MODELS[i - 1];
-  const target = cellOn(to);
-  if (upFires(target)) return { ...v, reason: { why: 'target', target: to, counts: target } };
+  const blocking = runsOn(to, lines).map(countsOf).filter(upFires).at(-1);
+  if (blocking !== undefined) return { ...v, reason: { why: 'target', target: to, counts: blocking } };
   return { ...v, suggestion: { rule: 'down', to } };
 }
 

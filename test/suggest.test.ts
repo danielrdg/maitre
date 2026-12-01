@@ -256,6 +256,46 @@ test('14. a bad record on the model below blocks Try down', () => {
   assert.deepEqual(thin.suggestion, { rule: 'down', to: 'sonnet' });
 });
 
+test('13b. a line opened at the same time as the restart point does not count', () => {
+  const opus = out({ model: 'opus', tableModel: 'opus', pr: 'MERGED', createdAt: NOW - 10 * DAY });
+  const tied = out({ pr: 'CLOSED', createdAt: NOW - 10 * DAY });
+  const after = settled(0, 7, { createdAt: NOW - 5 * DAY });
+  for (const lines of [[opus, tied, ...after], [tied, opus, ...after]]) {
+    const v = verdict(lines, 'change');
+    assert.equal(why(v), 'too-few');
+    assert.equal(v.counts.settled, 7);
+  }
+});
+
+test('14b. the target-cell check judges each run on the model below on its own', () => {
+  const opus = { model: 'opus', tableModel: 'opus' } as const;
+  const haiku = { model: 'haiku', tableModel: 'haiku' } as const;
+  const lines = [
+    ...settled(15, 0, { createdAt: NOW - 40 * DAY }),
+    ...settled(2, 6, { ...haiku, createdAt: NOW - 30 * DAY }),
+    ...settled(3, 5, { createdAt: NOW - 20 * DAY }),
+    ...settled(15, 0, { ...opus, createdAt: NOW - 10 * DAY }),
+  ];
+  const v = verdict(lines, 'change', { change: 'opus' });
+  assert.equal(v.suggestion, undefined);
+  assert.ok(v.reason?.why === 'target', JSON.stringify(v.reason));
+  assert.equal(v.reason.target, 'sonnet');
+  assert.equal(v.reason.counts.settled, 8);
+  assert.equal(v.reason.counts.merged, 3);
+
+  // Two runs fire; the reason carries the newer one.
+  const two = [
+    ...settled(2, 6, { createdAt: NOW - 50 * DAY }),
+    out({ ...haiku, pr: 'MERGED', createdAt: NOW - 40 * DAY }),
+    ...settled(3, 5, { createdAt: NOW - 20 * DAY }),
+    ...settled(15, 0, { ...opus, createdAt: NOW - 10 * DAY }),
+  ];
+  const w = verdict(two, 'change', { change: 'opus' });
+  assert.ok(w.reason?.why === 'target', JSON.stringify(w.reason));
+  assert.equal(w.reason.counts.merged, 3);
+  assert.equal(w.reason.counts.since, NOW - 20 * DAY);
+});
+
 test('15. a good record on the model above does not block Up, and rides along', () => {
   const opus = settled(15, 0, { model: 'opus', tableModel: 'opus', createdAt: NOW - 20 * DAY });
   const sonnet = settled(2, 6, { createdAt: NOW - 10 * DAY });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROUTING_FILE, effectiveTable, loadTable, modelFor, type ModelTable } from '../src/routing-table.js';
@@ -128,6 +128,10 @@ test('fileTable is the shipped table under an override; dropped counts', () => {
 
 test('an unreadable config.json is learn off', () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-learn-'));
-  writeFileSync(join(home, 'config.json'), '{');
-  assert.equal(loadTable({ ...process.env, MAITRE_HOME: home }).learn, false);
+  try {
+    writeFileSync(join(home, 'config.json'), '{');
+    assert.equal(loadTable({ ...process.env, MAITRE_HOME: home }).learn, false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

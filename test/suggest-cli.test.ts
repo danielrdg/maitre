@@ -30,8 +30,10 @@ function homeWith(config: object, extraLines: string[] = []): string {
 }
 
 const run = (home: string, ...args: string[]) => {
-  const env: NodeJS.ProcessEnv = { ...process.env, MAITRE_HOME: home };
-  delete env.MAITRE_ROOM;
+  const userHome = join(home, 'home');
+  mkdirSync(userHome, { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...process.env, MAITRE_HOME: home, HOME: userHome };
+  for (const k of ['MAITRE_ROOM', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME']) delete env[k];
   return spawnSync(process.execPath, [MAITRE, 'stats', ...args], { env, encoding: 'utf8' });
 };
 
@@ -114,4 +116,24 @@ test('stats with learn true survives an out-of-range open time and still prints 
   const history = lines.findIndex((l) => l.startsWith('history:'));
   assert.ok(title >= 0 && history > title, r.stdout);
   assert.match(lines.slice(title, history).find((l) => /^ {2}change /.test(l)) ?? '', /since unknown/);
+});
+
+test('stats with learn true counts a line closed 60 days ago whatever --days says', () => {
+  const now = Date.now();
+  const line = (closedDaysAgo: number) =>
+    JSON.stringify({
+      v: 2, room: `window-${closedDaysAgo}-${Math.random()}`, createdAt: now - (closedDaysAgo + 1) * 86_400_000, project: 'p', kind: 'code',
+      taskType: 'explore', typeGuessed: false, model: 'sonnet', tableModel: 'sonnet', via: 'route',
+      closedAt: now - closedDaysAgo * 86_400_000, closedFinalAt: now - closedDaysAgo * 86_400_000, closedHow: 'idle', pr: 'CLOSED', blocks: 0,
+    });
+  const home = homeWith({ roots: [], projects: {}, routing: { learn: true } }, [...Array.from({ length: 7 }, () => line(5)), line(60)]);
+  const explore = (...args: string[]) => {
+    const r = run(home, ...args);
+    assert.equal(r.status, 0, r.stderr);
+    const lines = r.stdout.split('\n');
+    return lines.slice(lines.findIndex((l) => l.startsWith('Suggestions'))).find((l) => /^ {2}explore /.test(l)) ?? '';
+  };
+  const all = explore();
+  assert.match(all, /up to opus: 8 settled PRs/);
+  assert.equal(explore('--days', '30'), all);
 });

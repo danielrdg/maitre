@@ -114,8 +114,9 @@ export function suggest(outcomes: Outcome[], t: EffectiveTable, o: { now: number
 }
 
 const TITLE = `Suggestions (routing.learn; last ${LEARN.windowDays} days; the thresholds are provisional)`;
-const pct = (x: number | undefined): string => `${Math.round((x ?? 0) * 100)}%`;
-const pctOf = (x: number): string => `${Math.round(x * 100)}%`;
+// Round down, so a rate just under a threshold never prints as the threshold; the epsilon undoes float error (0.58 * 100 is 57.99…).
+const pctOf = (x: number): string => `${Math.floor(x * 100 + 1e-9)}%`;
+const pct = (x: number | undefined): string => pctOf(x ?? 0);
 const day = (ms: number | undefined): string => {
   const d = new Date(ms ?? NaN);
   return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : 'unknown';
@@ -185,7 +186,8 @@ export function formatSuggestions(vs: Verdict[], t: EffectiveTable, ctx: { confi
   if (block !== undefined) {
     lines.push(`  To apply, replace the "routing" section of ${ctx.configPath} with:`);
     if (t.droppedModels > 0) lines.push('  invalid entries in routing.models are left out');
-    if (t.droppedRoutingKeys > 0) lines.push(`  ${t.droppedRoutingKeys} other keys in routing are left out`);
+    if (t.droppedRoutingKeys === 1) lines.push('  1 other key in routing is left out');
+    if (t.droppedRoutingKeys > 1) lines.push(`  ${t.droppedRoutingKeys} other keys in routing are left out`);
     for (const l of JSON.stringify(block, null, 2).split('\n')) lines.push(`  ${l}`);
   }
   return lines;

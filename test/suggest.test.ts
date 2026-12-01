@@ -381,8 +381,10 @@ test('4.5 dropped entries and keys are named, and only then', () => {
   assert.equal(t.droppedModels, 2);
   const text = formatSuggestions(vs(t), t, ctx);
   const intro = text.findIndex((l) => l.includes('To apply'));
-  assert.deepEqual(text.slice(intro + 1, intro + 3), ['  invalid entries in routing.models are left out', '  1 other keys in routing are left out']);
+  assert.deepEqual(text.slice(intro + 1, intro + 3), ['  invalid entries in routing.models are left out', '  1 other key in routing is left out']);
   assert.equal(text[intro + 3], '  {');
+  const two = tableFor({ routing: { models: {}, extra: 1, more: 2 } });
+  assert.ok(formatSuggestions(vs(two), two, ctx).includes('  2 other keys in routing are left out'));
   const clean = tableFor({ routing: { models: { simple: 'sonnet' } } });
   const plain = formatSuggestions(vs(clean), clean, ctx).join('\n');
   assert.ok(!plain.includes('left out'));
@@ -475,4 +477,18 @@ test('4.11 an out-of-range open time prints unknown for the since date', () => {
   assert.equal(v.counts.since, -1e16);
   const l = formatSuggestions(vs, t, ctx).find((x) => x.startsWith('  change'))!;
   assert.match(l, /up to opus: 8 settled PRs since unknown, /);
+});
+
+test('4.12 percentages round down', () => {
+  const t = tableFor({});
+  const changeLine = (v: Verdict): string => formatSuggestions(full([v], t), t, ctx).find((l) => l.startsWith('  change'))!;
+  const up = (merged: number, settled: number): Verdict => {
+    const v = sugg('change', 'sonnet', 'up', 'opus');
+    v.counts = { ...v.counts, merged, closedUnmerged: settled - merged, settled, mergeRate: merged / settled };
+    return v;
+  };
+  assert.match(changeLine(up(43, 72)), /, 43 merged \(59%\), /);
+  assert.match(changeLine(up(29, 50)), /, 29 merged \(58%\), /);
+  const between: Verdict = { ...up(899, 1000), suggestion: undefined, reason: { why: 'between' } };
+  assert.match(changeLine(between), /\(89%\), between/);
 });

@@ -44,9 +44,9 @@ test('every Features row has its sprite', () => {
   for (const r of rows) assert.match(r, /^\| <img src="docs\/assets\/sprites\/[a-z]+\.png" width="48" alt="[^"]+" \/> \| \*\*/);
 });
 
-test('the building is marked today and M4 is ticked on the roadmap', () => {
+test('the building is a feature and M4 is ticked on the roadmap', () => {
   const md = readme();
-  assert.match(md, /^\| <img src="docs\/assets\/sprites\/building\.png"[^\n]*\| \*\*today\*\*/m);
+  assert.match(md, /^\| <img src="docs\/assets\/sprites\/building\.png"[^\n]*\| \*\*The building\.\*\*/m);
   assert.match(md, /^- \[x\] \*\*M4 · The building:\*\*/m);
 });
 

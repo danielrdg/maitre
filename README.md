@@ -17,53 +17,87 @@
 
 <p align="center">
   <img alt="The maître lounge drawn as a single room, before it became a building: agents play cards, pull slot levers, smoke on the terrace, drink at the bar and dance after a merge" src="docs/assets/lounge.gif" width="100%" /><br />
-  <sub>This is the single-room lounge, with the reception, the bell and the terrace in one scene. Today the lounge is a building: each project gets a floor like this one, the reception and the bell are in the lobby, the terrace is on the roof, and with two or more projects open it opens on the facade.</sub>
+  <sub>The lounge as it began, one room with everything in it. Today it is a building: a floor per project, the reception and the bell in the lobby, the terrace on the roof.</sub>
 </p>
 
 > [!NOTE]
-> **maître is early.** What runs today is **M3a, M3b, M4, M5a, M5b1 and M5b2: run `./setup` once, then press Super+M or click the maître in the lounge, type a request, and watch the room walk in.** Each request goes to a room, a Claude Code session in its own git worktree and herdr tab, on the model the task calls for. A doorman keeps at most 6 rooms active and lines up the rest on the sidewalk, and a janitor closes rooms left idle with nothing pending, writing minutes to a markdown vault. A room on the couch or waiting on its PR gives up its Claude after 30 quiet minutes and wakes with `claude --resume` when you need it again; the lounge follows each room's PR (CI and review notices, a dance on merge), and a new room on an old topic starts with the old room's minutes. The lounge is a building: one themed floor per project, a lobby with the reception and the bell, a smoking terrace on the roof and an elevator between them (M4). `maitre` in a terminal still opens herdr with the reception and the lounge, and the demo mode and rooms opened by hand with `maitre room run` still work: those rooms go to the scratch floor. A room that needs you can be answered from its panel in the lounge or from a desktop notification, and its panel shows its conversation with a field to write to it (M5a). Every closed room leaves a line saying how it turned out, and `maitre stats` reads them (M5b1). You can override the routing table in `config.json`, and `maitre history import` adds your own Claude Code sessions to stats as context (M5b2); suggestions for the routing table (M5b3) come next. Sections below mark what is planned, and the [Roadmap](#roadmap) tracks it.
+> **maître is early.** It runs on Linux, with Claude Code and herdr, and nothing else yet. Everything on this page works today; what comes next is in the [Roadmap](#roadmap).
 
 ## What is it
 
 <img alt="The maître mascot: grey slicked hair, moustache, red bow tie and tuxedo" src="lounge/favicon.svg" width="96" align="right" />
 
-This is what maître is being built to do. Today you write requests at the reception, they land in rooms, you watch the rooms in the lounge and answer them from there, and the janitor tidies up after them; the rest arrives milestone by milestone.
+*Bonsoir. A table for five agents?*
 
 Running one coding agent is easy. Running five is a juggling act: which tab had the failing test, which conversation was about the login bug, which worktree is safe to delete.
 
-maître runs the room for you, like the maître d' of a busy lounge.
+maître runs the room for you, like the maître d' of a busy lounge. You say what you need at the reception. He finds the right table, the room that already handles that topic or a new one in its own git worktree, and seats it on the model the job calls for. Then he keeps the evening going: he seats the queue when a table frees, tidies up after the rooms that are done, and rings the bell only when a guest truly needs you.
 
-- **A reception, not a chat log.** You write every request in one place. The reception does no work itself: it sends the request to the room that already handles that topic, or opens a new one.
-- **One room per topic, named for you.** Each room is a real, interactive Claude Code session in its own git worktree, named after its topic (`fix-login`, `weekly-digest`). You can walk into any room and talk to it directly.
-- **The right model for the job.** A routing table maps each kind of task to a model: Haiku for reading, summarizing and naming; Sonnet for the reception, exploration and clear changes; Opus for development; Fable as the advisor before big decisions. Each closed room records how it went, and `maitre stats` shows it per task type and model.
-- **A janitor that never loses work.** A room idle for 4 hours with nothing pending (no uncommitted change, no unpushed commit, no open PR, no open question, no `.env` file) closes on its own and leaves minutes in a markdown vault. Anything with loose ends goes to the couch instead, with the reason.
-- **A lounge you can leave open all day.** A pixel-art building where every agent's place tells you its state at a glance, and where the one agent that needs you rings the bell.
+- **A reception, not a chat log.** Every request goes in one place. The reception never does the work itself: it routes.
+- **One room per topic, named for you.** Each room is your own interactive Claude Code session (`fix-login`, `weekly-digest`), with your skills and rules. Walk in and talk to it whenever you like.
+- **The right model for the job.** Haiku for reading and naming, Sonnet for clear changes, Opus for building and deciding. Code applies the table, you can override it, and `maitre stats` shows how each pairing turned out.
+- **A janitor that never loses work.** A room closes only when nothing is pending: no uncommitted change, no unpushed commit, no open PR, no question for you. Anything with loose ends naps on the couch instead, with the reason.
+- **A lounge you can leave open all day.** Where an agent stands tells you what it is doing. You read the room at a glance, not a status line.
 
 ## Features
 
-What you can run today is marked **today**: it works with real rooms as well as in the demo. Everything else is the design, tagged with the milestone that brings it.
-
-| | Feature | When |
-|---|---|---|
-| <img src="docs/assets/sprites/cards.png" width="48" alt="A working agent at the card table" /> | **Card table.** A working agent plays cards while it uses its tools. | **today** |
-| <img src="docs/assets/sprites/slots.png" width="48" alt="A subagent at the slot machines" /> | **Slot machines.** A subagent pulls the lever while it works. The lever is yours to pull too, jackpot included. | **today** |
-| <img src="docs/assets/sprites/musician.png" width="48" alt="The musician with his saxophone" /> | **The musician.** Click him for live, generative music in six styles, one per floor theme: **lounge**, **house**, **jazz**, **exotica**, **city pop** and **bossa nova**, each with a few songs he plays in turn. Made with WebAudio, no recordings. | **today** |
-| <img src="docs/assets/sprites/bell.png" width="48" alt="An agent with a red exclamation mark, calling you" /> | **The bell.** An agent that needs you goes to the reception desk with a red "!" and a sound. Click it to see the reason and the options (in the demo, with the recommended one marked). | **today**; answer from the room's panel, from the desktop notification, or in the room's terminal (the panel's **Open in terminal** button takes you there) |
-| <img src="docs/assets/sprites/ready.png" width="48" alt="An agent with a drink and a green check" /> | **Ready, quietly.** An agent that finished its turn without asking anything waits at the bar with a green check. No sound. | **today** |
-| <img src="docs/assets/sprites/reception.png" width="48" alt="The maître at the reception desk" /> | **Reception and rooms.** One request box, one room per topic, automatic names, and the project found from an index of your repos. | **today**, in the terminal, by clicking the maître in the lounge, or with the Super+M prompt |
-| <img src="docs/assets/sprites/routing.png" width="48" alt="Fable, the house advisor, with a cigar" /> | **Model routing** by task type, applied by code, with each room's outcome recorded and shown by `maitre stats`. | **today** by task type, outcomes recorded and shown with `maitre stats`; your own table override and history as context (M5b2); suggestions later (M5b3) |
-| <img src="docs/assets/sprites/doorman.png" width="48" alt="The doorman in sunglasses" /> | **Doorman.** At most 6 active rooms at once (configurable); the rest queue on the sidewalk and walk in, oldest first, when a seat frees. | **today**; a couched room or one waiting on its PR gives up its seat and wakes with `--resume` (M3b) |
-| <img src="docs/assets/sprites/janitor.png" width="48" alt="The waiter with a tray" /> | **Janitor.** Closes idle rooms with nothing pending and writes minutes to an Obsidian-compatible vault; rooms with loose ends go to the couch. | **today**; it watches PRs too (CI and review notices, the merge dance, a PR closed without merge) (M3b) |
-| <img src="docs/assets/sprites/building.png" width="48" alt="The bartender" /> | **The building.** One themed floor per project, a lobby with the reception and the bell, a shared smoking terrace on the roof and an elevator. Pick a floor's theme with its button, or pin it in the config. | **today** |
-| <img src="docs/assets/sprites/answer.png" width="48" alt="An agent with a coffee" /> | **Answer from anywhere.** Answer a stuck room from its panel, read a room's conversation and write to it from the same panel, or pick an option straight from a desktop notification. | **today**; forms with several answers and the options that widen permissions stay in the terminal ([what you can answer](docs/guide.md#answering-from-the-lounge-works-today)) |
+| | |
+|---|---|
+| <img src="docs/assets/sprites/cards.png" width="48" alt="A working agent at the card table" /> | **The card table.** A working agent plays a card for every tool it uses. |
+| <img src="docs/assets/sprites/slots.png" width="48" alt="A subagent at the slot machines" /> | **The slot machines.** A subagent pulls the lever while it works. The lever is yours to pull too, jackpot included. |
+| <img src="docs/assets/sprites/musician.png" width="48" alt="The musician with his saxophone" /> | **The musician.** Click him for live, generative music: lounge, house, jazz, exotica, city pop and bossa nova, a few songs each. Made with WebAudio, no recordings. |
+| <img src="docs/assets/sprites/bell.png" width="48" alt="An agent with a red exclamation mark, calling you" /> | **The bell.** An agent that needs you walks to the reception desk with a red "!" and rings, so you hear it from anywhere in the building. |
+| <img src="docs/assets/sprites/ready.png" width="48" alt="An agent with a drink and a green check" /> | **Ready, quietly.** An agent that finished its turn without a question waits at the bar with a drink and a green check. No sound. |
+| <img src="docs/assets/sprites/reception.png" width="48" alt="The maître at the reception desk" /> | **Reception and rooms.** One request box, one room per topic, names picked for you, and the project found in an index of your repos. Type in the terminal, click the maître in the lounge, or press Super+M. |
+| <img src="docs/assets/sprites/routing.png" width="48" alt="Fable, the house advisor, with a cigar" /> | **Model routing.** A table by task type, applied by code. Override it in `config.json`; every closed room records how it went, and `maitre stats` puts the numbers next to the table. |
+| <img src="docs/assets/sprites/doorman.png" width="48" alt="The doorman in sunglasses" /> | **The doorman.** At most 6 rooms work at once. The rest wait on the sidewalk and walk in, first come, first served. A room that waits on its PR gives up its seat and wakes with its conversation intact. |
+| <img src="docs/assets/sprites/janitor.png" width="48" alt="The waiter with a tray" /> | **The janitor.** Closes idle rooms with nothing pending and writes their minutes to a markdown vault you can open in Obsidian. Watches PRs too: CI and review notices, and a dance on merge. |
+| <img src="docs/assets/sprites/building.png" width="48" alt="The bartender" /> | **The building.** A themed floor per project, a lobby with the reception and the bell, a smoking terrace on the roof, and an elevator between them. |
+| <img src="docs/assets/sprites/answer.png" width="48" alt="An agent with a coffee" /> | **Answer from anywhere.** Answer a stuck room from its panel or a desktop notification, only after maître checks its screen still shows the prompt you saw. Read its conversation and write to it from the same panel. |
 
 ## Quick start
 
-Install, run and the full manual: [the maître guide](docs/guide.md).
+You need Linux, Node.js 20 or newer, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [herdr](https://herdr.dev) and `git`. Google Chrome is optional: with it, the lounge opens as an app window.
+
+```sh
+git clone https://github.com/danielrdg/maitre
+cd maitre
+./setup
+```
+
+`./setup` builds maître, asks where your repos live, and installs the lounge as a login service, an app icon and, on GNOME, the Super+M quick prompt. Run it again after a `git pull`.
+
+Just looking? The demo lounge runs on simulated agents and needs neither Claude Code nor herdr:
+
+```sh
+npm install && npm run build && npm run demo
+```
+
+### Talk to it
+
+Run `maitre` and the reception opens in herdr. Behind every request it runs two commands, and you see what they print:
+
+```text
+you         fix the flaky login test in backend
+reception   $ maitre route 41
+            route 41 → new room fix-login in backend (change → sonnet)
+            $ maitre dispatch 41
+            opened fix-login in backend on sonnet
+
+you         it also fails on the redirect after logout
+reception   $ maitre route 42
+            route 42 → existing room fix-login (change → sonnet)
+            $ maitre dispatch 42
+            sent to fix-login
+```
+
+Super+M and a click on the maître in the lounge run the same two steps for you.
+
+`fix-login` walks into the lounge with a coffee, plays cards while it works, and rings the bell if it needs you. When its PR is merged, it dances, then the janitor writes its minutes and closes it. A request on a new topic while six rooms are busy gets `queued: <room> waits for a seat (position 1)`, and it walks in when a seat frees.
+
+Every command, the janitor's rules, what you can answer from the lounge, and setup's flags are in **[the maître guide](docs/guide.md)**.
 
 ## How it works
-
-This is the design (M1 to M5); everything drawn here runs today (M5b2), and suggestions for the routing table (M5b3) are still to come. The daemon is `maitre serve`, the login service (or `maitre lounge` in a terminal), which reads the rooms' events, streams them over SSE, takes requests from the lounge and the quick prompt, runs the doorman and the janitor, watches the rooms' PRs, and sends your answers and messages to the rooms.
 
 ```mermaid
 flowchart LR
@@ -85,38 +119,27 @@ flowchart LR
   class rec,router,doorman,roomA,roomB,daemon,lounge now
 ```
 
-1. **You write in the reception**, a Sonnet session in herdr. It cannot do the work itself: its tools are restricted and a hook denies anything that is not a `maitre` command. A request typed in the lounge or the quick prompt skips the reception and goes to the daemon, which runs the same route and dispatch code.
-2. **`maitre route` asks Haiku** where the request belongs, given the project index, the open and parked rooms and the newest minutes in the vault. Haiku picks the project, the room and the task type; code picks the model from `config/routing.json`.
-3. **A known topic goes to its room.** A new topic gets a new room: a worktree on a `maitre/<room>` branch, a herdr tab, and `claude` started with a short brief. If six rooms are already active, it waits in line on the sidewalk until the doorman has a seat.
-4. **Every room reports through Claude Code hooks.** One small hook forwards each event to the daemon and never blocks the agent. Rooms can also declare `maitre status waiting|blocked`.
-5. **The daemon pushes state to the lounge over SSE.** Answers and messages you give in the lounge, or from a desktop notification, go back to the room through herdr. Before an answer, maître reads the room's screen to check that it still shows the prompt you answered; before a message, that its input box holds no draft.
+1. **You write a request.** The reception is a Sonnet session whose only tool is a short allowlist of `maitre` commands, so it cannot do the work itself. Requests from the lounge and Super+M go straight to the same route and dispatch code.
+2. **Haiku picks the table.** `maitre route` shows Haiku the project index, the open rooms and the newest minutes; Haiku names the project, the room and the task type, and code picks the model.
+3. **The room opens or hears it.** A known topic goes to its room. A new one gets a worktree on a `maitre/<room>` branch, a herdr tab and `claude` with a short brief, or waits on the sidewalk if six rooms are busy.
+4. **Rooms report through Claude Code hooks.** One small hook forwards each event to the daemon and never blocks the agent.
+5. **The lounge follows live.** The daemon streams state over SSE; your answers go back to the room through herdr, only after maître reads the room's screen to check it still shows what you answered.
 
-The lounge server listens on `127.0.0.1` only and requires a random token. Windows open with a one-time ticket that the page trades for the token as a cookie, and a request that opens a room or a terminal must come from the lounge's own page (its `Origin` and a custom header are checked), so another website cannot send one. Text coming from agents is always rendered as text, never as HTML. maître assumes no other people have accounts on your machine; see [Who maître trusts](docs/guide.md#one-step-setup-works-today).
-
-The full design, including the open spikes, is in [docs/design.md](docs/design.md).
+The lounge listens on `127.0.0.1` only, behind a random token, and renders agent text as text, never as HTML. maître assumes a single-user machine; [who maître trusts](docs/guide.md#one-step-setup-works-today) has the details. The full design is in [docs/design.md](docs/design.md).
 
 ## The lounge
 
-The lounge is the point. It is pixel art drawn entirely by code: no sprite sheets, no third-party assets. It uses the [Pixelify Sans](https://fonts.google.com/specimen/Pixelify+Sans) and [Silkscreen](https://fonts.google.com/specimen/Silkscreen) fonts, both under the SIL Open Font License.
+The lounge is the point. It is pixel art drawn entirely by code, with no sprite sheets and no third-party assets, in the [Pixelify Sans](https://fonts.google.com/specimen/Pixelify+Sans) and [Silkscreen](https://fonts.google.com/specimen/Silkscreen) fonts (SIL Open Font License).
 
-**Today** the lounge is a building at night, with three views:
+It is a building at night, with three views:
 
-- **The building**, the facade: one lit floor per project with an open room, stacked in floor order, each with its theme in the windows and the silhouettes of its rooms. A floor with a room that needs you blinks red with a "!". The sidewalk holds the queue and the doorman, and the roof holds the smokers. The list on the right names the open floors: click a row, a floor or its call button to ride the elevator there. Four project floors fit; from the fifth on, the facade scrolls (the mouse wheel, or a ride).
-- **A floor**, one project's rooms: the **card table**, the **slot machines**, the **bar** with coffee for newcomers and whisky for deliveries, the **moon gate** where Fable, the house advisor, holds court with a cigar, the **couch**, the **dance floor** under a mirror ball, and the **musician**, who plays the floor's own style or another on request. Every floor has the same plan in its own party theme.
-- **The lobby + terrace**, the places every floor shares: the **sidewalk queue** behind a velvet rope, watched by the doorman; the **reception desk**, where the maître takes requests and rings the bell for the rooms that need you, from every floor; and, on the roof, the **terrace** for rooms waiting on something outside.
+- **The facade.** One lit floor per project, its theme in the windows and its rooms in silhouette. A floor with a room that needs you blinks red. The sidewalk holds the queue and the doorman; the roof holds the smokers.
+- **A floor.** One project's rooms: the card table, the slot machines, the bar (coffee for newcomers, whisky for deliveries), the moon gate where Fable, the house advisor, holds court with a cigar, the couch, the dance floor under a mirror ball, and the musician.
+- **The lobby and the terrace.** What every floor shares: the queue behind a velvet rope, the reception desk where the maître takes requests and rings the bell for every floor, and the terrace on the roof for rooms waiting on CI, a build or a bot.
 
-**The elevator.** On the facade, the car rides the shaft to the floor you click, then its doors open on that view. The **lift** panel in the corner lists every floor, from the terrace (R) to the lobby (L), and rides there from any view. Only you move the car. A room whose state takes it to another place walks to its lift door, disappears, and steps out at the other end: a room that needs you goes down to the bell, and goes back up to its table once you answer.
+Click a floor, or use the **lift** panel, and the elevator takes you there. Rooms ride it too: a room that needs you goes down to the bell, and back up to its table once you answer.
 
-**Which view opens.** With two or more open floors the lounge opens on the facade; with one, straight on that floor; with none, in the lobby. A lounge that opened empty moves to that view when its first floor appears, unless you already did something there: a click in the scene, or a request typed to the maître, keeps you where you are. The red **needs you** chip at the top shows in every view: click it to ride to the lobby with that room's panel open.
-
-**Themes.** Each floor wears a party theme, so you recognize a project at a glance: Chinese hall (`hall`), neon casino (`casino`), art deco speakeasy (`deco`), tiki bar (`tiki`), Tokyo karaoke (`karaoke`) and rooftop garden (`garden`). The theme changes the wall, the palette, the light, one signature piece and the musician's default music (lounge in the hall, house in the casino, jazz in the speakeasy, exotica at the tiki bar, city pop at the karaoke and bossa nova in the garden); the plan of the floor never changes.
-
-- A project gets its floor and its theme the first time it has a room: the next floor number, and the first of `casino`, `deco`, `tiki`, `karaoke`, `garden` and `hall` that no open floor wears (a hash of its name when all six are taken). Both stay with the project for good, so a project whose rooms all closed comes back on the same floor with the same theme.
-- The **"floor N theme: … ▸"** button on a floor moves it to the next theme and saves it. A theme pinned with [`projects.<name>.theme`](docs/guide.md#configuration) shows "set in config" instead, and the button does nothing.
-- Rooms without a project share the **scratch** floor, which keeps maître's own Chinese hall, like the lobby and the terrace. So do rooms you start by hand with `maitre room run`, after about 10 seconds in the lobby.
-- The musician follows the floor's theme while music is on, unless you picked a style by hand in his menu; a hand pick holds in every view. The facade keeps whatever is playing.
-
-The interface stays out of the way. The stage fills the window; one corner holds **Sound** and **Names** buttons and a **?** that opens the model color legend, the other the view switcher (**building**, **floor**, **lobby + terrace**) and the lift panel. The **demo** menu shows up only with `--demo`. The lounge also speaks Portuguese: `--lang pt-BR`.
+Each project gets a party theme so you know it at a glance: Chinese hall, neon casino, art deco speakeasy, tiki bar, Tokyo karaoke and rooftop garden. The theme sets the walls, the light, one signature piece and the musician's music, and it stays with the project. Change it with the floor's button, or pin it with [`projects.<name>.theme`](docs/guide.md#configuration). The lounge speaks English and Portuguese (`--lang pt-BR`).
 
 **Model colors** tell you who is working:
 
@@ -159,7 +182,27 @@ The bell rings only for a real block: a pending permission, a question with opti
 
 ## Configuration
 
-Every setting is in [the guide](docs/guide.md#configuration).
+maître keeps everything it writes in `MAITRE_HOME` (`~/.maitre` by default), and your settings in `$MAITRE_HOME/config.json`: the folders to index, the doorman's cap, the janitor's timing, the vault, per-project base branch, branch prefix and theme. A bad value falls back to its default with a warning.
+
+The routing table ships in [`config/routing.json`](config/routing.json):
+
+```json
+{
+  "simple": "haiku",
+  "explore": "sonnet",
+  "change": "sonnet",
+  "build": "opus",
+  "decide": "opus"
+}
+```
+
+To change a task type's model, override it in `config.json`; `maitre stats` prints the table in force and where each model comes from:
+
+```json
+{"routing": {"models": {"change": "opus"}}}
+```
+
+Every setting, with its default, is in [the guide](docs/guide.md#configuration).
 
 ## maître vs firstmate
 
@@ -194,40 +237,37 @@ If you need many harnesses, many backends, macOS, or a mature tool today, use fi
 
 ## FAQ
 
-**Does it work today?**
-Yes. After `./setup`, Super+M or a click on the maître in the lounge sends a request to a room in its own worktree, and the lounge shows the rooms live; in a terminal, `maitre` opens the reception in herdr. It also has a demo mode with simulated agents. The doorman and the janitor run too (M3a). Parking, waking with `--resume`, PR watching and the router's memory run too (M3b). The lounge is the building, with a floor per project (M4), and you can answer a stuck room, read its conversation and write to it from its panel, or answer from a desktop notification (M5a). Each closed room's outcome is recorded and `maitre stats` shows it (M5b1). You can override the routing table in `config.json`, and `maitre history import` adds your own sessions to stats as context (M5b2); suggestions for the routing table (M5b3) are the roadmap.
-
-**Why herdr and not tmux?**
-herdr gives each room a real tab you can walk into, plus the `agent prompt`, `send-keys`, `send-text` and `read` commands the lounge uses to answer a stuck room after reading its screen (the [spike](docs/spikes/2026-11-28-m5a-prompts.md) has the details). v1 targets one session manager to stay small.
-
-**Why only Claude Code?**
-Rooms are your own Claude Code sessions: your skills, plugins and global rules keep working inside them. Other harnesses are a non-goal for v1.
-
 **Will the janitor delete my work?**
-No. A room closes only when nothing is pending: no uncommitted change or untracked file, no ignored `.env` file, no unpushed commit, no open PR, no question waiting for you, no worktree off its branch or in the middle of a rebase or merge, and no commit that lives only in the worktree's history (the full list is in [The doorman and the janitor](docs/guide.md#the-doorman-and-the-janitor-works-today)). A check that fails counts as pending. The worktree is removed with `git worktree remove`, never `--force`, the branch always stays, and a scratch room's files move to the vault. Anything else goes to the couch, with the reason shown. Run `maitre janitor --dry-run` to see what it would do before it does it.
+No. A room closes only when nothing is pending, and a check that fails counts as pending: the janitor never guesses. Worktrees are removed with `git worktree remove`, never `--force`; branches always stay; a scratch room's files move to the vault. Run `maitre janitor --dry-run` to see what it would do first. The full list of what counts as pending is in [the guide](docs/guide.md#the-doorman-and-the-janitor-works-today).
 
 **Does the lounge load anything from the internet?**
-No. The server binds to `127.0.0.1`, the lounge needs its token (a window gets a one-time ticket that becomes a same-site cookie), and the art and music are generated by code in your browser.
+No. The server binds to `127.0.0.1` behind a token, and the art and the music are generated by code in your browser.
+
+**Why herdr and not tmux?**
+herdr gives each room a real tab you can walk into, plus the commands the lounge needs to read a stuck room's screen and answer it (the [spike](docs/spikes/2026-11-28-m5a-prompts.md) has the details). One session manager keeps v1 small.
+
+**Why only Claude Code?**
+Rooms are your own Claude Code sessions, so your skills, plugins and global rules keep working inside them. Other harnesses are a non-goal for v1.
 
 **Where does the music come from?**
-It is generated live with WebAudio. Each of the six styles has a few songs, each with its own tempo, chords and tune; the musician plays a song to its end, then the style's next one. The grooves, fills and solos vary on the fly. No recordings, so no copyright.
+It is generated live with WebAudio. Each style has a few songs with their own tempo, chords and tune, and the grooves, fills and solos vary as they play. No recordings, so no copyright.
 
 **Why "maître"?**
-The maître d' greets you at the door, finds you the right table and keeps the room running. He is also the mascot: grey slicked hair, a moustache, a red bow tie.
+The maître d' greets you at the door, finds you the right table and keeps the room running. He is also the mascot: grey slicked hair, a moustache and a red bow tie.
 
 ## Roadmap
 
-- [x] **M0 · The lounge:** repo, CLI with a token-gated local server, the pixel lounge in demo mode, music, agent panel, slot machines, English and Portuguese.
-- [x] **M1 · Events:** the Claude Code hook, `maitre room run` and `maitre status`, the daemon, and the lounge showing real rooms over SSE.
-- [x] **M2a · Reception and rooms:** `maitre` and `maitre index`; the guarded reception and the Haiku router; rooms in herdr with their own worktrees and the model their task calls for; each room's project and branch in the lounge.
-- [x] **M2b · The doors:** `./setup`, a clickable maître in the lounge, the app icon, the lounge as a login service, the Super+M quick prompt, and an **Open in terminal** button on each room.
-- [x] **M3a · Doorman and janitor:** the sidewalk queue and the 6-room cap, the janitor that closes idle rooms with nothing pending and couches the rest, minutes in a markdown vault, and `maitre janitor --dry-run`.
-- [x] **M3b · Seats, PRs and memory:** a room on the couch or with an open PR gives up its seat after 30 quiet minutes and wakes with `claude --resume` (`maitre room wake`, a follow-up or the Wake button); PR watching through `gh` (CI and review notices, the merge dance, a PR closed without merge, optional `pr.autoWake`); and the router reading recent minutes, so a new room on an old topic starts with them. Covered by the test suite and checked end to end on a real Claude Code and herdr. A known snag: a status line script that writes a file in the worktree leaves the room's tree dirty, so a merged room can stay on the couch instead of closing.
-- [x] **M4 · The building:** the facade with a floor per project, six party themes with a theme button and `projects.<name>.theme`, the lobby + terrace with the reception, the bell, the queue and the smokers, and the elevator; rooms ride the lift between their floor, the bell and the terrace, and the demo is a building of four made-up projects.
-- [x] **M5a · Answer from the lounge:** answer a stuck room from its panel (a question with one answer, by option or in your own words; "Yes, this time" or "No" to a Bash, Edit or Write permission; the room's own `maitre status blocked` question), only after checking the prompt on its screen; a conversation tab with the room's latest turns and a field to write to it, never over a draft; desktop notifications with option buttons that go through the same checks; and an outcome line for every closed room. Covered by the test suite. Checked end to end on a real Claude Code and herdr for the message field and its draft guard, the conversation, and the room's own questions (answered from the panel and from a notification, stale answers refused); the check of question and permission answers on a real prompt is still pending.
-- [x] **M5b1 · The record:** every close writes a fuller outcome line (how it closed, parks and wakes, routed or by hand, the table's model), the PR of a closed code room is followed for 14 days, the file rotates at 1 MB, and `maitre stats [--days <n>]` prints per task type and model how rooms turned out: counts, merge rate, rooms with no PR, parked share, median blocks and time open, with a row under 5 rooms marked too few to read. Covered by the test suite, including an end-to-end test from opening a room to its stats in an isolated sandbox; not checked against a real Claude Code and herdr.
-- [x] **M5b2 · The owner's table, and history as context:** `routing.models` in `config.json` overrides the routing table entry by entry, and `maitre stats` prints the table in force; `maitre history import [--days <n>] [--dry-run] [--yes]` classifies your own Claude Code sessions, one Haiku call each after you say yes, into `state/history.jsonl` (one line per conversation under a hashed key, no prompt text), and stats shows them apart under `Outside maître (your picks)`. Covered by the test suite, including an isolated end-to-end import; the `--no-session-persistence` flag and `gh`'s not-found texts were checked against the real tools, but the import itself was not run against a real Claude Code.
-- [ ] **M5b3 · Suggestions:** an optional `routing.learn` lets maître suggest a change to the routing table from the record; nothing writes the table, and the router's prompt does not change. Tokens, model switches and redo are later still.
+- [x] **M0 · The lounge:** the pixel lounge in demo mode, with music, agent panels and slot machines, in English and Portuguese.
+- [x] **M1 · Events:** the Claude Code hook, `maitre room run`, `maitre status`, and real rooms in the lounge over SSE.
+- [x] **M2a · Reception and rooms:** the guarded reception, the Haiku router, and rooms in herdr with their own worktrees and models.
+- [x] **M2b · The doors:** `./setup`, the login service, the app icon, Super+M, a clickable maître and **Open in terminal**.
+- [x] **M3a · Doorman and janitor:** the sidewalk queue and the 6-room cap, the janitor and the couch, and minutes in a markdown vault.
+- [x] **M3b · Seats, PRs and memory:** parking after 30 quiet minutes and waking with `claude --resume`, PR watching, and the router reading recent minutes. Checked end to end on a real Claude Code and herdr. A known snag: a status line script that writes a file in the worktree leaves it dirty, so a merged room can stay on the couch.
+- [x] **M4 · The building:** a floor per project, six party themes, the lobby and the terrace, and the elevator.
+- [x] **M5a · Answer from the lounge:** answers from the panel and from desktop notifications, a conversation tab and a message field, all after checking the room's screen. Checked end to end on a real Claude Code and herdr, including question and permission answers; a change of Claude Code theme was not run.
+- [x] **M5b1 · The record:** a fuller outcome line for every close, a 14-day follow-up of the PR, and `maitre stats`. Covered by an isolated end-to-end test; not checked on a real Claude Code and herdr.
+- [x] **M5b2 · The owner's table, and history as context:** the `routing.models` override, the table in force in `maitre stats`, and `maitre history import`, which adds your own Claude Code sessions to stats as context. Covered by an isolated end-to-end test, with the flags and `gh` texts it relies on checked against the real tools; the import itself has not run on a real Claude Code.
+- [ ] **M5b3 · Suggestions:** an optional `routing.learn` that suggests changes to the routing table from the record. Nothing writes the table, and the router's prompt does not change.
 
 ## Credits
 

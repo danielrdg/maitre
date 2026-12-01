@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Outcome, PrValue } from '../src/outcome-read.js';
-import { ROUTING_FILE, effectiveTable, type ModelTable } from '../src/routing-table.js';
+import { ROUTING_FILE, effectiveTable, type EffectiveTable, type ModelTable, type RouteModel } from '../src/routing-table.js';
 import { readJson } from '../src/config.js';
-import { suggest, type Verdict } from '../src/suggest.js';
+import { LEARN, formatSuggestions, pasteRouting, suggest, type Counts, type Reason, type Verdict } from '../src/suggest.js';
 import { TASK_TYPES, type TaskType } from '../src/task-types.js';
 
 const DAY = 86_400_000;
@@ -285,4 +285,135 @@ test('16. one verdict per type, in TASK_TYPES order', () => {
   }
   assert.equal(why(vs.find((v) => v.taskType === 'build')!), 'no-code');
   assert.equal(vs.find((v) => v.taskType === 'build')!.counts.since, undefined);
+});
+
+const upChange = (): Verdict[] => suggest(settled(4, 4), effectiveTable(SHIPPED, { routing: { models: {} } }), { now: NOW });
+const tableFor = (config: unknown) => effectiveTable(SHIPPED, config);
+const sugg = (type: TaskType, model: RouteModel, rule: 'up' | 'down', to: RouteModel): Verdict => ({
+  taskType: type,
+  model,
+  counts: { lines: 8, code: 8, merged: 4, closedUnmerged: 4, settled: 8, open: 0, noPr: 0, mergeRate: 0.5, noPrShare: 0, since: NOW - 3 * DAY },
+  suggestion: { rule, to },
+});
+const none = (type: TaskType, model: RouteModel, reason: Reason): Verdict => ({
+  taskType: type,
+  model,
+  counts: { lines: 0, code: 0, merged: 0, closedUnmerged: 0, settled: 0, open: 0, noPr: 0 },
+  reason,
+});
+const applied = (t: EffectiveTable, vs: Verdict[]): ModelTable => {
+  const m = { ...t.table };
+  for (const v of vs) if (v.suggestion) m[v.taskType] = v.suggestion.to;
+  return m;
+};
+const ctx = { configPath: '/x/config.json', unreadable: false };
+const rest = (vs: Verdict[], t: EffectiveTable): Verdict[] => TASK_TYPES.filter((x) => !vs.some((v) => v.taskType === x)).map((x) => none(x, t.table[x], { why: 'no-code' }));
+const full = (vs: Verdict[], t: EffectiveTable): Verdict[] => TASK_TYPES.map((x) => vs.find((v) => v.taskType === x) ?? rest(vs, t).find((v) => v.taskType === x)!);
+
+test('4.1 paste block keeps overrides and adds the suggestion', () => {
+  const t = tableFor({ routing: { models: { simple: 'sonnet' } } });
+  const vs = full([sugg('change', 'sonnet', 'up', 'opus')], t);
+  const p = pasteRouting(vs, t);
+  assert.deepEqual(p, { routing: { learn: true, models: { simple: 'sonnet', change: 'opus' } } });
+  assert.deepEqual(effectiveTable(SHIPPED, p).table, applied(t, vs));
+});
+
+test('4.2 back to the shipped model drops the key', () => {
+  const t = tableFor({ routing: { models: { build: 'sonnet' } } });
+  assert.equal(t.fileTable.build, 'opus');
+  const vs = full([sugg('build', 'sonnet', 'up', 'opus')], t);
+  const p = pasteRouting(vs, t);
+  assert.deepEqual(p, { routing: { learn: true } });
+  assert.deepEqual(effectiveTable(SHIPPED, p).table, applied(t, vs));
+});
+
+test('4.3 an override equal to the shipped model is kept', () => {
+  const t = tableFor({ routing: { models: { change: 'sonnet' } } });
+  const vs = full([sugg('build', 'opus', 'down', 'sonnet')], t);
+  const p = pasteRouting(vs, t);
+  assert.deepEqual(p, { routing: { learn: true, models: { change: 'sonnet', build: 'sonnet' } } });
+  assert.deepEqual(effectiveTable(SHIPPED, p).table, applied(t, vs));
+});
+
+test('4.5 dropped entries and keys are named, and only then', () => {
+  const vs = (t: EffectiveTable) => full([sugg('change', 'sonnet', 'up', 'opus')], t);
+  const t = tableFor({ routing: { models: { change: 'gpt', nope: 'opus' }, extra: 1 } });
+  assert.equal(t.droppedModels, 2);
+  const text = formatSuggestions(vs(t), t, ctx);
+  assert.ok(text.includes('  invalid entries in routing.models are left out'));
+  assert.ok(text.includes('  1 other keys in routing are left out'));
+  const clean = tableFor({ routing: { models: { simple: 'sonnet' } } });
+  const plain = formatSuggestions(vs(clean), clean, ctx).join('\n');
+  assert.ok(!plain.includes('left out'));
+});
+
+test('4.6 two suggestions share one block; type lines in TASK_TYPES order', () => {
+  const t = tableFor({});
+  const vs = full([sugg('build', 'opus', 'down', 'sonnet'), sugg('change', 'sonnet', 'up', 'opus')], t);
+  const text = formatSuggestions(vs, t, ctx);
+  const typeLines = text.filter((l) => /^ {2}(simple|explore|change|build|decide) /.test(l));
+  assert.deepEqual(typeLines.map((l) => l.trim().split(' ')[0]), [...TASK_TYPES]);
+  assert.equal(text.filter((l) => l.includes('To apply')).length, 1);
+  const json = text.slice(text.findIndex((l) => l.includes('To apply')) + 1).map((l) => l.slice(2)).join('\n');
+  assert.deepEqual(JSON.parse(json), { routing: { learn: true, models: { change: 'opus', build: 'sonnet' } } });
+  assert.ok(json.indexOf('"change"') < json.indexOf('"build"'));
+  assert.ok(text.find((l) => l.includes('build'))!.endsWith('(an experiment)'));
+  assert.ok(text.includes('  To apply, replace the "routing" section of /x/config.json with:'));
+});
+
+test('4.7 unreadable is exactly two lines', () => {
+  const t = tableFor({});
+  assert.deepEqual(formatSuggestions([], t, { configPath: '/x', unreadable: true }), [
+    'Suggestions (routing.learn; last 90 days; the thresholds are provisional)',
+    '  outcomes unreadable; no suggestions',
+  ]);
+});
+
+test('4.8 no suggestion: title and five lines, no block', () => {
+  const t = tableFor({});
+  const text = formatSuggestions(full([], t), t, ctx);
+  assert.equal(text.length, 6);
+  assert.equal(pasteRouting(full([], t), t), undefined);
+  assert.ok(!text.join('\n').includes('To apply'));
+});
+
+test('4.9 every Reason variant names its number', () => {
+  const t = tableFor({});
+  const c = (extra: Partial<Counts>): Counts => ({ lines: 9, code: 9, merged: 4, closedUnmerged: 3, settled: 7, open: 5, noPr: 2, mergeRate: 4 / 7, noPrShare: 2 / 9, since: NOW - 3 * DAY, ...extra });
+  const line = (reason: Reason, counts: Counts = c({})): string => {
+    const v: Verdict = { taskType: 'change', model: 'sonnet', counts, reason };
+    return formatSuggestions(full([v], t), t, ctx).find((l) => l.startsWith('  change'))!;
+  };
+  assert.match(line({ why: 'no-code' }), /no code rooms to judge/);
+  const ns = line({ why: 'no-settled' }, c({ settled: 0, open: 5, noPr: 2 }));
+  assert.match(ns, /5 open/);
+  assert.match(ns, /2 .*no PR/);
+  const few = line({ why: 'too-few' });
+  assert.match(few, /7 settled PRs/);
+  assert.match(few, new RegExp(`needs ${LEARN.upSettled}`));
+  assert.match(line({ why: 'top' }, c({ settled: 9, merged: 4 })), /9 settled.*opus/);
+  const between = line({ why: 'between' }, c({ settled: 10, merged: 7, mergeRate: 0.7 }));
+  assert.match(between, /70%/);
+  assert.match(between, /60%/);
+  assert.match(between, /90%/);
+  assert.match(line({ why: 'down-unmet', unmet: 'settled' }, c({ settled: 12 })), new RegExp(`12 settled.*needs ${LEARN.downSettled}`));
+  assert.match(line({ why: 'down-unmet', unmet: 'newest-closed' }), new RegExp(`closed unmerged among the newest ${LEARN.downNewest}`));
+  assert.match(line({ why: 'down-unmet', unmet: 'no-pr-share' }, c({ code: 20, noPr: 6, noPrShare: 0.3 })), /6 of 20.*30%.*25%/);
+  assert.match(line({ why: 'bottom' }), /already on haiku/);
+  assert.match(line({ why: 'target', target: 'haiku', counts: c({ settled: 9, merged: 3, mergeRate: 1 / 3 }) }), /haiku.*9 settled.*33%/);
+});
+
+test('4.10 an Up suggestion prints the target context only with settled lines there', () => {
+  const t = tableFor({});
+  const withT = (target: Counts): string => {
+    const v = sugg('change', 'sonnet', 'up', 'opus');
+    v.suggestion!.target = target;
+    return formatSuggestions(full([v], t), t, ctx).find((l) => l.startsWith('  change'))!;
+  };
+  const base = sugg('change', 'sonnet', 'up', 'opus').counts;
+  assert.match(withT({ ...base, settled: 3, merged: 3, mergeRate: 1 }), /; opus here before: 3 settled, 100%$/);
+  assert.doesNotMatch(withT({ ...base, settled: 0, merged: 0, closedUnmerged: 0, mergeRate: undefined }), /here before/);
+  const l = withT({ ...base, settled: 0, merged: 0, closedUnmerged: 0, mergeRate: undefined });
+  assert.match(l, /up to opus: 8 settled PRs since 2026-11-28, 4 merged \(50%\), Up needs 8 under 60%$/);
+  assert.equal(upChange().length, 5);
 });

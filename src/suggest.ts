@@ -1,5 +1,5 @@
 import type { Outcome } from './outcome-read.js';
-import { MODELS, type EffectiveTable, type RouteModel } from './routing-table.js';
+import { MODELS, type EffectiveTable, type ModelTable, type RouteModel } from './routing-table.js';
 import { TASK_TYPES, type TaskType } from './task-types.js';
 
 // Provisional: set from the 29-11 outline, before any real data. Recalibrate from the record.
@@ -100,4 +100,79 @@ export function suggest(outcomes: Outcome[], t: EffectiveTable, o: { now: number
     (x) => x.v === 2 && x.via === 'route' && !x.typeGuessed && isModel(x.model) && x.tableModel === x.model && at(x) >= from,
   );
   return TASK_TYPES.map((type) => verdictFor(type, t.table[type], counting.filter((x) => x.taskType === type)));
+}
+
+const TITLE = `Suggestions (routing.learn; last ${LEARN.windowDays} days; the thresholds are provisional)`;
+const pct = (x: number | undefined): string => `${Math.round((x ?? 0) * 100)}%`;
+const pctOf = (x: number): string => `${Math.round(x * 100)}%`;
+const day = (ms: number | undefined): string => (ms === undefined ? 'unknown' : new Date(ms).toISOString().slice(0, 10));
+
+function suggestionText(v: Verdict): string {
+  const s = v.suggestion!;
+  const c = v.counts;
+  const seen = `${c.settled} settled PRs since ${day(c.since)}, ${c.merged} merged (${pct(c.mergeRate)})`;
+  if (s.rule === 'down') {
+    return `try down to ${s.to}: ${seen}; Try down needs ${LEARN.downSettled} at ${pctOf(LEARN.downAtLeast)} or more, none closed unmerged among the newest ${LEARN.downNewest}, no-PR share under ${pctOf(LEARN.downNoPrBelow)} (an experiment)`;
+  }
+  const before = s.target !== undefined && s.target.settled > 0 ? `; ${s.to} here before: ${s.target.settled} settled, ${pct(s.target.mergeRate)}` : '';
+  return `up to ${s.to}: ${seen}, Up needs ${LEARN.upSettled} under ${pctOf(LEARN.upBelow)}${before}`;
+}
+
+function reasonText(v: Verdict): string {
+  const c = v.counts;
+  const r = v.reason!;
+  switch (r.why) {
+    case 'no-code':
+      return 'no code rooms to judge';
+    case 'no-settled':
+      return `no settled PRs yet: ${c.open} open, ${c.noPr} with no PR`;
+    case 'too-few':
+      return `no suggestion: ${c.settled} settled PRs since ${day(c.since)}, a rule needs ${LEARN.upSettled}`;
+    case 'top':
+      return `no suggestion: ${c.settled} settled PRs, ${c.merged} merged (${pct(c.mergeRate)}), but already on opus`;
+    case 'between':
+      return `no suggestion: ${c.merged} merged of ${c.settled} settled (${pct(c.mergeRate)}), between Up (under ${pctOf(LEARN.upBelow)}) and Try down (${pctOf(LEARN.downAtLeast)} or more)`;
+    case 'down-unmet':
+      if (r.unmet === 'settled') return `no suggestion: ${c.settled} settled PRs, Try down needs ${LEARN.downSettled}`;
+      if (r.unmet === 'newest-closed') return `no suggestion: a PR closed unmerged among the newest ${LEARN.downNewest}, Try down needs none`;
+      return `no suggestion: ${c.noPr} of ${c.code} code rooms have no PR (${pct(c.noPrShare)}), Try down needs under ${pctOf(LEARN.downNoPrBelow)}`;
+    case 'bottom':
+      return `no suggestion: ${c.settled} settled PRs, ${c.merged} merged (${pct(c.mergeRate)}), but already on haiku`;
+    case 'target':
+      return `no suggestion: Try down to ${r.target} blocked, ${r.target} here before: ${r.counts.settled} settled, ${pct(r.counts.mergeRate)}, under ${pctOf(LEARN.upBelow)} with ${LEARN.upSettled} needed`;
+  }
+}
+
+export interface PasteRouting {
+  routing: { learn: true; models?: Partial<ModelTable> };
+}
+
+export function pasteRouting(vs: Verdict[], t: EffectiveTable): PasteRouting | undefined {
+  if (!vs.some((v) => v.suggestion)) return undefined;
+  const models: Partial<ModelTable> = {};
+  for (const type of TASK_TYPES) {
+    const s = vs.find((v) => v.taskType === type)?.suggestion;
+    if (s !== undefined) {
+      if (s.to !== t.fileTable[type]) models[type] = s.to;
+    } else if (t.sources[type] === 'override') models[type] = t.table[type];
+  }
+  return { routing: Object.keys(models).length > 0 ? { learn: true, models } : { learn: true } };
+}
+
+export function formatSuggestions(vs: Verdict[], t: EffectiveTable, ctx: { configPath: string; unreadable: boolean }): string[] {
+  if (ctx.unreadable) return [TITLE, '  outcomes unreadable; no suggestions'];
+  const lines = [TITLE];
+  for (const type of TASK_TYPES) {
+    const v = vs.find((x) => x.taskType === type);
+    if (v === undefined) continue;
+    lines.push(`  ${type.padEnd(7)} ${v.model.padEnd(6)} ${v.suggestion ? suggestionText(v) : reasonText(v)}`);
+  }
+  if (t.droppedModels > 0) lines.push('  invalid entries in routing.models are left out');
+  if (t.droppedRoutingKeys > 0) lines.push(`  ${t.droppedRoutingKeys} other keys in routing are left out`);
+  const block = pasteRouting(vs, t);
+  if (block !== undefined) {
+    lines.push(`  To apply, replace the "routing" section of ${ctx.configPath} with:`);
+    for (const l of JSON.stringify(block, null, 2).split('\n')) lines.push(`  ${l}`);
+  }
+  return lines;
 }

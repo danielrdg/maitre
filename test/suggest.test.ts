@@ -308,6 +308,45 @@ test('14b. the target-cell check judges each run on the model below on its own',
   assert.equal(o.reason.counts.merged, 2);
 });
 
+test('14c. a bad pooled record on the model below blocks Try down even when no run reaches 8 settled', () => {
+  const opus = { model: 'opus', tableModel: 'opus' } as const;
+  const breakers: [string, Outcome[]][] = [
+    ['one haiku line', [out({ model: 'haiku', tableModel: 'haiku', pr: 'MERGED', createdAt: NOW - 40 * DAY })]],
+    ['three opus lines', many(3, { ...opus, pr: 'MERGED', createdAt: NOW - 40 * DAY })],
+  ];
+  for (const [name, breaker] of breakers) {
+    const lines = [
+      ...settled(0, 4, { createdAt: NOW - 50 * DAY }),
+      ...breaker,
+      ...settled(0, 4, { createdAt: NOW - 30 * DAY }),
+      ...settled(15, 0, { ...opus, createdAt: NOW - 10 * DAY }),
+    ];
+    const v = verdict(lines, 'change', { change: 'opus' });
+    assert.equal(v.suggestion, undefined, name);
+    assert.ok(v.reason?.why === 'target', `${name}: ${JSON.stringify(v.reason)}`);
+    assert.equal(v.reason.target, 'sonnet', name);
+    assert.equal(v.reason.counts.settled, 8, name);
+    assert.equal(v.reason.counts.merged, 0, name);
+  }
+});
+
+test('14d. a line on another model opened at the same time as a line on the model below ends the run, in either order', () => {
+  const opus = { model: 'opus', tableModel: 'opus' } as const;
+  const haikuAt = (at: number): Outcome => out({ model: 'haiku', tableModel: 'haiku', pr: 'MERGED', createdAt: at });
+  const tiedSonnet = out({ pr: 'CLOSED', createdAt: NOW - 30 * DAY });
+  const tiedHaiku = haikuAt(NOW - 30 * DAY);
+  // Pooled, sonnet is 15 of 23 (65%): only a 7 + 1 run of closed lines could block.
+  const head = [...settled(15, 0, { createdAt: NOW - 60 * DAY }), haikuAt(NOW - 55 * DAY), ...settled(0, 7, { createdAt: NOW - 40 * DAY })];
+  const tail = settled(15, 0, { ...opus, createdAt: NOW - 10 * DAY });
+  for (const [name, tie] of [
+    ['sonnet first', [tiedSonnet, tiedHaiku]],
+    ['haiku first', [tiedHaiku, tiedSonnet]],
+  ] as const) {
+    const v = verdict([...head, ...tie, ...tail], 'change', { change: 'opus' });
+    assert.deepEqual(v.suggestion, { rule: 'down', to: 'sonnet' }, `${name}: ${JSON.stringify(v.reason)}`);
+  }
+});
+
 test('15. a good record on the model above does not block Up, and rides along', () => {
   const opus = settled(15, 0, { model: 'opus', tableModel: 'opus', createdAt: NOW - 20 * DAY });
   const sonnet = settled(2, 6, { createdAt: NOW - 10 * DAY });

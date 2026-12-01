@@ -65,7 +65,9 @@ const upFires = (c: Counts): boolean => c.settled >= LEARN.upSettled && c.mergeR
 function runsOn(model: RouteModel, lines: Outcome[]): Outcome[][] {
   const runs: Outcome[][] = [];
   let run: Outcome[] | undefined;
-  for (const o of [...lines].sort((a, b) => a.createdAt - b.createdAt)) {
+  // On a tie, the line on another model comes first, so it ends the run (as the restart point does).
+  const order = (a: Outcome, b: Outcome): number => a.createdAt - b.createdAt || Number(a.tableModel === model) - Number(b.tableModel === model);
+  for (const o of [...lines].sort(order)) {
     if (o.tableModel !== model) run = undefined;
     else if (run !== undefined) run.push(o);
     else runs.push((run = [o]));
@@ -100,7 +102,8 @@ function verdictFor(taskType: TaskType, model: RouteModel, lines: Outcome[]): Ve
   if (counts.noPrShare! >= LEARN.downNoPrBelow) return { ...v, reason: { why: 'down-unmet', unmet: 'no-pr-share' } };
   if (i === 0) return { ...v, reason: { why: 'bottom' } };
   const to = MODELS[i - 1];
-  const blocking = runsOn(to, lines).map(countsOf).filter(upFires).at(-1);
+  const pooled = cellOn(to);
+  const blocking = runsOn(to, lines).map(countsOf).filter(upFires).at(-1) ?? (upFires(pooled) ? pooled : undefined);
   if (blocking !== undefined) return { ...v, reason: { why: 'target', target: to, counts: blocking } };
   return { ...v, suggestion: { rule: 'down', to } };
 }

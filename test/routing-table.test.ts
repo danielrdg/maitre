@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ROUTING_FILE, effectiveTable, loadTable, modelFor, type ModelTable } from '../src/routing-table.js';
@@ -93,4 +93,45 @@ test('modelFor with a table reads only the table', () => {
   assert.equal(modelFor('build', t), 'haiku');
   assert.equal(modelFor('mystery', t), 'sonnet');
   assert.equal(modelFor('__proto__', t), 'sonnet');
+});
+
+test('learn true is on, silent', () => {
+  const t = effectiveTable(SHIPPED, { routing: { learn: true } });
+  assert.equal(t.learn, true); assert.equal(t.learnWarning, undefined); assert.deepEqual(t.warnings, []);
+});
+
+test('learn absent or false is off, silent', () => {
+  for (const c of [undefined, {}, { routing: {} }, { routing: { learn: false } }]) {
+    const t = effectiveTable(SHIPPED, c); assert.equal(t.learn, false); assert.equal(t.learnWarning, undefined);
+  }
+});
+
+test('learn of another type is off with a learnWarning, never in warnings', () => {
+  for (const v of ['yes', 1, null, {}]) {
+    const t = effectiveTable(SHIPPED, { routing: { learn: v } });
+    assert.equal(t.learn, false);
+    assert.equal(t.learnWarning, 'config: routing.learn must be true or false; suggestions are off');
+    assert.deepEqual(t.warnings, []);
+  }
+});
+
+test('learn is read when models has the wrong shape', () => {
+  const t = effectiveTable(SHIPPED, { routing: { learn: true, models: 'x' } });
+  assert.equal(t.learn, true); assert.equal(t.droppedModels, 1);
+});
+
+test('fileTable is the shipped table under an override; dropped counts', () => {
+  const t = effectiveTable(SHIPPED, { routing: { models: { change: 'opus', build: 'gpt', nope: 'haiku' }, extra: 1 } });
+  assert.deepEqual(t.fileTable, SHIPPED); assert.equal(t.table.change, 'opus');
+  assert.equal(t.droppedModels, 2); assert.equal(t.droppedRoutingKeys, 1);
+});
+
+test('an unreadable config.json is learn off', () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-learn-'));
+  try {
+    writeFileSync(join(home, 'config.json'), '{');
+    assert.equal(loadTable({ ...process.env, MAITRE_HOME: home }).learn, false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

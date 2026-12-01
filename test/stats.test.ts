@@ -256,6 +256,16 @@ test('formatTable lists every type with its model and source, then the warnings,
   ]);
 });
 
+test('formatTable prints the learnWarning last, before the queued note, and nothing when absent', () => {
+  const lines = formatTable({ ...loaded(), learnWarning: 'config: routing.learn must be true or false; suggestions are off' });
+  assert.deepEqual(lines.slice(-3), [
+    '  warning: config: routing.models.refactor is not a task type; ignoring it',
+    '  warning: config: routing.learn must be true or false; suggestions are off',
+    '  requests already queued keep the model they were routed with',
+  ]);
+  assert.equal(formatTable(loaded()).filter((l) => l.includes('routing.learn')).length, 0);
+});
+
 test('formatTable says the table is unreadable', () => {
   assert.deepEqual(formatTable({ error: 'cannot read x: boom' }), ['Table in force', '  unreadable: cannot read x: boom']);
 });

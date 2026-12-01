@@ -1,0 +1,23 @@
+Table in force
+  simple  haiku  routing.json
+  explore sonnet routing.json
+  change  sonnet routing.json
+  build   opus   routing.json
+  decide  opus   routing.json
+  requests already queued keep the model they were routed with
+outcomes: 28 lines read, 2099-01-01 to 2099-01-01
+rooms closed in the last 90 days: 28
+Routed
+  type   model  rooms code pr merged closed open no-pr merge% no-pr% parked% blocks open-min
+  simple haiku  2     0    0  0      0      0    0     -      -      -       -      -  too few to read
+  change sonnet 8     8    8  3      5      0    0     38%    0%     0%      0      -
+  build  opus   17    17   15 15     0      0    2     100%   12%    0%      0      -
+Opened by hand
+  type   model rooms code pr merged closed open no-pr merge% no-pr% parked% blocks open-min
+  change opus  1     1    1  0      1      0    0     -      -      -       -      -  too few to read
+Origin unknown
+  none
+history: nothing imported yet (maitre history import)
+sessions in the last 90 days: 0
+Outside maître (your picks)
+  none

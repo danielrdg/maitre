@@ -167,11 +167,11 @@ export function formatSuggestions(vs: Verdict[], t: EffectiveTable, ctx: { confi
     if (v === undefined) continue;
     lines.push(`  ${type.padEnd(7)} ${v.model.padEnd(6)} ${v.suggestion ? suggestionText(v) : reasonText(v)}`);
   }
-  if (t.droppedModels > 0) lines.push('  invalid entries in routing.models are left out');
-  if (t.droppedRoutingKeys > 0) lines.push(`  ${t.droppedRoutingKeys} other keys in routing are left out`);
   const block = pasteRouting(vs, t);
   if (block !== undefined) {
     lines.push(`  To apply, replace the "routing" section of ${ctx.configPath} with:`);
+    if (t.droppedModels > 0) lines.push('  invalid entries in routing.models are left out');
+    if (t.droppedRoutingKeys > 0) lines.push(`  ${t.droppedRoutingKeys} other keys in routing are left out`);
     for (const l of JSON.stringify(block, null, 2).split('\n')) lines.push(`  ${l}`);
   }
   return lines;

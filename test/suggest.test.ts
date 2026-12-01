@@ -340,11 +340,21 @@ test('4.5 dropped entries and keys are named, and only then', () => {
   const t = tableFor({ routing: { models: { change: 'gpt', nope: 'opus' }, extra: 1 } });
   assert.equal(t.droppedModels, 2);
   const text = formatSuggestions(vs(t), t, ctx);
-  assert.ok(text.includes('  invalid entries in routing.models are left out'));
-  assert.ok(text.includes('  1 other keys in routing are left out'));
+  const intro = text.findIndex((l) => l.includes('To apply'));
+  assert.deepEqual(text.slice(intro + 1, intro + 3), ['  invalid entries in routing.models are left out', '  1 other keys in routing are left out']);
+  assert.equal(text[intro + 3], '  {');
   const clean = tableFor({ routing: { models: { simple: 'sonnet' } } });
   const plain = formatSuggestions(vs(clean), clean, ctx).join('\n');
   assert.ok(!plain.includes('left out'));
+});
+
+test('4.5b dropped counts with no suggestion print neither line', () => {
+  const t = tableFor({ routing: { models: { change: 'gpt' }, extra: 1 } });
+  assert.equal(t.droppedModels, 1);
+  assert.equal(t.droppedRoutingKeys, 1);
+  const text = formatSuggestions(full([], t), t, ctx);
+  assert.equal(text.length, 6);
+  assert.ok(!text.join('\n').includes('left out'));
 });
 
 test('4.6 two suggestions share one block; type lines in TASK_TYPES order', () => {

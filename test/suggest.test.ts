@@ -43,6 +43,9 @@ const byClose = (prs: PrValue[], extra: Partial<Outcome> = {}): Outcome[] =>
 const prsWith = (n: number, closedAtIndex: number[]): PrValue[] =>
   Array.from({ length: n }, (_, i) => (closedAtIndex.includes(i) ? 'CLOSED' : 'MERGED'));
 
+// The close time of the 10th newest line.
+const at9 = (lines: Outcome[]): number => lines[9].closedFinalAt!;
+
 const verdict = (os: Outcome[], type: TaskType, models: Record<string, string> = {}): Verdict => {
   const v = suggest(os, effectiveTable(SHIPPED, { routing: { models } }), { now: NOW }).find((x) => x.taskType === type);
   assert.ok(v, `no verdict for ${type}`);
@@ -119,6 +122,17 @@ test('6. newest-closed looks at the newest 10 settled by close time', () => {
   // Close time decides, not creation order.
   const lines = byClose(prsWith(20, [3])).map((o, i) => ({ ...o, createdAt: NOW - 10 * DAY + i * HOUR }));
   assert.deepEqual(verdict(lines, 'change').reason, { why: 'down-unmet', unmet: 'newest-closed' });
+});
+
+test('6b. a close-time tie at the newest-10 edge counts the CLOSED line as newer', () => {
+  const merged = byClose(prsWith(19, []));
+  const tied = out({ pr: 'CLOSED', ...closedAt(at9(merged)) });
+  for (const [name, lines] of [
+    ['CLOSED first', [tied, ...merged]],
+    ['CLOSED last', [...merged, tied]],
+  ] as const) {
+    assert.deepEqual(verdict([...lines], 'change').reason, { why: 'down-unmet', unmet: 'newest-closed' }, name);
+  }
 });
 
 test('7. the no-PR share', () => {

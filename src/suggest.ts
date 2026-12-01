@@ -83,7 +83,7 @@ function verdictFor(taskType: TaskType, model: RouteModel, lines: Outcome[]): Ve
   if (counts.settled < LEARN.downSettled) return { ...v, reason: { why: 'down-unmet', unmet: 'settled' } };
   const newest = cell
     .filter((o) => o.kind === 'code' && (o.pr === 'MERGED' || o.pr === 'CLOSED'))
-    .sort((a, b) => at(b) - at(a))
+    .sort((a, b) => at(b) - at(a) || Number(b.pr === 'CLOSED') - Number(a.pr === 'CLOSED'))
     .slice(0, LEARN.downNewest);
   if (newest.some((o) => o.pr === 'CLOSED')) return { ...v, reason: { why: 'down-unmet', unmet: 'newest-closed' } };
   if (counts.noPrShare! >= LEARN.downNoPrBelow) return { ...v, reason: { why: 'down-unmet', unmet: 'no-pr-share' } };

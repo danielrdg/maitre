@@ -294,6 +294,18 @@ test('14b. the target-cell check judges each run on the model below on its own',
   assert.ok(w.reason?.why === 'target', JSON.stringify(w.reason));
   assert.equal(w.reason.counts.merged, 3);
   assert.equal(w.reason.counts.since, NOW - 20 * DAY);
+
+  // An older run fires even when the newest does not.
+  const older = [
+    ...settled(2, 6, { createdAt: NOW - 50 * DAY }),
+    out({ ...haiku, pr: 'MERGED', createdAt: NOW - 40 * DAY }),
+    ...settled(2, 0, { createdAt: NOW - 20 * DAY }),
+    ...settled(15, 0, { ...opus, createdAt: NOW - 10 * DAY }),
+  ];
+  const o = verdict(older, 'change', { change: 'opus' });
+  assert.ok(o.reason?.why === 'target', JSON.stringify(o.reason));
+  assert.equal(o.reason.counts.settled, 8);
+  assert.equal(o.reason.counts.merged, 2);
 });
 
 test('15. a good record on the model above does not block Up, and rides along', () => {

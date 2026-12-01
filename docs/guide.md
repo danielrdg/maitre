@@ -289,6 +289,29 @@ If the lounge cannot start or no window can open, the icon and the shortcut show
 ~/.maitre/bin/maitre prompt     # $MAITRE_HOME/bin/maitre prompt if you set MAITRE_HOME
 ```
 
+## The lounge, view by view
+
+The lounge is the point. It is pixel art drawn entirely by code: no sprite sheets, no third-party assets. It uses the [Pixelify Sans](https://fonts.google.com/specimen/Pixelify+Sans) and [Silkscreen](https://fonts.google.com/specimen/Silkscreen) fonts, both under the SIL Open Font License.
+
+**Today** the lounge is a building at night, with three views:
+
+- **The building**, the facade: one lit floor per project with an open room, stacked in floor order, each with its theme in the windows and the silhouettes of its rooms. A floor with a room that needs you blinks red with a "!". The sidewalk holds the queue and the doorman, and the roof holds the smokers. The list on the right names the open floors: click a row, a floor or its call button to ride the elevator there. Four project floors fit; from the fifth on, the facade scrolls (the mouse wheel, or a ride).
+- **A floor**, one project's rooms: the **card table**, the **slot machines**, the **bar** with coffee for newcomers and whisky for deliveries, the **moon gate** where Fable, the house advisor, holds court with a cigar, the **couch**, the **dance floor** under a mirror ball, and the **musician**, who plays the floor's own style or another on request. Every floor has the same plan in its own party theme.
+- **The lobby + terrace**, the places every floor shares: the **sidewalk queue** behind a velvet rope, watched by the doorman; the **reception desk**, where the maître takes requests and rings the bell for the rooms that need you, from every floor; and, on the roof, the **terrace** for rooms waiting on something outside.
+
+**The elevator.** On the facade, the car rides the shaft to the floor you click, then its doors open on that view. The **lift** panel in the corner lists every floor, from the terrace (R) to the lobby (L), and rides there from any view. Only you move the car. A room whose state takes it to another place walks to its lift door, disappears, and steps out at the other end: a room that needs you goes down to the bell, and goes back up to its table once you answer.
+
+**Which view opens.** With two or more open floors the lounge opens on the facade; with one, straight on that floor; with none, in the lobby. A lounge that opened empty moves to that view when its first floor appears, unless you already did something there: a click in the scene, or a request typed to the maître, keeps you where you are. The red **needs you** chip at the top shows in every view: click it to ride to the lobby with that room's panel open.
+
+**Themes.** Each floor wears a party theme, so you recognize a project at a glance: Chinese hall (`hall`), neon casino (`casino`), art deco speakeasy (`deco`), tiki bar (`tiki`), Tokyo karaoke (`karaoke`) and rooftop garden (`garden`). The theme changes the wall, the palette, the light, one signature piece and the musician's default music (lounge in the hall, house in the casino, jazz in the speakeasy, exotica at the tiki bar, city pop at the karaoke and bossa nova in the garden); the plan of the floor never changes.
+
+- A project gets its floor and its theme the first time it has a room: the next floor number, and the first of `casino`, `deco`, `tiki`, `karaoke`, `garden` and `hall` that no open floor wears (a hash of its name when all six are taken). Both stay with the project for good, so a project whose rooms all closed comes back on the same floor with the same theme.
+- The **"floor N theme: … ▸"** button on a floor moves it to the next theme and saves it. A theme pinned with [`projects.<name>.theme`](#configuration) shows "set in config" instead, and the button does nothing.
+- Rooms without a project share the **scratch** floor, which keeps maître's own Chinese hall, like the lobby and the terrace. So do rooms you start by hand with `maitre room run`, after about 10 seconds in the lobby.
+- The musician follows the floor's theme while music is on, unless you picked a style by hand in his menu; a hand pick holds in every view. The facade keeps whatever is playing.
+
+The interface stays out of the way. The stage fills the window; one corner holds **Sound** and **Names** buttons and a **?** that opens the model color legend, the other the view switcher (**building**, **floor**, **lobby + terrace**) and the lift panel. The **demo** menu shows up only with `--demo`. The lounge also speaks Portuguese: `--lang pt-BR`.
+
 ## Configuration
 
 **Today** the settings are the CLI flags in [Run the demo lounge](#run-the-demo-lounge-works-today), a few environment variables and one config file:

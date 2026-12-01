@@ -524,7 +524,7 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
 8. An unreadable record prints one line, `outcomes unreadable; no suggestions`, instead of a line per type.
 9. Added while building: when two settled lines have the same close time, a closed-unmerged one counts as newer than a merged one, so the "none closed unmerged among the newest 10" test errs toward no suggestion.
 10. Added at the final review: the target-cell check judges each run on the model below on its own (§6.3), not all of its rooms together. Lumped together, 15 good sonnet rooms from long ago could outweigh 8 bad recent ones and let Try down go back to sonnet.
-11. A line closed in the future (a clock set wrong) still counts: the window has a lower bound only, as in the `maitre stats` tables, which count the same line. Known and kept.
+11. A line closed in the future (a clock set wrong) still counts: the window has a lower bound only, as in the `maitre stats` tables, which count the same line. A known, conservative behaviour, kept.
 
 **M3b calls for the owner to confirm.** These choices were made by the designer or the builders, not by the owner; each one is easy to change.
 

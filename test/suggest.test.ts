@@ -382,7 +382,8 @@ test('4.5 dropped entries and keys are named, and only then', () => {
   const text = formatSuggestions(vs(t), t, ctx);
   const intro = text.findIndex((l) => l.includes('To apply'));
   assert.deepEqual(text.slice(intro + 1, intro + 3), ['  invalid entries in routing.models are left out', '  1 other key in routing is left out']);
-  assert.equal(text[intro + 3], '  {');
+  assert.equal(text[intro + 3], '  "routing": {');
+  assert.equal(text.at(-1), '  }');
   const two = tableFor({ routing: { models: {}, extra: 1, more: 2 } });
   assert.ok(formatSuggestions(vs(two), two, ctx).includes('  2 other keys in routing are left out'));
   const clean = tableFor({ routing: { models: { simple: 'sonnet' } } });
@@ -406,11 +407,15 @@ test('4.6 two suggestions share one block; type lines in TASK_TYPES order', () =
   const typeLines = text.filter((l) => /^ {2}(simple|explore|change|build|decide) /.test(l));
   assert.deepEqual(typeLines.map((l) => l.trim().split(' ')[0]), [...TASK_TYPES]);
   assert.equal(text.filter((l) => l.includes('To apply')).length, 1);
-  const json = text.slice(text.findIndex((l) => l.includes('To apply')) + 1).map((l) => l.slice(2)).join('\n');
-  assert.deepEqual(JSON.parse(json), { routing: { learn: true, models: { change: 'opus', build: 'sonnet' } } });
+  const member = text.slice(text.findIndex((l) => l.includes('To apply')) + 1);
+  assert.equal(member[0], '  "routing": {');
+  assert.equal(member.at(-1), '  }');
+  const json = member.map((l) => l.slice(2)).join('\n');
+  assert.deepEqual(JSON.parse(`{${json}}`), { routing: { learn: true, models: { change: 'opus', build: 'sonnet' } } });
+  assert.deepEqual(JSON.parse(`{${json}}`), pasteRouting(vs, t));
   assert.ok(json.indexOf('"change"') < json.indexOf('"build"'));
   assert.ok(text.find((l) => l.includes('build'))!.endsWith('(an experiment)'));
-  assert.ok(text.includes('  To apply, replace the "routing" section of /x/config.json with:'));
+  assert.ok(text.includes('  To apply, replace the "routing" key in /x/config.json with:'));
 });
 
 test('4.7 unreadable is exactly two lines', () => {

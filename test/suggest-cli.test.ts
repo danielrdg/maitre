@@ -63,7 +63,8 @@ test('stats with learn true prints the suggestions after Origin unknown and befo
   assert.match(section.find((l) => /^ {2}simple /.test(l)) ?? '', /no code/);
   const intro = section.findIndex((l) => l.startsWith('  To apply'));
   assert.ok(intro > 0, r.stdout);
-  const block = JSON.parse(section.slice(intro + 1).map((l) => l.slice(2)).join('\n'));
+  assert.equal(section[intro + 1], '  "routing": {');
+  const block = JSON.parse(`{${section.slice(intro + 1).map((l) => l.slice(2)).join('\n')}}`);
   assert.deepEqual(block, { routing: { learn: true, models: { change: 'opus', build: 'sonnet' } } });
 });
 

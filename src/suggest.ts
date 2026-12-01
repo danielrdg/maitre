@@ -184,11 +184,12 @@ export function formatSuggestions(vs: Verdict[], t: EffectiveTable, ctx: { confi
   }
   const block = pasteRouting(vs, t);
   if (block !== undefined) {
-    lines.push(`  To apply, replace the "routing" section of ${ctx.configPath} with:`);
+    lines.push(`  To apply, replace the "routing" key in ${ctx.configPath} with:`);
     if (t.droppedModels > 0) lines.push('  invalid entries in routing.models are left out');
     if (t.droppedRoutingKeys === 1) lines.push('  1 other key in routing is left out');
     if (t.droppedRoutingKeys > 1) lines.push(`  ${t.droppedRoutingKeys} other keys in routing are left out`);
-    for (const l of JSON.stringify(block, null, 2).split('\n')) lines.push(`  ${l}`);
+    // The member alone, without the outer braces: its lines already sit at the two-space section indent.
+    lines.push(...JSON.stringify(block, null, 2).split('\n').slice(1, -1));
   }
   return lines;
 }

@@ -427,3 +427,12 @@ test('4.10 an Up suggestion prints the target context only with settled lines th
   assert.match(l, /up to opus: 8 settled PRs since 2026-11-28, 4 merged \(50%\), Up needs 8 under 60%$/);
   assert.equal(upChange().length, 5);
 });
+
+test('4.11 an out-of-range open time prints unknown for the since date', () => {
+  const t = tableFor({});
+  const vs = suggest([...settled(3, 4), out({ pr: 'CLOSED', createdAt: -1e16 })], t, { now: NOW });
+  const v = vs.find((x) => x.taskType === 'change')!;
+  assert.equal(v.counts.since, -1e16);
+  const l = formatSuggestions(vs, t, ctx).find((x) => x.startsWith('  change'))!;
+  assert.match(l, /up to opus: 8 settled PRs since unknown, /);
+});

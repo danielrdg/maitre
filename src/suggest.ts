@@ -105,7 +105,10 @@ export function suggest(outcomes: Outcome[], t: EffectiveTable, o: { now: number
 const TITLE = `Suggestions (routing.learn; last ${LEARN.windowDays} days; the thresholds are provisional)`;
 const pct = (x: number | undefined): string => `${Math.round((x ?? 0) * 100)}%`;
 const pctOf = (x: number): string => `${Math.round(x * 100)}%`;
-const day = (ms: number | undefined): string => (ms === undefined ? 'unknown' : new Date(ms).toISOString().slice(0, 10));
+const day = (ms: number | undefined): string => {
+  const d = new Date(ms ?? NaN);
+  return Number.isFinite(d.getTime()) ? d.toISOString().slice(0, 10) : 'unknown';
+};
 
 function suggestionText(v: Verdict): string {
   const s = v.suggestion!;

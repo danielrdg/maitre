@@ -100,3 +100,17 @@ test('stats with learn true and unreadable outcomes prints the two-line form and
   assert.match(r.stdout, /Suggestions[^\n]*\n {2}outcomes unreadable; no suggestions\n/);
   assert.ok(!r.stdout.includes('To apply'));
 });
+
+test('stats with learn true survives an out-of-range open time and still prints history', () => {
+  const bad = {
+    v: 2, room: 'far-past', createdAt: -1e16, project: 'p', kind: 'code', taskType: 'change', typeGuessed: false,
+    model: 'sonnet', tableModel: 'sonnet', via: 'route', closedAt: 4070912460000, closedFinalAt: 4070912460000, closedHow: 'idle', pr: 'MERGED', blocks: 0,
+  };
+  const r = run(homeWith({ roots: [], projects: {}, routing: { learn: true } }, [JSON.stringify(bad)]));
+  assert.equal(r.status, 0, r.stderr);
+  const lines = r.stdout.split('\n');
+  const title = lines.findIndex((l) => l.startsWith('Suggestions'));
+  const history = lines.findIndex((l) => l.startsWith('history:'));
+  assert.ok(title >= 0 && history > title, r.stdout);
+  assert.match(lines.slice(title, history).find((l) => /^ {2}change /.test(l)) ?? '', /since unknown/);
+});

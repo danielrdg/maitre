@@ -15,6 +15,11 @@ export interface EffectiveTable {
   table: ModelTable;
   sources: Record<TaskType, 'file' | 'override'>;
   warnings: string[];
+  learn: boolean;
+  learnWarning?: string;
+  fileTable: ModelTable;
+  droppedModels: number;
+  droppedRoutingKeys: number;
 }
 
 const isObject = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
@@ -30,18 +35,24 @@ export function effectiveTable(file: unknown, config: unknown): EffectiveTable {
     table[t] = isModel(m) ? m : DEFAULT_MODEL;
     sources[t] = 'file';
   }
+  const fileTable = { ...table };
   const warnings: string[] = [];
+  const out: EffectiveTable = { table, sources, warnings, learn: false, fileTable, droppedModels: 0, droppedRoutingKeys: 0 };
   const routing = isObject(config) ? config.routing : undefined;
-  if (routing === undefined) return { table, sources, warnings };
+  if (routing === undefined) return out;
   if (!isObject(routing)) {
     warnings.push('config: routing must be an object; the routing override is ignored');
-    return { table, sources, warnings };
+    return out;
   }
+  out.learn = routing.learn === true;
+  if (routing.learn !== undefined && typeof routing.learn !== 'boolean') out.learnWarning = 'config: routing.learn must be true or false; suggestions are off';
+  out.droppedRoutingKeys = Object.keys(routing).filter((k) => k !== 'learn' && k !== 'models').length;
   const models = routing.models;
-  if (models === undefined) return { table, sources, warnings };
+  if (models === undefined) return out;
   if (!isObject(models)) {
     warnings.push('config: routing.models must be an object; the routing override is ignored');
-    return { table, sources, warnings };
+    out.droppedModels = 1;
+    return out;
   }
   for (const [key, value] of Object.entries(models)) {
     if (!isTaskType(key)) warnings.push(`config: routing.models.${shown(key)} is not a task type; ignoring it`);
@@ -49,9 +60,11 @@ export function effectiveTable(file: unknown, config: unknown): EffectiveTable {
     else {
       table[key] = value;
       sources[key] = 'override';
+      continue;
     }
+    out.droppedModels++;
   }
-  return { table, sources, warnings };
+  return out;
 }
 
 export function loadTable(env: NodeJS.ProcessEnv = process.env): EffectiveTable {

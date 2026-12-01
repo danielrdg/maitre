@@ -193,15 +193,20 @@ export function formatTable(t: EffectiveTable | { error: string }): string[] {
     'Table in force',
     ...TASK_TYPES.map((type) => `  ${type.padEnd(7)} ${t.table[type].padEnd(6)} ${t.sources[type] === 'file' ? 'routing.json' : 'override'}`),
     ...t.warnings.map((w) => `  warning: ${w}`),
+    ...(t.learnWarning === undefined ? [] : [`  warning: ${t.learnWarning}`]),
     '  requests already queued keep the model they were routed with',
   ];
 }
 
-export function tableLines(load: () => EffectiveTable): string[] {
+export function loadTableSafe(load: () => EffectiveTable): EffectiveTable | { error: string } {
   try {
-    return formatTable(load());
+    return load();
   } catch (err) {
     const m = err instanceof Error ? err.message : String(err);
-    return formatTable({ error: shownText(m.split('\n')[0] ?? '', 200) });
+    return { error: shownText(m.split('\n')[0] ?? '', 200) };
   }
+}
+
+export function tableLines(load: () => EffectiveTable): string[] {
+  return formatTable(loadTableSafe(load));
 }

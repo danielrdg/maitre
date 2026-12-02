@@ -59,6 +59,9 @@ export interface HookLine {
   status?: 'working' | 'waiting' | 'blocked';
   // MaitreStatus written by maître while a room starts: the room's SessionStart clears it.
   starting?: boolean;
+  // On a starting note: the room waits on Claude Code's folder-trust dialog, for this folder.
+  trust?: boolean;
+  folder?: string;
   // On a starting note: the session the start resumes (a wake); none for a fresh open.
   resumes?: string;
   // On MaitreExit: the id of the `maitre room run` that ended (`--run`), when it was given one. On a
@@ -68,7 +71,7 @@ export interface HookLine {
   options?: string[];
   // On MaitreAnswered: what was answered ('no' for a permission is a denial), and the kind of block.
   choice?: string;
-  kind?: 'permission' | 'question' | 'declared';
+  kind?: 'permission' | 'question' | 'declared' | 'trust';
   // On MaitreAnswered for a declared block: that block's identity (its since).
   declared_since?: number;
 }

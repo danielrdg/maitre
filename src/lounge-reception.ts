@@ -19,6 +19,7 @@ import { dispatchRouteDetailed, isRequestId, readRequests, routeRequests, stored
 import { storeRequest } from './requests.js';
 import { appendRoomLine } from './status.js';
 import { safeBody, unsafeLine } from './text.js';
+import { answerTrust, type TrustAnswerResult, type TrustChoice } from './trust-answer.js';
 import { wakeRoom } from './wake.js';
 
 export type WakeFn = (room: string, env: NodeJS.ProcessEnv) => Promise<{ resumed: boolean; lines: string[]; needsYou: boolean }>;
@@ -400,7 +401,7 @@ async function floorTheme(req: IncomingMessage, res: ServerResponse, project: st
 const MAX_ANSWER_TEXT = 2_000;
 const MAX_CHOICE = 200;
 const MAX_TOOL_USE_ID = 200;
-const ANSWER_KEYS = new Set(['toolUseId', 'blockSince', 'choice', 'text', 'declared']);
+const ANSWER_KEYS = new Set(['toolUseId', 'blockSince', 'choice', 'text', 'declared', 'trust']);
 const MOVED_ON = 'the room moved on; look again';
 const OWN_NOTE = "that is maître's own note; check the room's tab";
 const ALREADY_SENT = 'already sent';
@@ -417,7 +418,7 @@ const onItsWay = (room: string): string => `${delivering.get(room)} to this room
 // front of the MaitreAnswered line that also tells a restarted lounge or another process.
 const answeredDeclared = new Map<string, number>();
 
-type AnswerBody = { toolUseId?: string; blockSince?: number } & ({ choice: string } | { text: string });
+type AnswerBody = { toolUseId?: string; blockSince?: number } & ({ choice: string } | { text: string } | { trust: TrustChoice });
 
 // Never puts the client's values in its message: free text must not come back or reach a log.
 function checkAnswer(body: unknown): AnswerBody | string {
@@ -429,6 +430,11 @@ function checkAnswer(body: unknown): AnswerBody | string {
   if (toolUseId !== undefined && (typeof toolUseId !== 'string' || toolUseId.length > MAX_TOOL_USE_ID)) return 'the toolUseId is not valid';
   if (b.blockSince !== undefined && (typeof b.blockSince !== 'number' || !Number.isFinite(b.blockSince))) return 'the blockSince is not valid';
   const id = { ...(toolUseId === undefined ? {} : { toolUseId }), ...(b.blockSince === undefined ? {} : { blockSince: b.blockSince as number }) };
+  if (b.trust !== undefined) {
+    if (b.trust !== 'yes' && b.trust !== 'no') return 'trust can only be "yes" or "no"';
+    if (choice !== undefined || text !== undefined) return 'answer with one choice, text or trust';
+    return { ...id, trust: b.trust };
+  }
   if ((choice === undefined) === (text === undefined)) return 'answer with one choice or with text';
   if (choice !== undefined) {
     if (typeof choice !== 'string' || choice === '' || choice.length > MAX_CHOICE) return `the choice must be a string of 1 to ${MAX_CHOICE} characters`;
@@ -448,9 +454,12 @@ function roomState(room: string, env: NodeJS.ProcessEnv): RoomState | undefined 
   return s;
 }
 
+export type TrustFn = (room: string, choice: TrustChoice, since: number, env: NodeJS.ProcessEnv) => Promise<TrustAnswerResult>;
+
 export interface AnswerFns {
   answer: AnswerFn;
   deliver: DeliverFn;
+  trust?: TrustFn;
 }
 
 type Outcome = { ok: boolean; lines: string[]; needsYou?: true } | { moved: true };
@@ -499,6 +508,7 @@ export function offersChoice(label: string, declared: boolean): boolean {
 const DEFAULT_FNS: AnswerFns = {
   answer: (room, a, e) => answerRoom(room, a, e),
   deliver: (room, text, e, o) => deliverToRoom(room, text, e, o),
+  trust: (room, choice, since, e) => answerTrust(room, choice, since, e),
 };
 
 // The server, never the client, says which kind of block is answered: a hook block goes to answerRoom with its
@@ -516,14 +526,22 @@ export async function answerBlock(room: string, body: unknown, env: NodeJS.Proce
   if (block === undefined) return moved;
   let out: Outcome;
   if (block.tool === DECLARED_TOOL) {
-    if (startingOnly(s!)) return { status: 409, error: OWN_NOTE };
+    if (startingOnly(s!)) {
+      // Of maître's own notes, only the folder-trust dialog's is answered here, and only with its two buttons.
+      if (!('trust' in a) || block.trust !== true) return { status: 409, error: OWN_NOTE };
+      if (a.toolUseId !== undefined || block.since === undefined || a.blockSince !== block.since) return moved;
+      const r = await (fns.trust ?? DEFAULT_FNS.trust!)(room, a.trust, block.since, env);
+      if (r.ok) return { ok: true, lines: r.lines };
+      return r.moved === true ? moved : { ok: false, lines: [r.reason] };
+    }
+    if ('trust' in a) return moved;
     if (a.toolUseId !== undefined || block.since === undefined || a.blockSince !== block.since) return moved;
     if ('choice' in a && !(block.questions?.[0]?.options ?? []).some((o) => o.label === a.choice)) return moved;
     // As plan() refuses a hook question: its labels could look like each other, whichever is picked.
     const refused = ('choice' in a ? declaredRefusal(a.choice) : unsafeLine(a.text) ? HIDDEN_TEXT : undefined) ?? (blockHidden(block) ? HIDDEN_QUESTION : undefined);
     if (refused !== undefined) out = { ok: false, lines: [refused] };
     else out = await declaredAnswer(room, rec, block, 'choice' in a ? { choice: 'option', text: a.choice } : { choice: 'text', text: a.text }, env, fns);
-  } else if (a.blockSince !== undefined) {
+  } else if (a.blockSince !== undefined || 'trust' in a) {
     return moved;
   } else if (block.toolUseId === undefined) {
     out = { ok: false, lines: [NO_MATCH] };
@@ -707,6 +725,7 @@ export function receptionRoutes(opts: {
   wake?: WakeFn;
   answer?: AnswerFn;
   deliver?: DeliverFn;
+  trust?: TrustFn;
   floorsChanged?: () => void;
 }): (req: IncomingMessage, res: ServerResponse, url: URL, auth?: LoungeAuth) => boolean {
   const { queue, env } = opts;
@@ -714,7 +733,7 @@ export function receptionRoutes(opts: {
   const wakeFn: WakeFn = opts.wake ?? ((room, e) => wakeRoom(room, e));
   const deps = opts.deps ?? {};
   const floorsChanged = opts.floorsChanged ?? (() => {});
-  const fns: AnswerFns = { answer: opts.answer ?? DEFAULT_FNS.answer, deliver: opts.deliver ?? DEFAULT_FNS.deliver };
+  const fns: AnswerFns = { answer: opts.answer ?? DEFAULT_FNS.answer, deliver: opts.deliver ?? DEFAULT_FNS.deliver, trust: opts.trust ?? DEFAULT_FNS.trust };
   // The server answers a throw with a text 404; these handlers answer every error themselves.
   const guard = (res: ServerResponse, work: Promise<void>) => {
     work.catch((err: unknown) => {

@@ -12,6 +12,7 @@ import {
   MODEL,
   STARTING_TEXT,
   TRUST_BLOCKED_TEXT,
+  TRUST_LINE,
   closeRoomTabs,
   createRoomTab,
   fileSize,
@@ -375,7 +376,7 @@ function resumedLine(room: string, v: Settled): string {
   if (v.kind === 'starting') return `woke ${room}: its session is still starting — check its tab`;
   if (v.kind === 'unseen') return `woke ${room}: resumed its session, but herdr does not show its Claude yet — check its tab`;
   if (v.kind !== 'needs-you') return `woke ${room}: resumed its session`;
-  return v.trust ? `woke ${room} — answer the folder-trust question in its tab` : `woke ${room} — it is asking something in its tab: answer it there`;
+  return v.trust ? `woke ${room} — ${TRUST_LINE}` : `woke ${room} — it is asking something in its tab: answer it there`;
 }
 
 // Brings a parked room (or one whose Claude died) back with `claude --resume <session>` in a new tab, in
@@ -424,7 +425,7 @@ export async function wakeRoom(name: string, env: NodeJS.ProcessEnv = process.en
       await afterTab?.();
       const first = await verdict(ws.paneId, rec.dir, { file, offset, run }, session, t, env);
       const v: Settled = first.kind === 'resumed' ? await ready(ws.paneId, t) : first;
-      if (v.kind === 'needs-you') noteStarting(room, v.trust ? TRUST_BLOCKED_TEXT : STARTING_TEXT, env, session, run);
+      if (v.kind === 'needs-you') noteStarting(room, v.trust ? TRUST_BLOCKED_TEXT : STARTING_TEXT, env, session, run, v.trust ? rec.dir : undefined);
       if (v.kind === 'starting') noteStarting(room, STARTING_TEXT, env, session, run);
       if (v.kind === 'unseen') appendRoomLine(room, UNSEEN_EVENT, { resumes: session, run }, env);
       if (v.kind === 'closed') throw new Error(`${room}: you closed its tab; wake it again when you want`);
@@ -462,7 +463,7 @@ export async function wakeRoom(name: string, env: NodeJS.ProcessEnv = process.en
       const what = request !== undefined && request.trim() !== '' ? 'the room notes and your request' : 'the room notes';
       const line = `woke ${room} with a fresh Claude: its session could not be resumed (${reason}); its brief has ${what}`;
       return trust === 'needs-you'
-        ? { resumed: false, lines: [`${line} — answer the folder-trust question in its tab`], needsYou: true }
+        ? { resumed: false, lines: [`${line} — ${TRUST_LINE}`], needsYou: true }
         : { resumed: false, lines: [line], needsYou: false };
     } catch (err) {
       failure = err;

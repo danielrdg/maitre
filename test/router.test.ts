@@ -414,7 +414,7 @@ test('maitre dispatch of a worktree room asks the user to answer the trust dialo
   assert.equal(cli(['room', 'close', 'nf-bug']).status, 0);
   const d = cli(['dispatch', '7'], { ...sb.env, FAKE_HERDR_ON_RUN: 'trust' });
   assert.equal(d.status, 0, d.stderr);
-  assert.equal(d.stdout, 'opened nf-bug in backend on opus — answer the folder-trust question in its tab\n');
+  assert.equal(d.stdout, 'opened nf-bug in backend on opus — answer the folder-trust question in the lounge or its tab\n');
   assert.equal(d.stderr, 'maitre: warning: reopened existing worktree on maitre/nf-bug\n');
   assert.equal(sb.calls().filter((c) => c[0] === 'agent' && c[1] === 'send-keys').length, 0);
 });

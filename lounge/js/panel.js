@@ -27,8 +27,23 @@ function readOnlyLive(b, lang, note = t('panel.answerInTerminal', lang)) {
   };
 }
 
+// Claude Code's folder-trust dialog, noted by maître: the server sends keys only once it matched it on screen.
+function trustBlock(b, lang) {
+  const question = t('panel.trustQuestion', lang);
+  if (b.answered === true) return { readOnly: true, intro: null, reason: null, questions: [{ text: question, options: [] }], note: t('panel.answerSent', lang) };
+  return {
+    live: true, kind: 'trust', key: `trust:${b.since}`, id: { blockSince: b.since }, intro: null, question,
+    folder: typeof b.folder === 'string' ? b.folder : '',
+    options: [
+      { key: null, text: t('panel.trustYes', lang), detail: '', body: { trust: 'yes' } },
+      { key: null, text: t('panel.trustNo', lang), detail: '', body: { trust: 'no' }, confirm: t('panel.trustNoConfirm', lang) },
+    ],
+    freeText: false,
+  };
+}
+
 // Only the room's own terminal can answer a block the lounge can't match: a multi question, one without an id,
-// a permission for another tool, maître's own starting or trust note, a parked room, or one run by hand.
+// a permission for another tool, maître's own starting note, a parked room, or one run by hand.
 function liveBlock(b, lang, answerable, note) {
   if (!answerable) return readOnlyLive(b, lang, note);
   // The server sent it filtered: its labels are not the room's, and could look like each other.
@@ -36,6 +51,7 @@ function liveBlock(b, lang, answerable, note) {
   const options = qs => (qs[0]?.options || []).map((o, i) => ({ key: letter(i), text: o.label, detail: o.description || '', choice: o.label }));
   const qs = b.questions || [];
   if (b.tool === DECLARED_TOOL) {
+    if (b.starting === true && b.trust === true && Number.isFinite(b.since)) return trustBlock(b, lang);
     if (b.starting === true || !Number.isFinite(b.since)) return readOnlyLive(b, lang);
     if (b.answered === true) {
       return { readOnly: true, intro: null, reason: null, questions: [{ text: qs[0]?.question ?? b.detail, options: [] }], note: t('panel.answerSent', lang) };
@@ -425,6 +441,7 @@ function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft) {
   stuck.append(head);
   if (block.input != null) stuck.append(el(doc, 'div', 'input', block.input));
   if (block.question) stuck.append(el(doc, 'div', 'q', block.question));
+  if (block.folder) stuck.append(el(doc, 'div', 'input', block.folder));
   if (block.note) stuck.append(el(doc, 'div', 'note', block.note));
 
   const locked = state != null && state.phase !== 'notSent';
@@ -437,10 +454,21 @@ function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft) {
   };
   for (const o of block.options) {
     const b = el(doc, 'button', 'opt');
+    // An option with a confirm text asks first; the question asked outlives a re-render through the draft.
+    let armed = !!o.confirm && draft?.armed === o.body?.trust;
     if (o.key) b.append(el(doc, 'span', 'k', o.key));
-    b.append(doc.createTextNode(o.text));
+    b.append(doc.createTextNode(armed ? o.confirm : o.text));
     if (o.detail) b.append(el(doc, 'small', null, o.detail));
-    b.addEventListener('click', () => send({ choice: o.choice }));
+    b.addEventListener('click', () => {
+      if (b.disabled) return;
+      if (o.confirm && !armed) {
+        armed = true;
+        b.replaceChildren(doc.createTextNode(o.confirm));
+        if (onDraft) onDraft({ key: block.key, armed: o.body.trust });
+        return;
+      }
+      send(o.body ?? { choice: o.choice });
+    });
     controls.push(b);
     stuck.append(b);
   }

@@ -161,6 +161,30 @@ test('a permission, a multiSelect question, a multi question and maître\'s own 
   assert.deepEqual(bodies, ['npm test', 'Which ones?', 'Two questions', "Trust this folder? Answer in the room's tab", 'Which colour?']);
 });
 
+test("maître's folder-trust note offers Trust this folder and No, naming the folder; each sends its trust answer", async () => {
+  const { n, calls, answers } = make();
+  const text = "Trust this folder? Answer in the lounge or in the room's tab";
+  const note = (since: number): Block => declared([], since, { detail: text, questions: [{ question: text, options: [] }], starting: true, trust: true, folder: '/w/proj/x' });
+  n.notifyBlock('t', note(5000), true);
+  n.notifyBlock('u', note(6000), true);
+  n.notifyBlock('by-hand', note(7000), false);
+  await until(() => calls.length === 3);
+  const by = Object.fromEntries(calls.map((c) => [c.args.at(-2), c]));
+  assert.deepEqual(actionsOf(by['maître · t']!.args), ['--action=trust=Trust this folder', '--action=no=No (Claude exits)', '--action=open=Open lounge']);
+  assert.equal(by['maître · t']!.args.at(-1), 'Trust this folder? /w/proj/x');
+  assert.deepEqual(actionsOf(by['maître · by-hand']!.args), ['--action=open=Open lounge']);
+  by['maître · t']!.child.pick('trust');
+  by['maître · u']!.child.pick('no');
+  await until(() => answers.length === 2);
+  assert.deepEqual(
+    answers.sort((a, b) => a.room.localeCompare(b.room)),
+    [
+      { room: 't', body: { blockSince: 5000, trust: 'yes' } },
+      { room: 'u', body: { blockSince: 6000, trust: 'no' } },
+    ],
+  );
+});
+
 test('a room maître did not open (run by hand) gets only Open lounge, from its state as the lounge sends it', async () => {
   const { n, calls } = make();
   // Past its start grace, a room with no record comes with kind scratch.

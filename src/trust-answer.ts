@@ -2,7 +2,7 @@ import { isClosing } from './closing.js';
 import { ANSWERED_EVENT } from './events.js';
 import { agentInfo, readPane, sendKeys } from './herdr.js';
 import { roomSlug } from './paths.js';
-import { cells, plainOf, readPrompt } from './prompt-screen.js';
+import { cells, plainOf, promptShown } from './prompt-screen.js';
 import { fileSize, isRecord, liveness, linesSince, probeRoom, readEventsTail, roomEventsFile } from './room-open.js';
 import { reduce, startingOnly, type RoomState } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
@@ -20,6 +20,8 @@ const CONFIRM_MS = 10_000;
 const POLL_MS = 200;
 
 const answering = new Set<string>();
+// Per room, the note whose keys may have gone out: never sent twice, even if the dialog is still drawn.
+const sentFor = new Map<string, number>();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const moved = (): TrustAnswerResult => ({ ok: false, reason: TRUST_MOVED, moved: true });
 const refuse = (reason: string): TrustAnswerResult => ({ ok: false, reason });
@@ -29,10 +31,15 @@ const ROW = (label: string) => new RegExp(`^[\\s│|]*(❯\\s*)?(?:\\d+\\.\\s*)?
 const NO_ROW = ROW('No, exit');
 const YES_ROW = ROW('Yes, I trust this folder');
 
+const RULE = /^─{20,}$/;
+
 // The keys proven from the dialog's default (the cursor on "No, exit", "Yes" right below it). Any other
-// screen gets no key: an unproven `up` could land on another option.
+// screen gets no key: an unproven `up` could land on another option. Cursors are counted below the dialog's
+// top rule, so a shell prompt drawn with `❯` above it does not count.
 function keysFor(plain: string, choice: TrustChoice): string[] | undefined {
-  const rows = plain.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim() !== '');
+  const all = plain.split('\n').map((l) => l.trimEnd()).filter((l) => l.trim() !== '');
+  const top = all.reduce((at, r, i) => (RULE.test(r.trim()) ? i : at), -1);
+  const rows = all.slice(top + 1);
   if (rows.filter((r) => r.includes('❯')).length !== 1) return undefined;
   const no = rows.findIndex((r) => NO_ROW.test(r));
   const cursor = no >= 0 ? NO_ROW.exec(rows[no]!)?.[1] : undefined;
@@ -89,15 +96,18 @@ async function answerLocked(room: string, choice: TrustChoice, since: number, en
   const shown = await screenNow(paneId);
   if (shown === undefined) return refuse(TRUST_NO_MATCH);
   if (!trustDialogShown(shown.plain)) return moved();
-  // A question or permission box on screen means the dialog's phrase is only quoted somewhere.
-  if (readPrompt(shown.ansi).kind !== 'other') return refuse(TRUST_NO_MATCH);
+  // A prompt box on screen means the dialog's phrase is only quoted somewhere.
+  if (promptShown(shown.ansi)) return refuse(TRUST_NO_MATCH);
   const keys = keysFor(shown.plain, choice);
   if (keys === undefined) return refuse(TRUST_NO_MATCH);
-  // Again right before the key: a hook line or a close since the reads above wins.
+  if (sentFor.get(room) === since) return refuse(`${room}: ${TRUST_MAYBE_NOT}`);
+  // Again right before the key: a hook line, a close or herdr leaving blocked since the reads above wins.
   if (!noteNow(room, since, env) || isClosing(room, env)) return moved();
+  if ((await agentInfo(paneId)).status !== 'blocked') return moved();
 
   const file = roomEventsFile(room, env);
   const offset = fileSize(file);
+  sentFor.set(room, since);
   try {
     await sendKeys(paneId, ...keys);
   } catch {

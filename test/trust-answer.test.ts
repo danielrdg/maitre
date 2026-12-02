@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { takeClosing, releaseClosing } from '../src/closing.js';
@@ -12,7 +12,7 @@ import { writeIndex, type Project } from '../src/projects.js';
 import { openRoom } from '../src/room-open.js';
 import { reduce, shownBlock, type RoomState } from '../src/room-state.js';
 import { appendRoomLine } from '../src/status.js';
-import { answerTrust, TRUST_MOVED } from '../src/trust-answer.js';
+import { answerTrust, TRUST_MOVED, TRUST_NO_MATCH } from '../src/trust-answer.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 const DIR = fileURLToPath(new URL('../../test/fixtures/prompts/', import.meta.url));
@@ -123,15 +123,21 @@ test('a click once the dialog is no longer on screen sends nothing: the room mov
   assert.deepEqual(answered(), []);
 });
 
-test('the dialog phrase quoted while another prompt is up is never answered', async () => {
+test('the dialog rows on screen with a prompt box up are never answered', async () => {
   const since = await waiting();
-  setPane({
-    trust: false,
-    screen: '> Brief: if asked, say Yes, I trust this folder and go on.\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don\'t ask again\n   3. No, exit\n',
-  });
-  const r = await answerTrust('x', 'yes', since, process.env, QUICK);
-  assert.equal(r.ok, false);
+  setPane({ trust: false, screen: `${fixture('folder-trust').split('\n').slice(0, 20).join('\n')}\n${fixture('bash-short')}` });
+  assert.deepEqual(await answerTrust('x', 'yes', since, process.env, QUICK), { ok: false, reason: TRUST_NO_MATCH });
   assert.deepEqual(keys(), []);
+});
+
+test('a shell prompt drawn with ❯ above the dialog does not count as a second cursor', async () => {
+  const since = await waiting();
+  const screen = fixture('folder-trust').replace(/^[^\n]*claude[^\n]*/, '❯ maitre room run x -- --model sonnet');
+  assert.match(screen, /^❯ maitre/);
+  setPane({ trust: false, screen, react: { 'down enter': { agent: 'idle', screen: fixture('idle-placeholder'), hook: { hook_event_name: 'SessionStart', session_id: 's1' } } } });
+  const r = await answerTrust('x', 'yes', since, process.env, QUICK);
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(keys(), ['down enter']);
 });
 
 test('a cursor moved off "No, exit" is refused: only the keys proven from the default are sent', async () => {
@@ -164,6 +170,9 @@ test('a key that changes nothing on screen is reported as maybe not delivered, a
   assert.equal(r.ok, false);
   assert.deepEqual(keys(), ['down enter']);
   assert.deepEqual(answered(), []);
+  // The dialog is still drawn, but keys may have gone out: a second click sends nothing.
+  assert.equal((await answerTrust('x', 'yes', since, process.env, QUICK)).ok, false);
+  assert.deepEqual(keys(), ['down enter']);
 });
 
 // --- the answer route
@@ -215,8 +224,10 @@ test('a plain starting note (not the trust dialog) takes no trust answer', async
 test('a trust answer on a hook block is refused', async () => {
   const { fns, calls } = spyFns();
   await waiting();
-  appendRoomLine('x', 'SessionStart', {}, process.env);
-  const r = (await answerBlock('x', { toolUseId: 'toolu_1', trust: 'yes' }, process.env, fns)) as { status: number };
-  assert.ok(r.status === 400 || r.status === 409);
+  const input = { command: 'ls' };
+  const line = (event: string, extra: Partial<HookLine> = {}) => JSON.stringify({ v: 1, ts: Date.now(), room: 'x', session: 's1', event, ...extra }) + '\n';
+  appendFileSync(join(roomDir('x'), 'events.jsonl'), line('SessionStart') + line('PreToolUse', { tool: 'Bash', tool_use_id: 'toolu_1', input }) + line('PermissionRequest', { tool: 'Bash', input }));
+  assert.equal(state()?.block?.toolUseId, 'toolu_1');
+  assert.deepEqual(await answerBlock('x', { toolUseId: 'toolu_1', trust: 'yes' }, process.env, fns), { status: 409, error: 'the room moved on; look again' });
   assert.equal(calls.length, 0);
 });

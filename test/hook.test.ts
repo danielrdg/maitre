@@ -1,12 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { HookLine } from '../src/events.js';
 import { roomDir } from '../src/paths.js';
+import { LiveRooms } from '../src/live-api.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const HOOK = join(ROOT, 'hooks', 'maitre-hook.mjs');
@@ -77,10 +78,10 @@ function fixture(pred: (p: Record<string, unknown>) => boolean): string {
   return line;
 }
 
-function hookOne(payload: string): HookLine {
+function hookOne(payload: string, run?: string): HookLine {
   const home = tmpHome();
   try {
-    const r = runHook(payload, { MAITRE_ROOM: 't1', MAITRE_HOME: home });
+    const r = runHook(payload, { MAITRE_ROOM: 't1', MAITRE_HOME: home, MAITRE_RUN_PID: run });
     assertQuiet(r);
     const lines = readLines(eventsFile(home));
     assert.equal(lines.length, 1);
@@ -455,4 +456,41 @@ test('the hook stores transcript_path as transcript, capped, and omits it when a
   assert.equal('transcript' in hookOne(JSON.stringify({ ...base, transcript_path: 5 })), false);
   const long = hookOne(JSON.stringify({ ...base, transcript_path: '/' + 'a'.repeat(5000) })).transcript!;
   assert.ok(long.length <= 1024 && long.endsWith('…'));
+});
+
+// Claude Code's background sessions keep the room's env (MAITRE_ROOM, MAITRE_RUN_PID) but live in a daemon that
+// does not descend from the room's `maitre room run`: the hook tells them apart by ancestry alone.
+test("a line from a process that does not descend from the room's run is marked outside, and the lounge shows it apart", async () => {
+  const home = tmpHome();
+  const sibling = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  try {
+    const at = (session: string, payload: Record<string, unknown>, run: string) => {
+      const r = runHook(JSON.stringify({ session_id: session, ...payload }), { MAITRE_ROOM: 't1', MAITRE_HOME: home, MAITRE_RUN_PID: run });
+      assertQuiet(r);
+    };
+    const ours = String(process.pid);
+    const theirs = String(sibling.pid);
+    at('tab', { hook_event_name: 'SessionStart' }, ours);
+    at('tab', { hook_event_name: 'SubagentStart', agent_id: 'a-tab', agent_type: 'reader' }, ours);
+    at('bg', { hook_event_name: 'SessionStart' }, theirs);
+    at('bg', { hook_event_name: 'UserPromptSubmit', prompt: 'claude doctor' }, theirs);
+    at('bg', { hook_event_name: 'SubagentStart', agent_id: 'a-bg', agent_type: 'explorer' }, theirs);
+    const lines = readLines(eventsFile(home));
+    assert.deepEqual(lines.map((l) => [l.session, l.outside]), [['tab', undefined], ['tab', undefined], ['bg', true], ['bg', true], ['bg', true]]);
+
+    const rooms = new LiveRooms({ MAITRE_HOME: home }, { now: () => 0 });
+    for (const l of lines) rooms.apply(l);
+    const snap = rooms.snapshot();
+    assert.deepEqual(snap.map((r) => [r.session, r.guestOf, r.subagents.map((a) => a.id)]), [['tab', undefined, ['a-tab']], ['bg', 't1', ['a-bg']]]);
+  } finally {
+    sibling.kill();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('no marker, a marker that is pid 1 or not a number: every line is the room\'s, as before the marker existed', () => {
+  for (const run of [undefined, '1', '0', 'abc', '-5']) {
+    const ev = hookOne(fixture((p) => p.hook_event_name === 'SessionStart'), run);
+    assert.equal(ev.outside, undefined, String(run));
+  }
 });

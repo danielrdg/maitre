@@ -12,7 +12,7 @@ import { ownsPr, patchPr, readPr, readsNotice, type PrState } from './pr-state.j
 import { queueFile, readQueue, type QueueEntry } from './queue.js';
 import { isRecord } from './room-open.js';
 import { couchHolds, parked, readRoom, type RoomRecord } from './rooms.js';
-import { isStartingNote, modelKey, reduce, shownBlock, startingOnly, type RoomState } from './room-state.js';
+import { RoomSessions, isStartingNote, modelKey, shownBlock, startingOnly, type RoomState } from './room-state.js';
 import { isSessionId, offersWake, unfinishedClose } from './wake.js';
 
 const PING_MS = 15_000;
@@ -49,9 +49,12 @@ function queuedState(e: QueueEntry, position: number): RoomState {
 export class LiveRooms {
   // Holds the reducer's own return values: they carry its private bookkeeping into the next reduce.
   private readonly rooms = new Map<string, RoomState>();
+  // Each room's sessions: `own` is what `rooms` holds; the others are shown as guests (guestKey).
+  private readonly sessions = new Map<string, RoomSessions>();
   private readonly listeners = new Set<(room: RoomState) => void>();
-  // The newest hook line per room that counts as activity, as the janitor reads it: any after `couch.since`
-  // makes the couch stale. maître's starting note is left out: it says nothing about a Claude being there.
+  // The newest line of the room's own Claude that counts as activity: any after `couch.since` makes the couch
+  // stale. maître's starting note is left out: it says nothing about a Claude being there. So are other sessions'
+  // lines: they never reopen, wake or uncouch the room here (the janitor's roomActivity counts them as busy).
   private readonly lastEvent = new Map<string, number>();
   // What each room was last sent as, so refresh() sends only what changed.
   private readonly shown = new Map<string, { state: string; json: string; floor: string | undefined }>();
@@ -318,20 +321,72 @@ export class LiveRooms {
   }
 
   apply(line: HookLine): RoomState | undefined {
-    const before = this.rooms.get(line.room);
+    let sessions = this.sessions.get(line.room);
+    if (sessions === undefined) {
+      sessions = new RoomSessions();
+      this.sessions.set(line.room, sessions);
+    }
+    const prev = this.rooms.get(line.room);
     // A closed room's line after its close is a new opening, with or without an exit line (a hard kill, a reboot).
-    const reopens = before !== undefined && typeof line.ts === 'number' && this.closed(before) && line.ts > (this.record(line.room)?.closedAt ?? Infinity);
+    const reopens = prev !== undefined && typeof line.ts === 'number' && this.closed(prev) && line.ts > (this.record(line.room)?.closedAt ?? Infinity);
+    const before = new Set(sessions.others.keys());
+    const other = sessions.add(line);
+    if (other !== undefined) return this.applyGuest(line.room, sessions, other, before.has(other));
     if (typeof line.ts === 'number' && countsAsActivity(line) && !isStartingNote(line)) this.lastEvent.set(line.room, Math.max(this.lastEvent.get(line.room) ?? -Infinity, line.ts));
     this.promptSeen(line);
-    const prev = this.rooms.get(line.room);
-    const next = reduce(prev, line);
+    const next = sessions.own;
     if (next === undefined || next === prev) return next;
     this.rooms.set(line.room, next);
     if (prev === undefined || reopens || (prev.state === 'exit' && next.state !== 'exit')) this.firstSeen.set(line.room, typeof line.ts === 'number' ? line.ts : this.now());
     if (prev?.state === 'exit' && next.state === 'exit') return next;
     this.emit(this.present(line.room)!);
     if (next.state === 'exit') this.firstSeen.delete(line.room);
+    this.guestsGone();
     return next;
+  }
+
+  // Guest figures no longer shown (their room's Claude left, or the room closed) walk out.
+  private guestsGone(guests = this.guests()): void {
+    const still = new Set(guests.map((g) => g.room));
+    for (const [key, was] of [...this.shown]) {
+      if (key.includes('~') && !still.has(key) && was.state !== 'exit') this.emit({ ...(JSON.parse(was.json) as RoomState), state: 'exit' });
+    }
+  }
+
+  private applyGuest(room: string, sessions: RoomSessions, session: string, known: boolean): RoomState | undefined {
+    const key = guestKey(room, session);
+    const state = sessions.others.get(session);
+    if (state !== undefined && sessions.shown(session) && !this.guestGone(room, state)) this.emit(this.guestView(room, state));
+    else if (known && this.shown.has(key)) this.emit({ ...(JSON.parse(this.shown.get(key)!.json) as RoomState), state: 'exit' });
+    return state;
+  }
+
+  // Another Claude session under a room's marker: on the room's floor, never registered, so the lounge never
+  // answers it, writes to it or opens a tab for it. Its key holds a `~`, which no room name can.
+  private guestView(room: string, state: RoomState): RoomState {
+    const block = state.block === undefined ? undefined : shownBlock(state.block);
+    const out: RoomState = { ...state, room: guestKey(room, state.session), guestOf: room, ...(block !== undefined ? { block } : {}) };
+    const rec = this.record(room);
+    if (rec !== undefined) {
+      if (typeof rec.project === 'string' && rec.project !== '') out.project = rec.project;
+      if (typeof rec.branch === 'string' && rec.branch !== '') out.branch = rec.branch;
+      out.kind = rec.kind === 'code' || rec.kind === 'scratch' ? rec.kind : out.project !== undefined ? 'code' : 'scratch';
+    } else out.kind = 'scratch';
+    return out;
+  }
+
+  // A guest whose process died never sends its SessionEnd: it goes when its room is closed, unless it spoke since.
+  private guestGone(room: string, state: RoomState): boolean {
+    const rec = this.record(room);
+    return rec?.closedBy !== undefined && (typeof rec.closedAt !== 'number' || state.updatedAt <= rec.closedAt);
+  }
+
+  private guests(): RoomState[] {
+    const out: RoomState[] = [];
+    for (const [room, sessions] of this.sessions) {
+      for (const [session, state] of sessions.others) if (sessions.shown(session) && !this.guestGone(room, state)) out.push(this.guestView(room, state));
+    }
+    return out;
   }
 
   // What changed without a hook line: the queue, and the registry (a couch set or cleared by the janitor).
@@ -348,6 +403,9 @@ export class LiveRooms {
       if (now === undefined || (now.state === 'exit' && quiet)) continue;
       if (JSON.stringify(now) !== was?.json) this.emit(now);
     }
+    const guests = this.guests();
+    for (const g of guests) if (JSON.stringify(g) !== this.shown.get(g.room)?.json) this.emit(g);
+    this.guestsGone(guests);
     this.refreshFloors();
   }
 
@@ -370,7 +428,8 @@ export class LiveRooms {
     return [...new Set([...this.rooms.keys(), ...this.queue.rooms.keys(), ...this.handoff.keys()])]
       .sort()
       .map((room) => this.present(room)!)
-      .filter((r) => r.state !== 'exit');
+      .filter((r) => r.state !== 'exit')
+      .concat(this.guests().sort((a, b) => (a.room < b.room ? -1 : 1)));
   }
 
   on(fn: (room: RoomState) => void): () => void {
@@ -385,6 +444,8 @@ export class LiveRooms {
     return this.listeners.size;
   }
 }
+
+export const guestKey = (room: string, session: string): string => `${room}~${session.slice(0, 8)}`;
 
 const withoutPosition = ({ queuePosition: _p, ...r }: RoomState): RoomState => r;
 

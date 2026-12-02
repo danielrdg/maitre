@@ -898,3 +898,30 @@ test('in the building a room whose project arrives before its floor rides up whe
   walkOut(world);
   assert.equal(a.place, 'floor:mobile');
 });
+
+// Another Claude session that inherited a room's marker (Claude Code's background sessions): its own figure,
+// on the room's floor, with its own subagents, and nothing in its panel reaches the room's tab.
+test('a guest session is its own read-only figure: no terminal, wake, answers or conversation', () => {
+  const guest = {
+    room: 'api~doctor-2', guestOf: 'api', session: 'doctor-2', model: 'opus', state: 'blocked', since: 1, task: 'claude doctor', steps: [],
+    project: 'backend', kind: 'code', branch: 'maitre/api',
+    block: { kind: 'question', tool: 'AskUserQuestion', detail: 'Clean up?', toolUseId: 'q1', questions: [{ question: 'Clean up?', options: [{ label: 'A' }, { label: 'B' }] }] },
+    subagents: [{ id: 'sub-d', type: 'reader', model: 'haiku' }],
+  };
+  const { main, subagents } = roomToAgents(guest);
+  assert.equal(main.id, 'api~doctor-2');
+  assert.equal(main.info.guest, true);
+  assert.equal(main.info.project, 'backend');
+  assert.deepEqual(subagents.map(s => s.id), ['api~doctor-2/sub-d']);
+  const agent = { id: main.id, label: main.label, state: main.state, look: lookFor(main.id, main.model), info: main.info };
+  for (const lang of ['en', 'pt-BR']) {
+    const m = panelModel(agent, lang);
+    assert.equal(m.block.readOnly, true, lang);
+    assert.equal(m.block.note, t('panel.guest', lang), lang);
+    for (const k of ['terminal', 'wake', 'room', 'conversation', 'handRun']) assert.equal(k in m, false, `${lang}: ${k}`);
+  }
+  assert.notEqual(t('panel.guest', 'pt-BR'), t('panel.guest'));
+  const idle = panelModel({ ...agent, state: 'work', info: { ...agent.info, block: undefined } });
+  assert.equal(idle.guest, t('panel.guestIdle'));
+  for (const k of ['terminal', 'wake', 'room', 'conversation', 'handRun']) assert.equal(k in idle, false, k);
+});

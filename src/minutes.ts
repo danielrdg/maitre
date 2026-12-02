@@ -10,7 +10,7 @@ import { readIndex } from './projects.js';
 import { MAX_BRIEF_BYTES, readEventsTail } from './room-open.js';
 import { roomSlug } from './paths.js';
 import { roomPr } from './pr-state.js';
-import { reduce, type RoomState } from './room-state.js';
+import { ownState, type RoomState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
 import { safeBody } from './text.js';
 import { claudeProjectsDir } from './transcripts.js';
@@ -192,13 +192,11 @@ function recentCommits(rec: RoomRecord, env: NodeJS.ProcessEnv): Promise<string[
 }
 
 function reduced(room: string, env: NodeJS.ProcessEnv): RoomState | undefined {
-  let state: RoomState | undefined;
   try {
-    for (const l of readEventsTail(room, env)) state = reduce(state, l);
+    return ownState(readEventsTail(room, env));
   } catch {
     return undefined;
   }
-  return state;
 }
 
 const PR_LINK = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+$/;

@@ -9,7 +9,7 @@ import { takeClosing, releaseClosing } from '../src/closing.js';
 import type { HookLine } from '../src/events.js';
 import { roomDir } from '../src/paths.js';
 import { openRoom } from '../src/room-open.js';
-import { reduce, type RoomState } from '../src/room-state.js';
+import { ownState, type RoomState } from '../src/room-state.js';
 import { readRoom, type RoomRecord } from '../src/rooms.js';
 import { herdrSandbox, type FakeReact, type HerdrSandbox } from './herdr-sandbox.js';
 
@@ -71,9 +71,7 @@ function events(): HookLine[] {
 }
 
 function state(): RoomState | undefined {
-  let s: RoomState | undefined;
-  for (const l of events()) s = reduce(s, l);
-  return s;
+  return ownState(events());
 }
 
 // A room blocked on `tool` with `input`, its tab showing `fixture`; `react` says what each key does.
@@ -804,4 +802,34 @@ test('an Edit whose diff shows a changed row outside its old or new text is not 
   assert.deepEqual(sent(), []);
   setPane({ screen: EDIT_EXTRA });
   assert.equal((await answerRoom('x', { toolUseId: ID, choice: 'no' }, process.env, QUICK)).ok, true);
+});
+
+test("another session's prompt under the room's marker (its tab may show it) counts as a second prompt, until it ends", async () => {
+  await openRoom({ name: 'x', model: 'sonnet', taskType: 'simple', brief: 'do it' }, process.env, FAST);
+  const other = { command: 'touch other.txt', description: 'other' };
+  append(
+    line('PreToolUse', { tool: 'Bash', tool_use_id: ID, input: BASH_SHORT }),
+    line('PermissionRequest', { tool: 'Bash', input: BASH_SHORT }),
+    line('PreToolUse', { session: 'bg', tool: 'Bash', tool_use_id: 'toolu_bg', input: other, outside: true }),
+    line('PermissionRequest', { session: 'bg', tool: 'Bash', input: other, outside: true }),
+  );
+  setPane({ agent: 'blocked', screen: screen('bash-short'), react: { '4': gone('bash-short-after-no') } });
+  assert.equal(state()?.block?.toolUseId, ID, "the room's own block is still the one the lounge answers");
+  assert.deepEqual(await answerRoom('x', { toolUseId: ID, choice: 'no' }, process.env, QUICK), SEVERAL);
+  assert.deepEqual(sent(), []);
+  append(line('SessionEnd', { session: 'bg', outside: true }));
+  assert.equal((await answerRoom('x', { toolUseId: ID, choice: 'no' }, process.env, QUICK)).ok, true);
+  assert.deepEqual(keys(), ['4']);
+});
+
+test("a question another session under the room's marker asks is never answered as the room's", async () => {
+  await openRoom({ name: 'x', model: 'sonnet', taskType: 'simple', brief: 'do it' }, process.env, FAST);
+  const ask = { questions: [{ question: 'Clean up?', options: [{ label: 'A' }, { label: 'B' }] }] };
+  append(
+    line('UserPromptSubmit', { prompt: 'go' }),
+    line('PreToolUse', { session: 'bg', tool: 'AskUserQuestion', tool_use_id: ID, input: ask, outside: true }),
+    line('PermissionRequest', { session: 'bg', tool: 'AskUserQuestion', input: ask, outside: true }),
+  );
+  assert.equal((await answerRoom('x', { toolUseId: ID, choice: 'A' }, process.env, QUICK)).ok, false);
+  assert.deepEqual(sent(), []);
 });

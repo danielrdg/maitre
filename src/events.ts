@@ -56,6 +56,9 @@ export interface HookLine {
   prompt?: string;
   transcript?: string;
   synthetic?: boolean;
+  // Written by a Claude that does not descend from the room's `maitre room run` (MAITRE_RUN_PID): a session the
+  // room's env leaked into, such as one of Claude Code's background sessions.
+  outside?: true;
   status?: 'working' | 'waiting' | 'blocked';
   // MaitreStatus written by maître while a room starts: the room's SessionStart clears it.
   starting?: boolean;

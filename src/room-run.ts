@@ -48,7 +48,7 @@ export function buildRoomCommand(name: string, extra: string[], env: NodeJS.Proc
   const room = roomSlug(name);
   const home = maitreHome(env);
   const settings = writeHookSettings({ ...env, MAITRE_HOME: home });
-  const out: NodeJS.ProcessEnv = { ...cleanEnv(env), MAITRE_ROOM: room, MAITRE_HOME: home };
+  const out: NodeJS.ProcessEnv = { ...cleanEnv(env), MAITRE_ROOM: room, MAITRE_HOME: home, MAITRE_RUN_PID: String(process.pid) };
   out.PATH = env.PATH ? `${BIN_DIR}${delimiter}${env.PATH}` : BIN_DIR;
   const args = ['--settings', settings, '--append-system-prompt', ROOM_PROMPT, '--agents', ROOM_AGENTS];
   if (!extra.some((a) => a === '--permission-mode' || a.startsWith('--permission-mode='))) args.push('--permission-mode', 'auto');

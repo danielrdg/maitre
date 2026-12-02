@@ -97,6 +97,7 @@ test('buildRoomCommand wires settings, prompt, room env and strips session marke
     assert.ok(existsSync(settings));
     assert.equal(r.env.MAITRE_ROOM, 'nf-bug');
     assert.equal(r.env.MAITRE_HOME, home);
+    assert.equal(r.env.MAITRE_RUN_PID, String(process.pid), "the hook tells the room's own Claude by it");
     assert.equal(r.env.PATH, `${BIN}${delimiter}/usr/bin`);
     assert.equal(r.env.KEEP, 'yes');
     assert.deepEqual([r.env.ANTHROPIC_BASE_URL, r.env.CLAUDE_CONFIG_DIR, r.env.CLAUDE_CODE_USE_VERTEX], ['https://gw', '/cfg', '1']);

@@ -93,14 +93,16 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
   const b = agent.state === 'blocked' ? info.block : undefined;
   // Only a live room's main agent has a terminal; a subagent's id is `<room>/<id>`. A queued room has no tab yet,
   // a parked one no longer has one: it is woken instead.
-  const room = info.live && !String(agent.id).includes('/') && agent.state !== 'queue' ? String(agent.id) : undefined;
+  // Another session under a room's marker (info.guest) has no tab of its own either.
+  const guest = info.live && info.guest === true;
+  const room = info.live && !guest && !String(agent.id).includes('/') && agent.state !== 'queue' ? String(agent.id) : undefined;
   const parked = room !== undefined && info.parked === true;
   // Only a room maître opened is answered, written to or read from the lounge: the server has no other.
   const registered = room !== undefined && info.registered === true;
   // A room sent without a kind is still starting, and its record may not be written yet: not called hand-run.
   const placed = info.kind === 'code' || info.kind === 'scratch';
   const handRun = room !== undefined && !registered && placed ? t('panel.handRun', lang) : undefined;
-  const block = !b ? undefined : b.kind ? liveBlock(b, lang, registered && !parked, handRun) : {
+  const block = !b ? undefined : b.kind ? liveBlock(b, lang, registered && !parked, guest ? t('panel.guest', lang) : handRun) : {
     reason: b.reason,
     options: b.options.map((o, i) => ({ key: 'ABC'[i], text: o.text, detail: o.detail, recommended: !!o.recommended })),
   };
@@ -120,6 +122,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     // The server finds a room's tab by its record: a room run by hand has none, and opens in its own terminal.
     ...(room === undefined ? {} : parked ? { wake: true, room } : registered ? { terminal: true, room } : { room, ...(b || !placed ? {} : { handRun: t('panel.handRunIdle', lang) }) }),
     ...(registered ? { conversation: true } : {}),
+    ...(guest && !b ? { guest: t('panel.guestIdle', lang) } : {}),
     ...waitLine(agent, info, lang),
     ...noticeFor(info, lang),
     block,
@@ -295,6 +298,7 @@ export function renderPanel(root, model, onAnswer, {
   const state = liveBlockShown && answerState?.key === model.block.key ? answerState : null;
   if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, state?.open === true));
   if (model.handRun) root.append(el(doc, 'div', 'note', model.handRun));
+  if (model.guest) root.append(el(doc, 'div', 'note', model.guest));
   if (answerNote?.lines.length && !state) root.append(fillLines(doc, el(doc, 'div', answerNote.failed ? 'termerr' : 'woke'), answerNote.lines));
   if (model.wake && onWake) root.append(wakeRow(doc, lang, onWake, { waking, result: wakeResult }));
   // A woken room leaves the couch before the wake answers: its lines (a question in its tab, a fresh

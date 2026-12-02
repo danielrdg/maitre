@@ -7,7 +7,7 @@ import { roomSlug } from './paths.js';
 import { shownText } from './pending.js';
 import { freeTextField, promptShown, readPrompt, sameOptions, showsOption, type Prompt, type ShownOption } from './prompt-screen.js';
 import { fileSize, isRecord, linesSince, probeRoom, readEventsTail, roomEventsFile } from './room-open.js';
-import { blockHidden, reduce, type Block, type RoomState } from './room-state.js';
+import { blockHidden, ownState, type Block } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
 import { safeBody, unsafeLine } from './text.js';
@@ -89,32 +89,35 @@ function plan(block: Block, a: Answer): Plan | string {
 }
 
 function blockNow(room: string, env: NodeJS.ProcessEnv): Block | undefined {
-  let s: RoomState | undefined;
-  for (const l of readEventsTail(room, env)) s = reduce(s, l);
+  const s = ownState(readEventsTail(room, env));
   return s?.state === 'blocked' ? s.block : undefined;
 }
 
-// How many permission requests are still open: paired with their PreToolUse like the reducer does, closed by
-// that tool's end, a denial, maître's answer, the asking agent's turn ending, or a new session.
+// How many permission requests are still open, in every session under the room's marker: the room's tab can
+// show another session's prompt (Claude Code switches its view to a background session). Paired with their
+// PreToolUse like the reducer does, closed by that tool's end, a denial, maître's answer, the asking agent's turn
+// ending, its session starting over or ending, the room's Claude moving to a new session, or its exit.
 export function openRequests(lines: HookLine[]): number {
-  let session = '';
-  let pending: { id: string; tool: string; input: unknown; agent?: string }[] = [];
-  let open: { id: string; agent?: string }[] = [];
+  let own = '';
+  let pending: { id: string; session: string; tool: string; input: unknown; agent?: string }[] = [];
+  let open: { id: string; session: string; agent?: string }[] = [];
   let unpaired = 0;
   for (const l of lines) {
+    const session = typeof l.session === 'string' ? l.session : '';
     const agent = typeof l.agent_id === 'string' ? l.agent_id : undefined;
     const id = typeof l.tool_use_id === 'string' ? l.tool_use_id : undefined;
-    if (typeof l.session === 'string' && l.session !== '' && l.session !== session) {
-      if (session !== '') open = [];
-      session = l.session;
+    if (l.outside !== true && session !== '' && session !== own) {
+      if (own !== '') open = open.filter((o) => o.session !== own);
+      own = session;
     }
+    const mine = (o: { session: string }) => o.session === session;
     switch (l.event) {
       case 'PreToolUse':
-        if (id !== undefined) pending = [...pending, { id, tool: l.tool ?? '', input: l.input, ...(agent !== undefined ? { agent } : {}) }].slice(-MAX_PENDING);
+        if (id !== undefined) pending = [...pending, { id, session, tool: l.tool ?? '', input: l.input, ...(agent !== undefined ? { agent } : {}) }].slice(-MAX_PENDING);
         break;
       case 'PermissionRequest': {
-        const match = [...pending].reverse().find((p) => p.tool === (l.tool ?? '') && isDeepStrictEqual(p.input, l.input) && !open.some((o) => o.id === p.id));
-        open = [...open, match ? { id: match.id, ...(match.agent !== undefined ? { agent: match.agent } : {}) } : { id: `?${unpaired++}`, ...(agent !== undefined ? { agent } : {}) }];
+        const match = [...pending].reverse().find((p) => mine(p) && p.tool === (l.tool ?? '') && isDeepStrictEqual(p.input, l.input) && !open.some((o) => o.id === p.id));
+        open = [...open, match ? { id: match.id, session, ...(match.agent !== undefined ? { agent: match.agent } : {}) } : { id: `?${unpaired++}`, session, ...(agent !== undefined ? { agent } : {}) }];
         break;
       }
       case 'PostToolUse':
@@ -125,16 +128,18 @@ export function openRequests(lines: HookLine[]): number {
         break;
       case 'Stop':
       case 'StopFailure':
-        if (agent === undefined) open = open.filter((o) => o.agent !== undefined);
+        if (agent === undefined) open = open.filter((o) => !mine(o) || o.agent !== undefined);
         break;
       case 'UserPromptSubmit':
-        if (agent === undefined && l.synthetic !== true) open = open.filter((o) => o.agent !== undefined);
+        if (agent === undefined && l.synthetic !== true) open = open.filter((o) => !mine(o) || o.agent !== undefined);
         break;
       case 'SubagentStop':
-        if (agent !== undefined) open = open.filter((o) => o.agent !== agent);
+        if (agent !== undefined) open = open.filter((o) => !mine(o) || o.agent !== agent);
         break;
       case 'SessionStart':
       case 'SessionEnd':
+        open = open.filter((o) => !mine(o));
+        break;
       case 'MaitreExit':
         open = [];
         break;

@@ -4,7 +4,7 @@ import { agentInfo, readPane, sendKeys } from './herdr.js';
 import { roomSlug } from './paths.js';
 import { cells, plainOf, promptShown } from './prompt-screen.js';
 import { fileSize, isRecord, liveness, linesSince, probeRoom, readEventsTail, roomEventsFile } from './room-open.js';
-import { reduce, startingOnly, type RoomState } from './room-state.js';
+import { ownState, startingOnly } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
 import { trustDialogShown } from './trust.js';
@@ -49,8 +49,7 @@ function keysFor(plain: string, choice: TrustChoice): string[] | undefined {
 }
 
 function noteNow(room: string, since: number, env: NodeJS.ProcessEnv): boolean {
-  let s: RoomState | undefined;
-  for (const l of readEventsTail(room, env)) s = reduce(s, l);
+  const s = ownState(readEventsTail(room, env));
   const b = s?.state === 'blocked' ? s.block : undefined;
   return b !== undefined && startingOnly(s!) && b.trust === true && b.since === since && b.answered !== true;
 }
@@ -137,7 +136,7 @@ async function confirmed(paneId: string, file: string, offset: number, choice: T
 
 async function settled(paneId: string, file: string, offset: number, choice: TrustChoice): Promise<boolean> {
   const since = linesSince(file, offset);
-  const main = (event: string) => since.some((l) => l.event === event && l.agent_id === undefined);
+  const main = (event: string) => since.some((l) => l.event === event && l.agent_id === undefined && l.outside !== true);
   let live: string;
   try {
     const info = await agentInfo(paneId);

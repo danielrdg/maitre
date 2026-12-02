@@ -15,6 +15,7 @@ export type TrustAnswerResult = { ok: true; lines: string[] } | { ok: false; rea
 export const TRUST_MOVED = 'the room moved on; look again';
 export const TRUST_NO_MATCH = "could not match the folder-trust dialog on screen; answer it in the room's tab";
 export const TRUST_MAYBE_NOT = 'may not have been delivered; check the room';
+export const TRUST_SENT_ONCE = "its keys were already sent once; answer it in the room's tab";
 
 const CONFIRM_MS = 10_000;
 const POLL_MS = 200;
@@ -100,7 +101,7 @@ async function answerLocked(room: string, choice: TrustChoice, since: number, en
   if (promptShown(shown.ansi)) return refuse(TRUST_NO_MATCH);
   const keys = keysFor(shown.plain, choice);
   if (keys === undefined) return refuse(TRUST_NO_MATCH);
-  if (sentFor.get(room) === since) return refuse(`${room}: ${TRUST_MAYBE_NOT}`);
+  if (sentFor.get(room) === since) return refuse(`${room}: ${TRUST_SENT_ONCE}`);
   // Again right before the key: a hook line, a close or herdr leaving blocked since the reads above wins.
   if (!noteNow(room, since, env) || isClosing(room, env)) return moved();
   if ((await agentInfo(paneId)).status !== 'blocked') return moved();

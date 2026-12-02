@@ -12,7 +12,7 @@ import { writeIndex, type Project } from '../src/projects.js';
 import { openRoom } from '../src/room-open.js';
 import { reduce, shownBlock, type RoomState } from '../src/room-state.js';
 import { appendRoomLine } from '../src/status.js';
-import { answerTrust, TRUST_MOVED, TRUST_NO_MATCH } from '../src/trust-answer.js';
+import { answerTrust, TRUST_MOVED, TRUST_NO_MATCH, TRUST_SENT_ONCE } from '../src/trust-answer.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 const DIR = fileURLToPath(new URL('../../test/fixtures/prompts/', import.meta.url));
@@ -149,6 +149,14 @@ test('a cursor moved off "No, exit" is refused: only the keys proven from the de
   assert.deepEqual(keys(), []);
 });
 
+test('herdr leaving blocked between the first look and the key sends nothing', async () => {
+  const since = await waiting();
+  // The second agent look (the one right before the key) finds no agent.
+  setPane({ looks: 0, missAt: [2] });
+  assert.deepEqual(await answerTrust('x', 'yes', since, process.env, QUICK), { ok: false, reason: TRUST_MOVED, moved: true });
+  assert.deepEqual(keys(), []);
+});
+
 test('another note, a closing room, or a room not running is refused with nothing sent', async () => {
   const since = await waiting();
   assert.deepEqual(await answerTrust('x', 'yes', since + 1, process.env, QUICK), { ok: false, reason: TRUST_MOVED, moved: true });
@@ -163,7 +171,7 @@ test('another note, a closing room, or a room not running is refused with nothin
   assert.deepEqual(keys(), []);
 });
 
-test('a key that changes nothing on screen is reported as maybe not delivered, and the note stays answerable', async () => {
+test('a key that changes nothing on screen is reported as maybe not delivered, and never sent again from the lounge', async () => {
   const since = await waiting();
   process.env.FAKE_HERDR_TRUST_STICKY = '1';
   const r = await answerTrust('x', 'yes', since, process.env, QUICK);
@@ -171,7 +179,7 @@ test('a key that changes nothing on screen is reported as maybe not delivered, a
   assert.deepEqual(keys(), ['down enter']);
   assert.deepEqual(answered(), []);
   // The dialog is still drawn, but keys may have gone out: a second click sends nothing.
-  assert.equal((await answerTrust('x', 'yes', since, process.env, QUICK)).ok, false);
+  assert.deepEqual(await answerTrust('x', 'yes', since, process.env, QUICK), { ok: false, reason: `x: ${TRUST_SENT_ONCE}` });
   assert.deepEqual(keys(), ['down enter']);
 });
 

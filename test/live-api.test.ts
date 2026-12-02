@@ -1496,3 +1496,28 @@ test("LiveRooms: guests walk out when the room's Claude exits or the room is clo
   rooms.apply(line('bg', 'PreToolUse', 50, true));
   assert.deepEqual(rooms.snapshot().map((r) => r.room), ['r1~bg'], 'a guest working after the close shows; the closed room does not reopen');
 });
+
+test('LiveRooms: a guest that died with no SessionEnd is gone once its room is found not running, and never shows in a later opening', () => {
+  const home = tmp('maitre-live-guest-ghost-');
+  const env = { MAITRE_HOME: home };
+  writeRoomRecord({ ...REC, createdAt: 5 }, env);
+  const input = { questions: [{ question: 'Clean up?', options: [{ label: 'A' }, { label: 'B' }] }] };
+  const line = (session: string, event: string, ts: number, extra: Partial<HookLine> = {}): HookLine => ({ v: 1, ts, room: 'r1', session, event, ...extra });
+  const lines = [
+    line('own', 'SessionStart', 10),
+    line('bg', 'PreToolUse', 11, { tool: 'AskUserQuestion', tool_use_id: 'q', input, outside: true }),
+    line('bg', 'PermissionRequest', 12, { tool: 'AskUserQuestion', input, outside: true }),
+  ];
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  for (const l of lines) rooms.apply(l);
+  assert.deepEqual(rooms.snapshot().map((r) => `${r.room}:${r.state}`), ['r1:coffee', 'r1~bg:blocked']);
+  // A reboot: no exit line, and the janitor finds the room not running.
+  writeRoomRecord({ ...REC, createdAt: 5, closedAt: 20 }, env);
+  rooms.refresh();
+  assert.deepEqual(rooms.snapshot().filter((r) => r.guestOf !== undefined), [], 'found not running');
+  // The same name closed, then opened again: a lounge replaying the file never shows the old guest.
+  writeRoomRecord({ ...REC, createdAt: 100 }, env);
+  const replay = new LiveRooms(env, { now: () => 1 });
+  for (const l of [...lines, line('new', 'SessionStart', 110)]) replay.apply(l);
+  assert.deepEqual(replay.snapshot().map((r) => r.room), ['r1'], 'a guest from before this opening');
+});

@@ -375,10 +375,14 @@ export class LiveRooms {
     return out;
   }
 
-  // A guest whose process died never sends its SessionEnd: it goes when its room is closed, unless it spoke since.
+  // A guest whose process died never sends its SessionEnd: it goes when its room is closed or found not running,
+  // unless it worked since, and a guest from before the room's current opening is never shown.
   private guestGone(room: string, state: RoomState): boolean {
     const rec = this.record(room);
-    return rec?.closedBy !== undefined && (typeof rec.closedAt !== 'number' || state.updatedAt <= rec.closedAt);
+    if (rec === undefined) return false;
+    if (typeof rec.createdAt === 'number' && state.updatedAt < rec.createdAt) return true;
+    if (typeof rec.closedAt === 'number') return state.updatedAt <= rec.closedAt;
+    return rec.closedBy !== undefined;
   }
 
   private guests(): RoomState[] {

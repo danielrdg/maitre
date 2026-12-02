@@ -198,3 +198,12 @@ test("only the room's own Claude decides its state, session and transcript; any 
     assert.equal(a.prUrl, 'https://github.com/acme/app/pull/3', "a PR another session opened is offered to pr-watch, which keeps only the room's branch");
   });
 });
+
+test('a spare that only starts under the marker is no activity; another session at work is', () => {
+  withHome((env) => {
+    write(env, 'r1', [start(1000, { session: 'own' }), stop(2000, { session: 'own' }), start(3000, { session: 'spare', outside: true }), stop(3500, { session: 'late', outside: true })]);
+    assert.equal(roomActivity('r1', env).lastEventAt, 2000);
+    write(env, 'r1', [{ ...prompt(4000), session: 'spare', outside: true }]);
+    assert.equal(roomActivity('r1', env).lastEventAt, 4000);
+  });
+});

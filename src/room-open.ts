@@ -342,7 +342,7 @@ export function linesSince(file: string, offset: number): HookLine[] {
 }
 
 function sessionStarted(file: string, offset: number): boolean {
-  return parseLines(readFrom(file, offset)).some((l) => l.event === 'SessionStart' && l.agent_id === undefined);
+  return parseLines(readFrom(file, offset)).some((l) => l.event === 'SessionStart' && l.agent_id === undefined && l.outside !== true);
 }
 
 // Claude Code wraps a pasted prompt in these tags. Mirrored in hooks/requests.mjs.
@@ -672,6 +672,7 @@ function loungeColumn(rec: RoomRecord, herdr: RoomLiveness, env: NodeJS.ProcessE
   let prompted = -Infinity;
   for (const l of readEventsTail(rec.room, env)) {
     sessions.add(l);
+    if (l.outside === true) continue;
     if (countsAsActivity(l)) last = l.ts;
     if (readsNotice(l) && typeof l.ts === 'number') prompted = Math.max(prompted, l.ts);
   }

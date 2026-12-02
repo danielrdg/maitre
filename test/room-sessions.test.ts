@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { HookLine } from '../src/events.js';
-import { RoomSessions, ownState } from '../src/room-state.js';
+import { RoomSessions, ownState, reduce, type RoomState } from '../src/room-state.js';
+import { openRequests } from '../src/answer.js';
 
 let clock = 1000;
 const own = (session: string, event: string, extra: Partial<HookLine> = {}): HookLine => ({ v: 1, ts: (clock += 10), room: 'r1', session, event, ...extra });
@@ -88,13 +89,37 @@ test("the room's own lines fold exactly as before: /clear, a late SessionEnd and
   const s = fold(lines);
   assert.equal(s.own?.session, 's2');
   assert.equal(s.own?.task, 'b');
-  assert.equal(JSON.stringify(ownState(lines)), JSON.stringify(ownState(lines.filter((l) => l.outside !== true))));
+  let plain: RoomState | undefined;
+  for (const l of lines.filter((x) => x.outside !== true)) plain = reduce(plain, l);
+  assert.equal(JSON.stringify(ownState(lines)), JSON.stringify(plain), 'the reducer on the unmarked lines alone');
 });
 
 test("lines with no mark (written before it, or by a room run that set none) are the room's, as before", () => {
   const s = fold([own('s1', 'SessionStart'), own('s2', 'SessionStart'), own('s2', 'UserPromptSubmit', { prompt: 'b' })]);
   assert.equal(s.own?.session, 's2');
   assert.equal(s.others.size, 0);
+});
+
+test("a /clear in the room's own Claude (its old SessionEnd first) keeps the other sessions' figures", () => {
+  const s = fold([own('s1', 'SessionStart'), out('bg', 'SessionStart'), ...ask(out, 'bg', 'q4'), own('s1', 'SessionEnd'), own('s2', 'SessionStart')]);
+  assert.equal(s.own?.session, 's2');
+  assert.equal(s.shown('bg'), true);
+  assert.equal(s.others.get('bg')?.state, 'blocked');
+});
+
+test("a new run of the room (maître's starting note) drops what other sessions left behind: one that died sends no SessionEnd", () => {
+  const s = fold([own('s1', 'SessionStart'), out('bg', 'SessionStart'), ...ask(out, 'bg', 'q5'), own('', 'MaitreStatus', { status: 'blocked', starting: true, text: 'resuming', resumes: 's1' })]);
+  assert.equal(s.others.size, 0);
+  assert.equal(s.shown('bg'), false);
+});
+
+test("openRequests: another session's prompt counts until it ends or a new run of the room starts; the room's Claude moving on drops only its own", () => {
+  const lines = [own('s1', 'SessionStart'), ...ask(out, 'bg', 'q6'), ...ask(own, 's1', 'q7')];
+  assert.equal(openRequests(lines), 2);
+  assert.equal(openRequests([...lines, own('s2', 'SessionStart')]), 1, "a /clear drops the room's old prompt, not another session's");
+  assert.equal(openRequests([...lines, out('bg', 'SessionEnd')]), 1);
+  const reboot = [...lines, own('', 'MaitreStatus', { status: 'blocked', starting: true, text: 'resuming', resumes: 's1' }), own('s1', 'SessionStart'), ...ask(own, 's1', 'q8')];
+  assert.equal(openRequests(reboot), 1, 'a guest that died before the reboot does not hold every answer back');
 });
 
 test("the room's Claude leaving drops what other sessions left behind, until they work again", () => {

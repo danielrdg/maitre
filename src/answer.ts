@@ -7,7 +7,7 @@ import { roomSlug } from './paths.js';
 import { shownText } from './pending.js';
 import { freeTextField, promptShown, readPrompt, sameOptions, showsOption, type Prompt, type ShownOption } from './prompt-screen.js';
 import { fileSize, isRecord, linesSince, probeRoom, readEventsTail, roomEventsFile } from './room-open.js';
-import { blockHidden, ownState, type Block } from './room-state.js';
+import { blockHidden, isStartingNote, ownState, type Block } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
 import { safeBody, unsafeLine } from './text.js';
@@ -96,7 +96,8 @@ function blockNow(room: string, env: NodeJS.ProcessEnv): Block | undefined {
 // How many permission requests are still open, in every session under the room's marker: the room's tab can
 // show another session's prompt (Claude Code switches its view to a background session). Paired with their
 // PreToolUse like the reducer does, closed by that tool's end, a denial, maître's answer, the asking agent's turn
-// ending, its session starting over or ending, the room's Claude moving to a new session, or its exit.
+// ending, its session starting over or ending, the room's Claude moving to a new session, its exit, or a new run
+// of the room starting (another session that died sends no SessionEnd).
 export function openRequests(lines: HookLine[]): number {
   let own = '';
   let pending: { id: string; session: string; tool: string; input: unknown; agent?: string }[] = [];
@@ -142,6 +143,9 @@ export function openRequests(lines: HookLine[]): number {
         break;
       case 'MaitreExit':
         open = [];
+        break;
+      case 'MaitreStatus':
+        if (isStartingNote(l)) open = [];
         break;
     }
   }

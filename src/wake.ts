@@ -203,7 +203,7 @@ async function screen(paneId: string): Promise<string> {
 // SessionStart (resumes took up to ~30 s): those are waited for until slowStartMs, then kept, still starting.
 async function verdict(paneId: string, dir: string, from: { file: string; offset: number; run: string }, session: string, t: Timing, env: NodeJS.ProcessEnv): Promise<Verdict> {
   const started = Date.now();
-  const starts = () => linesSince(from.file, from.offset).filter((l) => l.event === 'SessionStart' && l.agent_id === undefined);
+  const starts = () => linesSince(from.file, from.offset).filter((l) => l.event === 'SessionStart' && l.agent_id === undefined && l.outside !== true);
   const resumed = () => starts().some((l) => l.session === session);
   // Only this run's exit line: a tab closed just before (its `maitre room run` outlives the hang-up) writes its own late.
   const ended = () => linesSince(from.file, from.offset).some((l) => l.event === 'MaitreExit' && l.run === from.run);

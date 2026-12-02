@@ -1,7 +1,7 @@
 import { countsAsActivity } from './events.js';
 import type { PrState } from './pr-state.js';
 import { readEventsTail, type RoomLiveness } from './room-open.js';
-import { RoomSessions, startingOnly, type LiveState } from './room-state.js';
+import { RoomSessions, atWork, startingOnly, type LiveState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
 
 export interface RoomActivity {
@@ -26,8 +26,8 @@ export function roomActivity(room: string, env: NodeJS.ProcessEnv = process.env)
   for (const l of lines) {
     sessions.add(l);
     if (typeof l.transcript === 'string' && l.transcript !== '' && typeof l.session === 'string') transcripts.set(l.session, l.transcript);
-    // Any session's: the room is not idle while another session under its marker works.
-    if (countsAsActivity(l)) lastEventAt = l.ts;
+    // Another session's too once it works: the room is not idle while one works in it (a spare starting is not).
+    if (countsAsActivity(l) && atWork(l)) lastEventAt = l.ts;
   }
   const state = sessions.own;
   // A PR another session under the marker opened (the room's task moved to a background session, say) still

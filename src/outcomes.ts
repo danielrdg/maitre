@@ -40,7 +40,9 @@ function kindOf(line: string): { block: boolean; ts?: number; opens?: number } {
     return { block: false };
   }
   if (typeof v !== 'object' || v === null || Array.isArray(v)) return { block: false };
-  const l = v as Pick<HookLine, 'event' | 'status' | 'starting' | 'ts'>;
+  const l = v as Pick<HookLine, 'event' | 'status' | 'starting' | 'ts' | 'outside'>;
+  // Another session's prompts and starts are not this room's.
+  if (l.outside === true) return { block: false };
   const ts = typeof l.ts === 'number' ? l.ts : undefined;
   if (l.event === 'PermissionRequest') return { block: true, ...(ts !== undefined ? { ts } : {}) };
   if (l.event === 'SessionStart') return { block: false, ...(ts !== undefined ? { opens: ts } : {}) };

@@ -549,6 +549,11 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
 // A session that started (a spare, claimed or not) or only stopped shows nothing yet: it has done no work we saw.
 const SHOWS = new Set(['UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart']);
 
+// A line that shows a Claude at work: any line of the room's own Claude, another session's only when it works.
+export function atWork(ev: Pick<HookLine, 'event' | 'outside'>): boolean {
+  return ev.outside !== true || SHOWS.has(ev.event);
+}
+
 // A room's lines split by who wrote them: the room's own Claude (every line not marked `outside`, the room's
 // sessions across /clear and resumes included) and each other session its env leaked into, folded on its own.
 export class RoomSessions {
@@ -560,10 +565,10 @@ export class RoomSessions {
   // The other session a line went to; undefined when it was the room's own.
   add(ev: HookLine): string | undefined {
     if (ev.outside !== true) {
-      const wasExit = this.own?.state === 'exit';
       this.own = reduce(this.own, ev);
-      // The room's Claude is gone: what other sessions left behind is no longer shown, until they work again.
-      if (this.own?.state === 'exit' && !wasExit) {
+      // The room's run ended, or a new one starts: what other sessions left behind is no longer shown, until
+      // they work again (one that died never sends its SessionEnd).
+      if (ev.event === 'MaitreExit' || isStartingNote(ev)) {
         this.others.clear();
         this.active.clear();
       }

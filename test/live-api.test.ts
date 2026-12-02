@@ -1521,3 +1521,14 @@ test('LiveRooms: a guest that died with no SessionEnd is gone once its room is f
   for (const l of [...lines, line('new', 'SessionStart', 110)]) replay.apply(l);
   assert.deepEqual(replay.snapshot().map((r) => r.room), ['r1'], 'a guest from before this opening');
 });
+
+test("LiveRooms: a guest walks out at once when the room's Claude ends with SessionEnd then its exit line", () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-guest-exit-') };
+  writeRoomRecord({ ...REC }, env);
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  const seen: string[] = [];
+  rooms.on((r) => seen.push(`${r.room}:${r.state}`));
+  const line = (session: string, event: string, ts: number, outside = false): HookLine => ({ v: 1, ts, room: 'r1', session, event, ...(outside ? { outside: true as const } : {}) });
+  for (const l of [line('own', 'SessionStart', 10), line('bg', 'UserPromptSubmit', 11, true), line('own', 'SessionEnd', 12), line('', 'MaitreExit', 13)]) rooms.apply(l);
+  assert.ok(seen.includes('r1~bg:exit'), 'no refresh needed');
+});

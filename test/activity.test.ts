@@ -207,3 +207,25 @@ test('a spare that only starts under the marker is no activity; another session 
     assert.equal(roomActivity('r1', env).lastEventAt, 4000);
   });
 });
+
+test('another session waiting on you or at work holds the room: never idle or quiet, however long it waits', () => {
+  withHome((env) => {
+    const ask = { questions: [{ question: 'Clean up?', options: [{ label: 'A' }] }] };
+    write(env, 'r1', [
+      start(1000, { session: 'own' }),
+      stop(2000, { session: 'own' }),
+      { ...prompt(3000), session: 'bg', outside: true },
+      { ts: 3001, event: 'PreToolUse', session: 'bg', tool: 'AskUserQuestion', tool_use_id: 'q', input: ask, outside: true },
+      { ts: 3002, event: 'PermissionRequest', session: 'bg', tool: 'AskUserQuestion', input: ask, outside: true },
+    ]);
+    const a = roomActivity('r1', env);
+    assert.equal(a.state, 'ready');
+    assert.equal(a.othersBusy, true);
+    assert.equal(isIdle(a, 3002 + 100 * HOUR, HOUR), false);
+    assert.equal(isQuiet(a, 'idle', 3002 + 100 * HOUR, HOUR), false);
+    write(env, 'r1', [{ ts: 4000, event: 'SessionEnd', session: 'bg', outside: true }]);
+    const after = roomActivity('r1', env);
+    assert.equal(after.othersBusy, undefined);
+    assert.equal(isIdle(after, 4000 + 2 * HOUR, HOUR), true);
+  });
+});

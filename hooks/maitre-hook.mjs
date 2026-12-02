@@ -123,12 +123,15 @@ function outsideRoom() {
   if (!Number.isInteger(marker) || marker <= 1) return undefined;
   try {
     let pid = process.ppid;
-    for (let i = 0; i < 16 && pid > 1; i++) {
+    for (let i = 0; i < 16; i++) {
       if (pid === marker) return false;
+      // pid 1 is the root of the tree; 0 or junk is a namespace edge or an unreadable stat: not known.
+      if (pid === 1) return true;
+      if (!Number.isInteger(pid) || pid < 1) return undefined;
       const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
       pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
     }
-    return true;
+    return undefined;
   } catch {
     return undefined;
   }

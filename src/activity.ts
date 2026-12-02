@@ -1,7 +1,7 @@
 import { countsAsActivity } from './events.js';
 import type { PrState } from './pr-state.js';
 import { readEventsTail, type RoomLiveness } from './room-open.js';
-import { RoomSessions, atWork, startingOnly, type LiveState } from './room-state.js';
+import { RoomSessions, atWork, othersBusy, startingOnly, type LiveState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
 
 export interface RoomActivity {
@@ -11,6 +11,8 @@ export interface RoomActivity {
   transcript?: string;
   // The room's own session (RoomSessions): not a session before /clear, nor another one under its marker.
   session?: string;
+  // Another session under the marker works or waits on you (RoomSessions): the room is not idle.
+  othersBusy?: true;
   // Blocked only by maître's own starting note: no question Claude asked through its hooks.
   starting?: true;
 }
@@ -32,7 +34,7 @@ export function roomActivity(room: string, env: NodeJS.ProcessEnv = process.env)
   const state = sessions.own;
   // A PR another session under the marker opened (the room's task moved to a background session, say) still
   // counts: pr-watch keeps only one on the room's branch.
-  const prUrl = state?.prUrl ?? [...sessions.others.values()].reverse().find((o) => o.prUrl !== undefined)?.prUrl;
+  const prUrl = state?.prUrl ?? sessions.otherPr;
   const transcript = state === undefined ? undefined : transcripts.get(state.session);
   return {
     state: state?.state ?? 'none',
@@ -41,17 +43,18 @@ export function roomActivity(room: string, env: NodeJS.ProcessEnv = process.env)
     ...(transcript !== undefined ? { transcript } : {}),
     ...(state !== undefined && state.session !== '' ? { session: state.session } : {}),
     ...(state !== undefined && startingOnly(state) ? { starting: true as const } : {}),
+    ...(othersBusy(sessions) ? { othersBusy: true as const } : {}),
   };
 }
 
 export function isIdle(a: RoomActivity, now: number, idleMs: number): boolean {
-  return (a.state === 'ready' || a.state === 'coffee') && a.lastEventAt !== undefined && now - a.lastEventAt > idleMs;
+  return (a.state === 'ready' || a.state === 'coffee') && a.othersBusy !== true && a.lastEventAt !== undefined && now - a.lastEventAt > idleMs;
 }
 
 // Quiet: parked-worthy silence (ready, coffee, whisky or couch with herdr idle and no countable event for `ms`).
 export function isQuiet(a: RoomActivity, herdr: RoomLiveness, now: number, ms: number): boolean {
   const resting = a.state === 'ready' || a.state === 'coffee' || a.state === 'whisky' || a.state === 'couch';
-  return resting && herdr === 'idle' && a.lastEventAt !== undefined && now - a.lastEventAt > ms;
+  return resting && a.othersBusy !== true && herdr === 'idle' && a.lastEventAt !== undefined && now - a.lastEventAt > ms;
 }
 
 // `running` is the caller's liveness probe; a present couch counts as couched (staleness is the janitor's call).

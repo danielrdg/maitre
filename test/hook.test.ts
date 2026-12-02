@@ -488,6 +488,26 @@ test("a line from a process that does not descend from the room's run is marked 
   }
 });
 
+test("the room's own Claude several processes below the run (a shell between) is still the room's", () => {
+  const home = tmpHome();
+  const sibling = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  try {
+    const input = fixture((p) => p.hook_event_name === 'SessionStart');
+    const run = (marker: number) => {
+      const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? '', MAITRE_ROOM: 't1', MAITRE_HOME: home, MAITRE_RUN_PID: String(marker), HOOK: HOOK, NODE: process.execPath };
+      const r = spawnSync('sh', ['-c', 'sh -c \'"$NODE" "$HOOK"\''], { input, env, encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+    };
+    run(process.pid);
+    // The same chain under a marker it does not pass: the walk must climb every step to pid 1 to say so.
+    run(sibling.pid!);
+    assert.deepEqual(readLines(eventsFile(home)).map((l) => l.outside), [undefined, true]);
+  } finally {
+    sibling.kill();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('no marker, a marker that is pid 1 or not a number: every line is the room\'s, as before the marker existed', () => {
   for (const run of [undefined, '1', '0', 'abc', '-5']) {
     const ev = hookOne(fixture((p) => p.hook_event_name === 'SessionStart'), run);

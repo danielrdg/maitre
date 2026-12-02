@@ -12,7 +12,7 @@ import { ownsPr, patchPr, readPr, readsNotice, type PrState } from './pr-state.j
 import { queueFile, readQueue, type QueueEntry } from './queue.js';
 import { isRecord } from './room-open.js';
 import { couchHolds, parked, readRoom, type RoomRecord } from './rooms.js';
-import { RoomSessions, isStartingNote, modelKey, shownBlock, startingOnly, type RoomState } from './room-state.js';
+import { RoomSessions, isStartingNote, newRun, modelKey, shownBlock, startingOnly, type RoomState } from './room-state.js';
 import { isSessionId, offersWake, unfinishedClose } from './wake.js';
 
 const PING_MS = 15_000;
@@ -335,6 +335,7 @@ export class LiveRooms {
     if (typeof line.ts === 'number' && countsAsActivity(line) && !isStartingNote(line)) this.lastEvent.set(line.room, Math.max(this.lastEvent.get(line.room) ?? -Infinity, line.ts));
     this.promptSeen(line);
     const next = sessions.own;
+    if (newRun(line)) this.guestsGone();
     if (next === undefined || next === prev) return next;
     this.rooms.set(line.room, next);
     if (prev === undefined || reopens || (prev.state === 'exit' && next.state !== 'exit')) this.firstSeen.set(line.room, typeof line.ts === 'number' ? line.ts : this.now());

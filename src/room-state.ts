@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { ANSWERED_EVENT, UNSEEN_EVENT, type HookLine } from './events.js';
+import { ANSWERED_EVENT, START_EVENT, UNSEEN_EVENT, type HookLine } from './events.js';
 import { safeBody, safeLine, unsafeBody, unsafeLine } from './text.js';
 
 export const BRIEF_HEADER = '# Brief from the maître reception';
@@ -293,6 +293,8 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
 export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | undefined {
   const event = str(ev.event) ?? '';
   if (event === UNSEEN_EVENT && prev !== undefined) return prev;
+  // Only RoomSessions reads a run's start: it says nothing of a Claude yet.
+  if (event === START_EVENT) return prev;
   // An answer maître delivered: it clears only the hook block it names, and is nothing else.
   if (event === ANSWERED_EVENT) {
     if (prev === undefined) return undefined;
@@ -549,6 +551,16 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
 // A session that started (a spare, claimed or not) or only stopped shows nothing yet: it has done no work we saw.
 const SHOWS = new Set(['UserPromptSubmit', 'PreToolUse', 'PermissionRequest', 'PostToolUse', 'PostToolUseFailure', 'SubagentStart']);
 
+// The room's run ended or a new one starts: maître's exit, start or starting note.
+export function newRun(ev: Pick<HookLine, 'event' | 'status' | 'starting'>): boolean {
+  return ev.event === 'MaitreExit' || ev.event === START_EVENT || isStartingNote(ev);
+}
+
+// Another session at work or waiting on you holds the room: the janitor neither parks nor closes it.
+export function othersBusy(s: RoomSessions): boolean {
+  return [...s.others].some(([id, o]) => s.shown(id) && (o.state === 'work' || o.state === 'smoke' || o.state === 'blocked'));
+}
+
 // A line that shows a Claude at work: any line of the room's own Claude, another session's only when it works.
 export function atWork(ev: Pick<HookLine, 'event' | 'outside'>): boolean {
   return ev.outside !== true || SHOWS.has(ev.event);
@@ -561,6 +573,8 @@ export class RoomSessions {
   readonly others = new Map<string, RoomState>();
   // Seen at work (SHOWS): Claude Code starts spare sessions ahead of use, which do nothing until claimed.
   private readonly active = new Set<string>();
+  // The newest PR another session opened, kept after it leaves.
+  otherPr: string | undefined;
 
   // The other session a line went to; undefined when it was the room's own.
   add(ev: HookLine): string | undefined {
@@ -568,7 +582,7 @@ export class RoomSessions {
       this.own = reduce(this.own, ev);
       // The room's run ended, or a new one starts: what other sessions left behind is no longer shown, until
       // they work again (one that died never sends its SessionEnd).
-      if (ev.event === 'MaitreExit' || isStartingNote(ev)) {
+      if (newRun(ev)) {
         this.others.clear();
         this.active.clear();
       }
@@ -577,6 +591,7 @@ export class RoomSessions {
     const session = str(ev.session) ?? '';
     if (SHOWS.has(str(ev.event) ?? '')) this.active.add(session);
     const next = reduce(this.others.get(session), ev);
+    if (next?.prUrl !== undefined) this.otherPr = next.prUrl;
     if (next === undefined || next.state === 'exit') {
       this.others.delete(session);
       this.active.delete(session);

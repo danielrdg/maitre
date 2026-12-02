@@ -7,7 +7,7 @@ import { roomSlug } from './paths.js';
 import { shownText } from './pending.js';
 import { freeTextField, promptShown, readPrompt, sameOptions, showsOption, type Prompt, type ShownOption } from './prompt-screen.js';
 import { fileSize, isRecord, linesSince, probeRoom, readEventsTail, roomEventsFile } from './room-open.js';
-import { blockHidden, isStartingNote, ownState, type Block } from './room-state.js';
+import { blockHidden, newRun, ownState, type Block } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
 import { safeBody, unsafeLine } from './text.js';
@@ -141,13 +141,8 @@ export function openRequests(lines: HookLine[]): number {
       case 'SessionEnd':
         open = open.filter((o) => !mine(o));
         break;
-      case 'MaitreExit':
-        open = [];
-        break;
-      case 'MaitreStatus':
-        if (isStartingNote(l)) open = [];
-        break;
     }
+    if (newRun(l)) open = [];
   }
   return open.length;
 }

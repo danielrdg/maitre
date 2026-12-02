@@ -118,8 +118,11 @@ test("openRequests: another session's prompt counts until it ends or a new run o
   assert.equal(openRequests(lines), 2);
   assert.equal(openRequests([...lines, own('s2', 'SessionStart')]), 1, "a /clear drops the room's old prompt, not another session's");
   assert.equal(openRequests([...lines, out('bg', 'SessionEnd')]), 1);
-  const reboot = [...lines, own('', 'MaitreStatus', { status: 'blocked', starting: true, text: 'resuming', resumes: 's1' }), own('s1', 'SessionStart'), ...ask(own, 's1', 'q8')];
-  assert.equal(openRequests(reboot), 1, 'a guest that died before the reboot does not hold every answer back');
+  const note = own('', 'MaitreStatus', { status: 'blocked', starting: true, text: 'resuming', resumes: 's1' });
+  for (const start of [own('', 'MaitreStart', { run: 'r2' }), note]) {
+    const reboot = [...lines, start, own('s1', 'SessionStart'), ...ask(own, 's1', 'q8')];
+    assert.equal(openRequests(reboot), 1, `${start.event}: a guest that died before the reboot does not hold every answer back`);
+  }
 });
 
 test("the room's Claude leaving drops what other sessions left behind, until they work again", () => {
@@ -131,4 +134,21 @@ test("the room's Claude leaving drops what other sessions left behind, until the
   assert.equal(s.shown('bg'), true);
   assert.equal(s.others.get('bg')?.state, 'work');
   assert.equal(s.own?.state, 'exit', 'never reopens the room');
+});
+
+test("every new run of the room (room run's start line, a clean wake included) drops guests that died, and the start is no state", () => {
+  const s = fold([own('s1', 'SessionStart'), out('bg', 'SessionStart'), ...ask(out, 'bg', 'q9'), own('', 'MaitreStart', { run: 'r2' })]);
+  assert.equal(s.shown('bg'), false);
+  assert.equal(s.own?.state, 'coffee', 'the start line changes nothing in the room');
+  assert.equal(ownState([own('', 'MaitreStart', { run: 'r1' })]), undefined, 'and starts no room on its own');
+});
+
+test('a PR another session opened is kept after that session leaves', () => {
+  const s = fold([
+    own('tab', 'SessionStart'),
+    out('bg', 'PreToolUse', { tool: 'Bash', tool_use_id: 'p', input: { command: 'gh pr create' } }),
+    out('bg', 'PostToolUse', { tool: 'Bash', tool_use_id: 'p', response: { stdout: 'https://github.com/acme/app/pull/4' } }),
+    out('bg', 'SessionEnd'),
+  ]);
+  assert.equal(s.otherPr, 'https://github.com/acme/app/pull/4');
 });

@@ -18,6 +18,8 @@ export type HookEvent = (typeof HOOK_EVENTS)[number];
 
 // A wake's mark on a resumed Claude herdr does not show yet: only the still-starting guard reads it.
 export const UNSEEN_EVENT = 'MaitreUnseen';
+// Written by `maitre room run` before it starts Claude, on every open and wake: a new run of the room.
+export const START_EVENT = 'MaitreStart';
 // Written once maître delivered an answer from the lounge to the block whose tool_use_id it names.
 export const ANSWERED_EVENT = 'MaitreAnswered';
 
@@ -25,7 +27,7 @@ export const ANSWERED_EVENT = 'MaitreAnswered';
 // anything: they never reset the idle clock, make a couch stale or abort a close. Nor are maître's unseen
 // mark and answered line.
 export function countsAsActivity(line: Pick<HookLine, 'event'>): boolean {
-  return line.event !== 'Notification' && line.event !== UNSEEN_EVENT && line.event !== ANSWERED_EVENT;
+  return line.event !== 'Notification' && line.event !== UNSEEN_EVENT && line.event !== ANSWERED_EVENT && line.event !== START_EVENT;
 }
 
 export interface HookLine {

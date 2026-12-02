@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { cleanEnv } from './env.js';
 import { writeHookSettings } from './hook-settings.js';
 import { maitreHome, roomSlug } from './paths.js';
+import { START_EVENT } from './events.js';
 import { appendRoomLine } from './status.js';
 
 const BIN_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin');
@@ -115,6 +116,11 @@ export async function runRoom(name: string, extra: string[], env: NodeJS.Process
   } catch (err) {
     recordRoomExit(name, env, run);
     throw err;
+  }
+  try {
+    appendRoomLine(roomSlug(name), START_EVENT, run !== undefined ? { run } : {}, command.env);
+  } catch (err) {
+    console.error(`maitre: could not record the room start: ${(err as Error).message}`);
   }
   const code = await runForeground(command.cmd, command.args, { env: command.env, notFound: '`claude` was not found on PATH; install Claude Code first' });
   recordRoomExit(name, env, run);

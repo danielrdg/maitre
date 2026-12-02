@@ -1076,6 +1076,19 @@ test('a merged PR never cuts a turn: a working room is skipped', async () => {
   assert.equal(readRoom('a')!.closedBy, undefined);
 });
 
+test('a merged PR never closes a room while another session under its marker works or waits on you', async () => {
+  project();
+  const rec = await open('a', 'proj');
+  pr(rec, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  const ask = { questions: [{ question: 'Clean up?', options: [{ label: 'A' }] }] };
+  event('a', 'PreToolUse', { session: 'bg', tool: 'AskUserQuestion', tool_use_id: 'q', input: ask, outside: true });
+  event('a', 'PermissionRequest', { session: 'bg', tool: 'AskUserQuestion', input: ask, outside: true });
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'skip', reasons: ['not idle'] }]);
+  assert.equal(readRoom('a')!.closedBy, undefined);
+  assert.equal(exitSent(), false);
+  assert.ok(existsSync(rec.dir));
+});
+
 test("a parked room whose PR merges closes after the dance, without the dead room's wait; a crashed one waits", async () => {
   project();
   const a = await open('a', 'proj');

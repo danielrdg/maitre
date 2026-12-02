@@ -573,7 +573,7 @@ export class RoomSessions {
   readonly others = new Map<string, RoomState>();
   // Seen at work (SHOWS): Claude Code starts spare sessions ahead of use, which do nothing until claimed.
   private readonly active = new Set<string>();
-  // The newest PR another session opened, kept after it leaves.
+  // The PR another session opened last, kept after it leaves.
   otherPr: string | undefined;
 
   // The other session a line went to; undefined when it was the room's own.
@@ -590,8 +590,9 @@ export class RoomSessions {
     }
     const session = str(ev.session) ?? '';
     if (SHOWS.has(str(ev.event) ?? '')) this.active.add(session);
-    const next = reduce(this.others.get(session), ev);
-    if (next?.prUrl !== undefined) this.otherPr = next.prUrl;
+    const prev = this.others.get(session);
+    const next = reduce(prev, ev);
+    if (next?.prUrl !== undefined && next.prUrl !== prev?.prUrl) this.otherPr = next.prUrl;
     if (next === undefined || next.state === 'exit') {
       this.others.delete(session);
       this.active.delete(session);

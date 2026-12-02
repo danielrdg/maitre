@@ -514,3 +514,21 @@ test('no marker, a marker that is pid 1 or not a number: every line is the room\
     assert.equal(ev.outside, undefined, String(run));
   }
 });
+
+test('a walk that runs out of steps before pid 1 is not known: no mark, never a guess', () => {
+  const home = tmpHome();
+  const sibling = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
+  try {
+    const input = fixture((p) => p.hook_event_name === 'SessionStart');
+    // 20 shells, one inside the other, then the hook: deeper than the walk goes. `; true` keeps each shell
+    // from exec-ing its last command, which would not add a level.
+    const nest = 'if [ "$DEPTH" -gt 0 ]; then DEPTH=$((DEPTH - 1)) sh -c "$NEST"; else "$NODE" "$HOOK"; fi; true';
+    const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? '', MAITRE_ROOM: 't1', MAITRE_HOME: home, MAITRE_RUN_PID: String(sibling.pid), HOOK, NODE: process.execPath, NEST: nest, DEPTH: '20' };
+    const r = spawnSync('sh', ['-c', nest], { input, env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(readLines(eventsFile(home)).map((l) => l.outside), [undefined]);
+  } finally {
+    sibling.kill();
+    rmSync(home, { recursive: true, force: true });
+  }
+});

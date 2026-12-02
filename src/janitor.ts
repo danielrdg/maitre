@@ -493,7 +493,7 @@ async function prEnded(s: Seen, pr: PrState, t: Tick): Promise<JanitorDecision |
   const { rec, live, running, activity, notes } = s;
   const out = (decision: JanitorDecision['decision'], reasons: string[]): JanitorDecision => ({ room: rec.room, decision, reasons });
   if (pr.state === 'MERGED' && pr.dance !== undefined && t.now < pr.dance.until) return out('skip', [...notes, 'dancing']);
-  if (running && (live !== 'idle' || !RESTING.has(activity.state))) return out('skip', [...notes, 'not idle']);
+  if (running && (live !== 'idle' || !RESTING.has(activity.state) || activity.othersBusy === true)) return out('skip', [...notes, 'not idle']);
   const label = pr.state === 'MERGED' ? 'PR merged' : 'PR closed without merge';
   const cause = pr.state === 'MERGED' ? 'merged' : 'pr-closed';
   return closeIfClean(s, t, `${label}: ${pr.url}`, { waitDead: rec.seat === undefined, minutes: `${label}: ${pr.url}`, cause });

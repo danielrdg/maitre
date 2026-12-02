@@ -69,7 +69,7 @@ export interface HookLine {
   folder?: string;
   // On a starting note: the session the start resumes (a wake); none for a fresh open.
   resumes?: string;
-  // On MaitreExit: the id of the `maitre room run` that ended (`--run`), when it was given one. On a
+  // On MaitreStart and MaitreExit: the id of the `maitre room run` that started or ended (`--run`), when it was given one. On a
   // wake's starting note: the run it started, whose exit line alone ends the start.
   run?: string;
   text?: string;

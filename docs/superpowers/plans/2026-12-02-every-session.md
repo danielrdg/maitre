@@ -41,7 +41,8 @@
   - install `claude plugin marketplace add danielrdg/maitre` then `claude plugin install maitre@maitre --scope user`; update `claude plugin update maitre@maitre`;
   - outdated note `update maître's plugin: claude plugin update maitre@maitre`;
   - permission buttons `Yes, this time` / `No`.
-- **Protocol.** `HOOK_PROTOCOL = 1` (`src/session-routes.ts`) equals `PROTOCOL` in `plugin/hooks/session-hook.mjs` (a test reads both). `RUNTIME_V = 1` (`src/runtime-pointer.ts`).
+- **Protocol.** `HOOK_PROTOCOL = 1` (defined in `src/session-protocol.ts`, re-exported from `src/session-routes.ts`) equals `PROTOCOL` in `plugin/hooks/session-hook.mjs` (a test reads both). `RUNTIME_V = 1` (`src/runtime-pointer.ts`) equals `POINTER_V` in the hook (a test reads both).
+- **One value, two copies.** Each constant the hook and the lounge both hold has a parity test that reads the hook's source: `PROTOCOL`/`HOOK_PROTOCOL` (Task 2), the `lounge.json` checks/`readLoungeInfo` (Task 2), `POINTER_V`/`RUNTIME_V` (Task 3), `CAP`/`HOOK_CAPS` (Task 5), `HOLD_MS` (Task 6).
 - **Never written by maître:** `~/.claude/settings.json`, `~/.claude.json`, or any other Claude Code config. The plugin is installed only by `claude plugin …` commands that `maitre setup` runs after an explicit yes.
 - **Which sessions.** Only entrypoints `cli` and `claude-desktop` are shown or held. Any other value, or none, is dropped by the wrapper **and** refused by the lounge. A prompt id is issued only for a session the registry lists as a live interactive process.
 - **Never double.** A process with `MAITRE_ROOM`, `MAITRE_RECEPTION` or `MAITRE_ROUTER` in its environment never reaches `/api/hook`. A session id already folded by a room (own or guest) is dropped by the lounge.
@@ -62,7 +63,7 @@
 - **Repo rules.**
   - English in code, docs and commits; comments only where a reader would otherwise break something.
   - Every lounge string has `en` and `pt-BR` entries.
-  - Public repo: no employer name, work email, personal name or home path in a committed file. Before each commit, `git diff --cached | grep -inE "$MAITRE_FORBIDDEN_WORDS_RE"` prints nothing.
+  - Public repo: no employer name, work email, personal name or home path in a committed file. Before each commit, build the pattern from the comma-separated `MAITRE_FORBIDDEN_WORDS` (the controller supplies it at runtime; never write the list down): `re=$(printf '%s' "$MAITRE_FORBIDDEN_WORDS" | sed 's/[][\.*^$+?(){}|]/\\&/g; s/ *, */|/g; s/^|*//; s/|*$//')`. When `$re` is empty, print `forbidden-word check skipped: MAITRE_FORBIDDEN_WORDS is unset` and do not run grep (an empty `grep -E` pattern matches every line). Otherwise `git diff --cached | grep -inE "$re"` prints nothing.
 - **Commits.** Conventional messages, the identity already configured in the worktree, and the trailer `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`. Stage files by name, never `git add -A`.
 - **No subagents.** Implementers never dispatch subagents. The worktree has its own `npm ci`.
 
@@ -74,7 +75,7 @@
    - Ruling: the `/api/hook` handler appends each stamped line, then folds it in memory. The file is read only at boot (replay) and never tailed. Why: one writer, no double apply, and the hook's 300 ms reply needs the fold to be synchronous.
 2. **Rotation.**
    - "Same rotation as rooms": room `events.jsonl` has no rotation (the room hook only appends; nothing in `src/` rotates it).
-   - Ruling: session files use `appendJsonLine` (`src/jsonl-file.ts`) with `rotateBytes` 1 MiB and one `.1` kept. Replay reads a 256 KiB tail, like `readEventsTail`. Why: a desktop session can live for days, and the lounge is the only writer.
+   - Ruling: session files use `appendJsonLine` (`src/jsonl-file.ts`) with `rotateBytes` 1 MiB and one `.1` kept. Replay reads a 256 KiB tail of `events.jsonl.1` and then of `events.jsonl` (as `readJsonLines` does), so a `SessionStart` or `SubagentStart` written before a rotation survives a restart. Why: a desktop session can live for days, and the lounge is the only writer.
 3. **`maitre status`.** It is a room-only declaration (`MAITRE_ROOM` required), not a listing. Ruling: unchanged, and not offered to sessions. No session listing is added to the CLI in this milestone.
 4. **Prompt text.**
    - The spec says the prompt is not sent because "the lounge never showed it".
@@ -83,11 +84,12 @@
 5. **Who builds the decision JSON.**
    - The POST carries a trimmed `tool_input`, so the lounge can't echo `questions` faithfully.
    - Ruling: the lounge returns `{behavior:'allow'} | {behavior:'deny',message} | {behavior:'answer',label}`. The hook builds `updatedInput` from its own raw `tool_input`, and only when `label` is one of the raw first question's option labels. Otherwise it prints nothing.
-6. **When a prompt is answerable.** Only while it is the session's current block (the reducer's pairing by `tool_use_id`) **and** a hook polled for it within the last 35 s.
+6. **When a prompt is answerable.** Only while it is the session's current block (the reducer's pairing by `tool_use_id`) **and** the prompt was opened or polled for within the last 35 s.
    - Spec: the card closes on "the next `PostToolUse`/`PostToolUseFailure`/`Stop`".
    - Why the reducer instead: it pairs by id, so a parallel tool's `PostToolUse` or a subagent's `Stop` does not close the wrong card. The poll rule also covers a lounge restart (replayed prompts read-only) and a SIGKILLed session.
+   - The pairing holds only when a `PreToolUse` with the tool's `tool_use_id` came before the `PermissionRequest` (the `PermissionRequest` payload carries no `tool_use_id`, per the spike). A block with no matched id closes on any `PostToolUse`; accepted (the card closes early, nothing is answered wrongly).
    - With two prompts open in one session, the card shows the newer one. The older prompt is closed (`gone`), and its own dialog stays in the session.
-7. **Headless.** The spec reads `CLAUDE_CODE_ENTRYPOINT` in the hook. What `claude -p` reports there is unmeasured. Ruling: the wrapper drops anything but `cli` and `claude-desktop`, and the lounge issues a prompt id only when `liveFor()` finds the session live with `hostOf ≠ 'other'`. Task 10 measures the `-p` value.
+7. **Headless.** The spec reads `CLAUDE_CODE_ENTRYPOINT` in the hook. What `claude -p` reports there is unmeasured. Ruling: the wrapper drops anything but `cli` and `claude-desktop`, and the lounge issues a prompt id only when `liveFor()` finds the session live with `hostOf ≠ 'other'`. The lounge also shows a plugin session only once the registry lists it as interactive (checked at once on its first POST, then on every scan), or `SHOW_GRACE_MS` (5 s) after its first line, so a headless run that slips past the wrapper does not flash a figure. Task 10 measures the `-p` value; if it is `cli`, the implementer stops and tells the controller.
 8. **IDE sessions.** §1 lists the IDE among the hosts; §5.5 allows only `cli` and `claude-desktop`, and no IDE entrypoint was measured. Ruling: §5.5 wins. IDE sessions are dropped (fail safe), and this is listed as unmappable.
 9. **Runtime pointer read by `sh`.**
    - Ruling: `maitre setup` writes it as `JSON.stringify({ v, node, maitreHome }, null, 2)`, keys in that order. It refuses any path that is not absolute or holds `"`, `\` or a control character.
@@ -107,18 +109,20 @@
 17. **Open in app.**
     - Testing `xdg-open claude://…` would touch the owner's real desktop app, which isolation forbids.
     - Ruling: no "Open in app" button ships. The panel says it cannot jump to the conversation on Linux and to switch to the Claude app. The owner's check may try the candidate URL by hand; a button would be a follow-up PR.
+    - The PR body must state this downgrade for the owner: spec §2 asks for a best-effort "Open in app", and this milestone ships none, as §5.3's "else no button" allows.
 18. **Follow-up delivery.** Ruling: the lounge never claims "delivered". It says the message was "sent as a message from another session", plus "it may be held" in bypass mode or a desktop session. It says "not delivered" only when the socket refuses it (connect error, or a reply line Task 10 records as a refusal).
 19. **Liveness without a registry entry.**
     - A plugin session never matched to the registry stays until its `SessionEnd`, or until 30 min without a line while not blocked.
-    - A session once matched leaves when its registry entry is no longer live (pid + `procStart`). A SIGKILL leftover is not live.
+    - A session once matched leaves when its registry entry is no longer live (pid + `procStart`) in two scans in a row (`MISSES_TO_LEAVE = 2`, 10 s). A SIGKILL leftover is not live.
+    - A registry file that exists but cannot be read (half-written, or a field of another type) makes its pid's session unknown for that scan: neither a miss nor a sighting.
 
 ## Review Focus
 
 1. **The lounge restarts while a hook waits on a decision.** The hook's poll gets a refused connection or `gone`, and it exits 0 silently. The replayed card is read-only. Pinned in Task 2 (`poll refused exits silently`) and Task 6 (`a replayed PermissionRequest is read-only after a restart`).
 2. **Two prompts open at once in one session** (parallel tools, or a subagent and the main agent). The newer one is the card. The older one's hook gets `gone`, and a click on it answers 409. Pinned in Task 6.
 3. **`lounge.json` names a lounge that is gone:** `pid: 0` after `releaseLounge`, `port: 0`, a dead pid, or a port now held by another program. The hook never sends the token. Pinned in Task 2.
-4. **The same session id under two live pids** (a resume of a live session, or the desktop app relaunching it). One figure; it stays while either pid is live. Pinned in Task 4.
-5. **A session folder that is not a git repo, is deleted, or whose `git` hangs.** The session goes to the `scratch` floor, and no hook POST waits on git (async, 2 s timeout). Pinned in Task 1 and Task 4.
+4. **The same session id under two live pids** (a resume of a live session, or the desktop app relaunching it). One figure; it stays while either pid is live. Pinned in Task 1 (`scanOutside: one entry per session id, pids counts the live ones`) and Task 4 (`one missed scan keeps a session; two in a row make it leave`).
+5. **A session folder that is not a git repo, is deleted, or whose `git` hangs.** The session goes to the `scratch` floor, and no hook POST waits on git (async, 2 s timeout). Pinned in Task 1 (`placeFor: a git that never answers gives {} within 2 s`) and Task 5 (`the reply comes before any git call finishes`).
 
 ---
 
@@ -134,12 +138,12 @@
 
 **Files:**
 - Create: `src/outside.ts` (from `feat/adopt-sessions` f33a6f7, trimmed), `src/session-place.ts`, `test/outside.test.ts`, `test/outside-fixtures.ts`, `test/fixtures/fake-claude-session.mjs`, `test/session-place.test.ts`
-- Modify: `src/text.ts` (add `isSessionId`), `src/wake.ts` (import and re-export it), `src/reception.ts` (`MAITRE_RECEPTION: '1'`), `src/router.ts` and `src/minutes.ts` (`MAITRE_ROUTER: '1'`), `test/fixtures/fake-claude-router.mjs` (its env log also keeps `MAITRE_ROUTER` and `MAITRE_RECEPTION`, the f33a6f7 hunk, so the marker assertions can see them), `test/reception.test.ts`, `test/router.test.ts`, `test/minutes.test.ts`
-- Add: `docs/spikes/2026-12-02-answer-any-session.md` (untracked today), and `docs/spikes/2026-12-01-adopt-sessions.md` if it is not on `main` (copy from the `spikes` branch)
+- Modify: `src/worktree.ts` (export the async `gitCommonDir`; the sync `commonDir` shares its path resolution), `src/text.ts` (add `isSessionId`), `src/wake.ts` (import and re-export it), `src/reception.ts` (`MAITRE_RECEPTION: '1'`), `src/router.ts` and `src/minutes.ts` (`MAITRE_ROUTER: '1'`), `test/fixtures/fake-claude-router.mjs` (its env log also keeps `MAITRE_ROUTER` and `MAITRE_RECEPTION`, the f33a6f7 hunk, so the marker assertions can see them), `test/reception.test.ts`, `test/router.test.ts`, `test/minutes.test.ts`
+- Add: `docs/spikes/2026-12-02-answer-any-session.md` (untracked today), and `docs/spikes/2026-12-01-adopt-sessions.md` if it is not on `main` (copy from the `docs/spikes-codex-adopt` branch)
 
 **Carry over from f33a6f7:** `readRegistry`, `procReader`, `isClaudeExe`, `hostOf`, `launchFlags`, `transcriptFacts`, `liveFor`, `defaultScanDeps`, the "not maître's" rule, the fixtures and their tests. The marker lines in `reception.ts`/`router.ts`/`minutes.ts` and their test assertions (`router.test.ts:273`, `reception.test.ts:141`, and the `minutes` one).
 
-**Leave behind:** `AdoptHost`, `adoptedOf`, `Adopted`, `via: 'adopt'`, everything in `rooms.ts`, `twice`/`adoptedRooms`, `adoptable`/`reason`/`Reason`, `suggestRoom`, `roomTaken`, `sendSigterm`, `ancestorsOf`/"runs maître", `ScanDeps.self`, `ScanDeps.branch`, the exports of `failedToOpen`/`queuedPosition`/`commonDir`, and every test of those.
+**Leave behind:** `AdoptHost`, `adoptedOf`, `Adopted`, `via: 'adopt'`, everything in `rooms.ts`, `twice`/`adoptedRooms`, `adoptable`/`reason`/`Reason`, `suggestRoom`, `roomTaken`, `sendSigterm`, `ancestorsOf`/"runs maître", `ScanDeps.self`, `ScanDeps.branch`, the exports of `failedToOpen`/`queuedPosition`, f33a6f7's export of the sync `commonDir` (this task exports the async `gitCommonDir` instead), and every test of those.
 
 **Interfaces:**
 - Produces (`src/text.ts`): `isSessionId(s: unknown): s is string`, with the regex `/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`.
@@ -149,11 +153,14 @@
   - `ENV_NAMES = ['MAITRE_ROOM', 'MAITRE_RECEPTION', 'MAITRE_ROUTER', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'TMUX', 'TMUX_PANE'] as const`
   - `RegistryEntry` gains `messagingSocketPath?: string` (must be absolute, with no control character, else the entry is skipped)
   - `interface OutsideSession { session: string; pid: number; procStart: string; host: Exclude<Host, 'other'>; entrypoint: 'cli' | 'claude-desktop'; cwd: string; addDirs: string[]; status: OutsideStatus; waitingFor?: string; name?: string; model?: string; since?: number; messagingSocket?: string; env: Partial<Record<EnvName, string>>; pids: number }`. `pids` is the count of live entries with that session id.
-  - `interface ScanDeps { sessionsDir: string; projectsDir: string; proc: ProcReader; uid: number; home: string }`
-  - `scanOutside(env: NodeJS.ProcessEnv, deps: ScanDeps): OutsideSession[]`: one per session id, newest `statusUpdatedAt` first; the entry shown is the newest live one
-  - `liveFor(session: string, deps: Pick<ScanDeps, 'sessionsDir' | 'proc' | 'uid'>): { e: RegistryEntry; p: ProcInfo }[]`
+  - `interface ScanDeps { sessionsDir: string; projectsDir: string; proc: ProcReader; uid: number; home: string; onlyFiles?: (name: string) => boolean }`; `onlyFiles` (default: every file) picks which registry file names are read at all; the others are skipped unread (Task 10 sets it)
+  - `readRegistry(dir: string, opts?: { only?: (name: string) => boolean; unreadable?: (pid: number) => void }): RegistryEntry[]`; `unreadable` gets the pid (from the `<pid>.json` name) of each file that passed `only` but could not be stat'd, parsed or typed
+  - `interface OutsideScan { sessions: OutsideSession[]; unreadable: number[] }`
+  - `scanOutside(env: NodeJS.ProcessEnv, deps: ScanDeps): OutsideScan`: `sessions` has one entry per session id, newest `statusUpdatedAt` first, and the entry shown is the newest live one; `unreadable` lists the pids `readRegistry` reported
+  - `liveFor(session: string, deps: Pick<ScanDeps, 'sessionsDir' | 'proc' | 'uid' | 'onlyFiles'>): { e: RegistryEntry; p: ProcInfo }[]`
   - `findTranscript(projectsDir: string, session: string): string | undefined` (exported)
-  - `transcriptFacts(projectsDir: string, session: string, read?: (path: string) => Iterable<string>): { model?: string }`; `read` defaults to the lines of a 256 KiB tail of the file (no more whole-file reads)
+  - `tailLines(path: string, maxBytes = 256 * 1024): string[]`: the complete lines of the file's last `maxBytes` (the first, partial line dropped); never reads the whole file
+  - `transcriptFacts(projectsDir: string, session: string, read?: (path: string) => Iterable<string>): { model?: string }`; `read` defaults to `tailLines` (no more whole-file reads)
   - `ScanDeps` gains `readTranscript?: (path: string) => Iterable<string>`, passed through to `transcriptFacts`, so a test counts reads through `scanOutside`
   - `defaultScanDeps(env): ScanDeps` (same env overrides: `MAITRE_CLAUDE_SESSIONS_DIR`, `MAITRE_PROC_DIR`, `CLAUDE_CONFIG_DIR`)
 - Produces (`src/session-place.ts`):
@@ -161,10 +168,14 @@
   - `placeFor(cwd: string, addDirs: string[], projects: Pick<Project, 'name' | 'path'>[], env: NodeJS.ProcessEnv): Promise<Place>`
   - `gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv` (= `toolEnv(env)`, exported for the test)
   - `GIT_MS = 2_000`, `PLACE_TTL_MS = 60_000`
+- Produces (`src/worktree.ts`): `gitCommonDir(cwd: string, env: NodeJS.ProcessEnv, ms: number): Promise<string | undefined>`, the async twin of the private `commonDir` (same `rev-parse --git-common-dir` and `realpath` of a relative answer, through one shared resolver); `undefined` on any error or timeout.
 
 - [ ] **Step 1: Carry the files over.** Run `git checkout f33a6f7 -- src/outside.ts test/outside.test.ts test/outside-fixtures.ts test/fixtures/fake-claude-session.mjs`. Apply the f33a6f7 hunks for `text.ts`, `wake.ts`, `reception.ts`, `router.ts`, `minutes.ts` and their tests by hand. Then delete what "Leave behind" lists, from the source and the tests.
 - [ ] **Step 2: Failing tests** in `test/outside.test.ts`:
-  - `scanOutside: one entry per session id, pids counts the live ones`: two live entries with session `dup-1` give one `OutsideSession` with `pids === 2`.
+  - `scanOutside: one entry per session id, pids counts the live ones`: two live entries with session `dup-1` give one entry in `sessions` with `pids === 2`, and its `pid` is the newer entry's. With either entry's process gone, the session is still listed, with `pids === 1`.
+  - `onlyFiles skips every other registry file unread`: with `onlyFiles: (n) => n === '101.json'`, a counting `statSync`/`readFileSync` spy (or a `101.json` beside a `102.json` made unreadable with mode 0) shows `102.json` is never opened; `liveFor` with the same `onlyFiles` skips it too.
+  - `a half-written registry file is reported unreadable, not dropped silently`: `202.json` holding `{"sessionId":` gives `unreadable` deep-equal `[202]` and no entry; a valid `201.json` beside it is listed.
+  - `tailLines reads only the tail and drops the partial first line`: a 600 KiB file gives lines from its last 256 KiB only, the first complete.
   - `scanOutside: headless and non-interactive entries are never listed`: `entrypoint: 'sdk-cli'`, `kind: 'background'`, and `cli` with `tty: false` are all absent.
   - `scanOutside: messagingSocketPath, waitingFor and the host env are passed through`: `messagingSocket === '/tmp/s/1.sock'`, `waitingFor === 'permission prompt'`, `env.HERDR_PANE_ID === 'p1'`, `env.HERDR_SOCKET_PATH === '/x/sessions/main/herdr.sock'`, `env.TMUX_PANE === '%3'`. A relative `messagingSocketPath` skips the entry.
   - `model from the transcript is read again only when the transcript changes (M2)`: `deps.readTranscript` wraps the default reader with a counter.
@@ -180,11 +191,18 @@
   - `placeFor: a git that never answers gives {} within 2 s`: a fake `git` on `PATH` that sleeps 30 s; wall time < 3 000 ms; the fake's pid is killed by PID in `finally`.
   - `gitEnv keeps the test's git isolation and adds maître's tool settings (M3)`: `GIT_CONFIG_NOSYSTEM === '1'`, `GIT_OPTIONAL_LOCKS === '0'`, `GIT_TERMINAL_PROMPT === '0'`.
   - `placeFor caches by cwd for 60 s` (injectable `now`).
+  - `gitCommonDir resolves a plain repo and a linked worktree to the main repo's .git`: both give `realpathSync(join(repo, '.git'))`; a folder outside git gives `undefined`. The existing `src/worktree.ts` tests stay green, so the shared resolver did not change the sync path.
 - [ ] **Step 4: Run** `npm test`. Expect FAIL on the new tests.
-- [ ] **Step 5: Implement.**
+- [ ] **Step 5: Implement.** The carried f33a6f7 code changes shape here; follow the Interfaces above, not f33a6f7:
   - In `scanOutside`, keep the f33a6f7 filter: `isClaudeExe`, same uid, `procStart` match, `hostOf !== 'other'`, not maître's.
+  - `scanOutside` returns `OutsideScan`, not f33a6f7's `Scan`. It groups live entries by session id, shows the newest live entry, and sets `pids` to the group's size.
+  - Each `OutsideSession` gains `entrypoint`, `addDirs` (from `launchFlags`), `env` (the `ENV_NAMES` read from `/proc/<pid>/environ`), `waitingFor` and `messagingSocket`, none of which f33a6f7 had in this shape.
+  - `readRegistry` takes `{ only, unreadable }`; `scanOutside` and `liveFor` pass `deps.onlyFiles` as `only`.
+  - `liveFor` returns `{ e, p }[]`, not f33a6f7's `RegistryEntry[]`.
+  - `findTranscript` is exported (private in f33a6f7).
+  - `transcriptFacts` reads through `tailLines`, never `transcriptLines` from `transcripts.ts` (it throws on big files).
   - `placeFor`:
-    - It runs `git rev-parse --git-common-dir` and `git symbolic-ref --quiet --short HEAD`, via async `execFile` with `timeout: GIT_MS`, `killSignal: 'SIGKILL'`, `env: gitEnv(env)`, `cwd`.
+    - It calls `gitCommonDir(cwd, gitEnv(env), GIT_MS)` from `src/worktree.ts` (no second copy of the `rev-parse` + `realpath` logic) and runs `git symbolic-ref --quiet --short HEAD` the same way: async `execFile` with `timeout: GIT_MS`, `killSignal: 'SIGKILL'`, `env: gitEnv(env)`, `cwd`.
     - A project matches when `realpath(project.path)/.git` equals the realpath of the common dir.
     - The add-dir fallback is the first add-dir that equals a project's path or lies under it. Add-dirs get no branch.
 - [ ] **Step 6: Run** `npm test`. Expect PASS. Then break the M2 cache key on purpose (drop the mtime), watch the M2 test fail, and restore it.
@@ -199,7 +217,7 @@
 - Modify: `hooks/maitre-hook.mjs` (import `trimEvent` from `../plugin/hooks/trim.mjs`), `src/events.ts` (add `cwd?`, `permission_mode?`, `entrypoint?`, `prompt_id?` to `HookLine`)
 
 **Interfaces:**
-- Produces (`plugin/hooks/trim.mjs`): `trimEvent(p: object): object`. These are today's `buildLine` fields without `v`/`ts`/`room` (`session`, `event`, `agent_id`, …, `source`, `transcript`, `prompt`, `synthetic`), with the same caps. The room hook becomes `{ v: 1, ts: Date.now(), room, ...trimEvent(p) }`, and `test/hook.test.ts` must stay green unchanged.
+- Produces (`plugin/hooks/trim.mjs`): `trimEvent(p: object): object`, and the exported `CAP` table (Task 5's parity test imports it). These are today's `buildLine` fields without `v`/`ts`/`room` (`session`, `event`, `agent_id`, …, `source`, `transcript`, `prompt`, `synthetic`), with the same caps. The room hook becomes `{ v: 1, ts: Date.now(), room, ...trimEvent(p) }`, and `test/hook.test.ts` must stay green unchanged.
 - Produces, the hook ↔ lounge contract (Task 5 and Task 6 implement the lounge side):
   - `GET /api/ping` → `{app:'maitre', pid}`. No token is sent.
   - `POST /api/hook`, headers `x-maitre-token`, `content-type: application/json`, body `{ v: 1, line: { ...trimEvent(p) without prompt, cwd, permission_mode, entrypoint } }` (Ruling 4). Replies:
@@ -216,7 +234,8 @@
   - deny: `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","message":"<message>"}}}`
   - answer: `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow","updatedInput":{...<raw tool_input>,"answers":{"<raw questions[0].question>":"<label>"}}}}}`. Only when `tool_name === 'AskUserQuestion'`, the raw input has exactly one question, and `label` is one of its option labels. `allow` and `deny` only when `tool_name !== 'AskUserQuestion'`.
 - Constants in `session-hook.mjs`:
-  - `PROTOCOL = 1`, `POST_MS = 300` (ping + POST share it), `HOLD_MS = 25_000`, `POLL_MS = HOLD_MS + 5_000` (socket timeout per poll), `WAIT_MS = 590_000`;
+  - `PROTOCOL = 1`, `POINTER_V = 1`, `POST_MS = 300` (ping + POST share it), `HOLD_MS = 25_000`, `POLL_MS = HOLD_MS + 5_000` (socket timeout per poll), `WAIT_MS = 590_000`;
+  - `pointerPath(env)`: `<XDG_CONFIG_HOME>/maitre/runtime.json` when `XDG_CONFIG_HOME` is absolute, else `<HOME>/.config/maitre/runtime.json`, the same rule as `run.sh` and Task 3's `runtimeFile`;
   - `MAITRE_SESSION_HOOK_WAIT_MS` may only **lower** `WAIT_MS` (test knob).
 
 **Files' content that is decided here:**
@@ -229,14 +248,14 @@
 - `plugin/hooks/run.sh` (POSIX `sh`, `set -u` only). In order:
   1. if `${MAITRE_ROOM-}${MAITRE_RECEPTION-}${MAITRE_ROUTER-}` is non-empty, drain stdin (`cat >/dev/null`) and `exit 0`;
   2. unless `${CLAUDE_CODE_ENTRYPOINT-}` is `cli` or `claude-desktop`, drain and `exit 0`;
-  3. `ptr="${XDG_CONFIG_HOME:-${HOME-}/.config}/maitre/runtime.json"`; if missing, drain and `exit 0`;
+  3. `case "${XDG_CONFIG_HOME-}" in /*) cfg="$XDG_CONFIG_HOME" ;; *) cfg="${HOME-}/.config" ;; esac; ptr="$cfg/maitre/runtime.json"` (a relative or empty `XDG_CONFIG_HOME` is ignored, as `runtimeFile` does); if missing, drain and `exit 0`;
   4. `node=$(sed -n 's/^  "node": "\(.*\)",$/\1/p' "$ptr")`; unless `[ -x "$node" ]`, drain and `exit 0`;
   5. `exec "$node" "$(dirname "$0")/session-hook.mjs"`.
 - `session-hook.mjs`, in order:
   1. read stdin whole;
   2. `SIGTERM` → `process.exit(0)` with no output;
-  3. read the pointer with `JSON.parse`; require `v === 1` and an absolute `maitreHome`;
-  4. read `<maitreHome>/lounge.json` with the same checks as `readLoungeInfo`; additionally `port > 0` and `pid > 0` and `process.kill(pid, 0)` succeeds;
+  3. read the pointer at `pointerPath(process.env)` with `JSON.parse`; require `v === POINTER_V` and an absolute `maitreHome`;
+  4. read `<maitreHome>/lounge.json` with the same checks as `readLoungeInfo` (a copy, pinned by a parity test); additionally `port > 0` and `pid > 0` and `process.kill(pid, 0)` succeeds;
   5. `GET /api/ping` must answer `{app:'maitre', pid}` with that pid; only then POST;
   6. for `PermissionRequest` with a `prompt` in the reply, poll until a decision, `gone`, an error, a non-200 reply, or `WAIT_MS` since start;
   7. every failure is `exit 0` with no output.
@@ -258,6 +277,9 @@
     - `headless entrypoints are never held`: `CLAUDE_CODE_ENTRYPOINT` set to `sdk-cli`, `sdk-ts`, `claude-vscode`, `''` or unset gives zero requests on a PermissionRequest payload.
     - `no pointer, or a pointer whose node is missing: exits without Node` (zero requests).
     - `garbage degrades: invalid JSON on stdin, a payload with no session_id, and HOME unset all exit 0 silently` (`run.sh` uses `${HOME-}`, never a bare `$HOME`, under `set -u`).
+  - Pointer path and parity:
+    - `run.sh and the hook ignore a relative XDG_CONFIG_HOME`: for `XDG_CONFIG_HOME` absolute, relative (`cfg`), empty and unset, a pointer written only at the expected path (`<XDG>/maitre/runtime.json` when absolute, else `<HOME>/.config/maitre/runtime.json`) is found (a request reaches the fake lounge), and a pointer under the relative `cfg` is never read. Task 3 repeats the four cases against `runtimeFile`.
+    - `the hook's lounge.json checks agree with readLoungeInfo`: one table of `lounge.json` contents (valid; missing token; port as string; port 0; pid 0; extra field; not JSON). For each row, the hook sends a request exactly when `readLoungeInfo` accepts it and its `port > 0` and `pid > 0`.
   - Behaviour:
     - `every event POSTs the trimmed line with cwd, permission_mode and entrypoint, and v 1`: body `v === 1`, `line.event === 'Stop'`, `line.cwd`, `line.permission_mode === 'default'`, `line.entrypoint === 'cli'`, `line.last_message` clipped to ≤ 500 chars; no poll.
     - `a prompt is never sent; synthetic is`: a `UserPromptSubmit` line has no `prompt` key and `synthetic === false`.
@@ -288,7 +310,7 @@
 
 **Files:**
 - Create: `src/runtime-pointer.ts`, `test/runtime-pointer.test.ts`
-- Modify: `src/setup.ts`, `src/cli.ts` (`HELP` text for the new flags), `setup` (usage comment), `test/setup.test.ts`
+- Modify: `src/setup.ts`, `src/cli.ts` (`HELP` text for the new flags), `setup` (usage comment), `test/setup.test.ts` (`sandbox()` fakes `claude` with the existing `test/fixtures/fake-bin.mjs`; existing `Probe` literals gain `claudePlugins`)
 
 **Interfaces:**
 - Produces (`src/runtime-pointer.ts`):
@@ -308,7 +330,9 @@
   - `runtimeContent is pretty JSON with v, node, maitreHome in that order`.
   - `runtimeContent refuses a quote, a backslash, a newline and a relative path`.
   - `the wrapper's sed reads node back, spaces included`: write the content to a temp file. Run `sh -c 'sed -n …' ` with the exact sed from Task 2 on it, and compare with a node path holding a space.
-- [ ] **Step 2: Failing tests** in `test/setup.test.ts`, using its existing `sandbox()` plus a fake `claude` added to the sandbox `PATH` (`fakeBin().add('claude', { stdout })`):
+  - `runtimeFile names the path run.sh and the hook read`: for `XDG_CONFIG_HOME` absolute, relative, empty and unset, a pointer written with `runtimeContent` at `runtimeFile(env)` makes Task 2's `runHook` reach a fake lounge.
+  - `the hook's POINTER_V equals RUNTIME_V`: read `plugin/hooks/session-hook.mjs` with `/const POINTER_V = (\d+);/` and compare.
+- [ ] **Step 2: Failing tests** in `test/setup.test.ts`, using its existing `sandbox()`. The sandbox gains a fake `claude` through its own `fake()` helper: `fake('claude', FAKE_BIN, [logs, 'claude'])`, with `FAKE_BIN` = `test/fixtures/fake-bin.mjs` (argv logged to `logs/claude.log`, stdout from `logs/claude.stdout`, exit code from `logs/claude.exit`). `sandbox({ claude: false })` leaves it off `PATH`. `Box.calls` accepts `'claude'`. The existing `Probe` literals in the file gain `claudePlugins: () => undefined`.
   - `setup writes the runtime pointer with its hash in installed.json`: the file under the sandbox `XDG_CONFIG_HOME` has mode 0600; the manifest entry has `sha256`.
   - `a second setup rewrites its own pointer; one changed by hand is left with a note`.
   - `--uninstall removes an unchanged pointer, keeps a changed one, and never runs claude plugin uninstall`: the fake `claude` log has no `uninstall`; the output has `claude plugin uninstall maitre@maitre`.
@@ -337,23 +361,25 @@
 - Modify: `src/room-state.ts` (three small additions), `test/room-state.test.ts`
 
 **Interfaces:**
-- Consumes: `reduce`, `shownBlock`, `modelKey` (`room-state.ts`); `OutsideSession`, `findTranscript` (Task 1); `Place`, `placeFor` (Task 1); `appendJsonLine` (`jsonl-file.ts`); `transcriptStamp`, `transcriptTurns` (`minutes.ts`); `shownText` (`pending.ts`).
+- Consumes: `reduce`, `shownBlock`, `modelKey` (`room-state.ts`); `OutsideSession`, `OutsideScan`, `findTranscript` (Task 1); `Place`, `placeFor` (Task 1); `appendJsonLine` (`jsonl-file.ts`); `transcriptStamp`, `transcriptTurns` (`minutes.ts`); `shownText` (`pending.ts`).
 - Produces (`src/room-state.ts`):
   - `Block.promptId?: string`, copied by `reduce` from `ev.prompt_id` on `PermissionRequest`;
   - `Block.truncated` is now also set on a question block when `ev.input_truncated === true` (room panels ignore it for questions);
   - `RoomState.outside?: OutsideInfo`;
   - `interface OutsideInfo { host: 'desktop' | 'herdr' | 'tmux' | 'terminal' | 'unknown'; plugin: boolean; label: string; folder: string; open?: 'herdr' | 'tmux'; message?: true; mayHold?: true; outdated?: true }`;
-  - `dropBlock(s: RoomState, ts: number, denied: boolean): RoomState`, which keeps the reducer's private bookkeeping (spread). It sets the state to `waitingOn` ? `'smoke'` : denied and main ? (`prUrl` ? `'whisky'` : `'ready'`) : `'work'`.
+  - `dropBlock(s: RoomState, ts: number, denied: boolean): RoomState`, which keeps the reducer's private bookkeeping (spread) and clears the block. `main` is `s.block?.agentId === undefined`. The state is `'smoke'` when `waitingOn` is set; else `prUrl ? 'whisky' : 'ready'` for a denied main block; else `'work'` (an allow, or any subagent's block, denied or not).
 - Produces (`src/session-files.ts`):
   - `sessionsStateDir(env): string`, which is `join(maitreHome(env), 'state', 'sessions')`
   - `sessionEventsFile(session: string, env): string`, which throws `invalid session id` unless `isSessionId`
   - `appendSessionLine(line: HookLine, env): void`, using `appendJsonLine` with `rotateBytes: 1024 * 1024`, `writeLineBytes: 64 * 1024`
-  - `replaySessions(env, apply: (line: HookLine) => void): number`. It reads only directories whose name passes `isSessionId` and that `lstat` shows as real directories, a 256 KiB tail of `events.jsonl` each, and lines whose `room === sessionKey(session)`.
+  - `replaySessions(env, apply: (line: HookLine) => void): number`. It reads only directories whose name passes `isSessionId` and that `lstat` shows as real directories. For each, it reads a 256 KiB tail of `events.jsonl.1` (when present) and then of `events.jsonl`, through `readJsonLines`, and applies lines whose `room === sessionKey(session)`, oldest first (Ruling 2).
   - `pruneSessions(env, live: (session: string) => boolean, now: number): string[]`. It removes a session's directory when `events.jsonl` is older than `PRUNE_AFTER_MS = 24 * 3_600_000` and the session is not live, and never follows a symlink.
 - Produces (`src/sessions.ts`):
   - `sessionKey(session: string): string`, which is `` `@${session}` ``
   - `ENTRYPOINTS = ['cli', 'claude-desktop'] as const`
   - `NO_REGISTRY_MS = 30 * 60_000`
+  - `MISSES_TO_LEAVE = 2` (two 5 s scans in a row, Ruling 19)
+  - `SHOW_GRACE_MS = 5_000` (Ruling 7)
   - `MAX_SESSIONS = 200` (newer sessions beyond it are ignored, with `warnOnce`)
 
 ```ts
@@ -363,13 +389,15 @@ export interface SessionsDeps {
   isRoomSession?: (session: string) => boolean;                       // Task 5: LiveRooms.knowsSession
   openPrompt?: (session: string, prompt: string) => boolean;          // Task 6: board.isOpen; default () => false
   promptGone?: (session: string, prompt: string) => void;             // Task 6: board.close
+  sessionGone?: (session: string) => void;                            // Task 6: board.closeSession; called once when a session leaves
+  interactive?: (session: string) => boolean;                         // Task 5: interactive(session, scan); default () => false
   actions?: (f: OutsideSession) => Pick<OutsideInfo, 'open' | 'message'>; // Task 9; default () => ({})
   lastReply?: (session: string) => string | undefined;                // default: findTranscript + transcriptTurns tail, cached by transcriptStamp
 }
 export class LiveSessions {
   constructor(env: NodeJS.ProcessEnv, deps?: SessionsDeps);
   apply(line: HookLine, opts?: { replay?: true }): void;   // a plugin line; drops room sessions and unknown entrypoints
-  scanned(found: OutsideSession[]): void;                   // registry facts; liveness; coarse state for sessions with no plugin line
+  scanned(scan: OutsideScan): void;                         // registry facts; liveness; coarse state for sessions with no plugin line
   outdated(session: string): void;
   answered(session: string, prompt: string, denied: boolean): void;
   live(session: string): boolean;
@@ -382,6 +410,7 @@ export class LiveSessions {
 ```
 
 **View rules:**
+- A plugin session is shown (in `states()`, `view()` and `on`) only once it is known interactive: `interactive(session)` is true at its first line, or a scan has listed it, or `SHOW_GRACE_MS` has passed since its first line (checked on each `apply` and `scanned`). Before that it is folded but hidden, and no `exit` is emitted if it ends hidden (Ruling 7).
 - `room = sessionKey(session)` and `session = id`.
 - With plugin lines, the view is the reducer's state with its block through `shownBlock`. `promptId` is kept only when `openPrompt(session, promptId)` is true.
 - With none, it is the coarse state:
@@ -397,28 +426,31 @@ export class LiveSessions {
   - `mayHold` is set when `permission_mode === 'bypassPermissions'` or the host is `desktop`.
 
 **Liveness rules (`scanned`):**
-- A session found live is updated.
-- A session once found and now absent from `found` leaves: `promptGone` for its open prompt, then `exit`.
+- A session found live is updated, and its miss count resets to 0.
+- A session once found and now absent from `scan.sessions` gets one miss, unless its last seen pid is in `scan.unreadable` (unknown: the count neither grows nor resets). At `MISSES_TO_LEAVE` misses in a row it leaves: `promptGone` for its open prompt, `sessionGone(session)`, then `exit`.
 - A plugin session never found leaves after `NO_REGISTRY_MS` without a line, unless it is blocked.
-- `SessionEnd` makes it leave at once.
+- `SessionEnd` makes it leave at once (same `promptGone`, `sessionGone`, `exit`).
 - A plugin session whose registry status was seen `waiting` after its block opened, and is now anything else, gets `dropBlock` and `promptGone`.
-- `pids > 1` changes nothing: one figure.
+- `pids > 1` changes nothing: one figure (Task 1 already folds the pids into one entry).
 
 - [ ] **Step 1: Failing tests** in `test/room-state.test.ts`:
   - `PermissionRequest copies prompt_id onto the block; a room line has none`.
   - `a question block from a truncated input is marked truncated`.
   - `dropBlock: a main denial goes to ready, an allow back to work, a waitingOn keeps smoke`.
-- [ ] **Step 2: Failing tests** in `test/sessions.test.ts`. The fake `place` resolves `{ project: 'api' }` for `/w/api…` and `{}` otherwise; injected `now`.
+  - `dropBlock: a denied subagent block goes back to work`: a block with `agentId: 'a1'`, `denied: true` gives `'work'`; with `prUrl` set it is still `'work'`.
+- [ ] **Step 2: Failing tests** in `test/sessions.test.ts`. The fake `place` resolves `{ project: 'api' }` for `/w/api…` and `{}` otherwise; injected `now`; `interactive: () => true` unless a case says otherwise, so figures show at their first line.
   - `one figure per session id: two sessions in one folder are two keys`: `states().map(s => s.room)` deep-equals `['@s-a', '@s-b']`, both `project: 'api'`.
-  - `subagents attach to their own session only`: `SubagentStart a1` on `s-a` and `a2` on `s-b`; `view('s-a').subagents` is `['a1']`. A subagent PermissionRequest on `s-b` blocks `s-b` with `block.agentId === 'a2'`, and `s-a` is not blocked.
+  - `subagents attach to their own session only`: `SubagentStart a1` on `s-a` and `a2` on `s-b`; `view('s-a').subagents.map(s => s.id)` deep-equals `['a1']`. A subagent PermissionRequest on `s-b` blocks `s-b` with `block.agentId === 'a2'`, and `s-a` is not blocked.
   - `a room's session is dropped`: `isRoomSession: (s) => s === 'room-own'`; applying its lines gives `view('room-own') === undefined`.
   - `an unknown entrypoint is dropped`: `entrypoint: 'sdk-cli'` gives no view.
   - `a folder with no project waits in the lobby, then lands on scratch`: before `place` resolves, `kind === undefined`; after, `kind === 'scratch'`.
-  - `the same session under two live pids is one figure until both are gone` (Review Focus 4): `scanned([{…pids: 2}])` gives one view. Removing one entry keeps it; removing both makes it leave.
+  - `one missed scan keeps a session; two in a row make it leave` (Review Focus 4, Ruling 19): after `scanned({ sessions: [s-a], unreadable: [] })`, one scan without `s-a` keeps the view and emits no `exit`; a scan with it again resets the count; two scans in a row without it emit `exit` once and call `promptGone` and `sessionGone('s-a')`.
+  - `an unreadable registry file is not a miss`: `s-a` seen with pid 101, then three scans with `sessions: []` and `unreadable: [101]` keep it; two more with `unreadable: []` make it leave.
+  - `a plugin session shows once the registry lists it, or after 5 s` (Ruling 7): with `interactive: () => false`, a `SessionStart` gives no view and no emit; a `scanned` listing it shows it; a second session never listed shows once `now` passes `SHOW_GRACE_MS` and the next `scanned` or `apply` runs; a session that ends while hidden emits nothing.
   - `a session without plugin lines shows the registry's coarse state`: `waiting`/`permission prompt` gives `state 'blocked'`, `block.kind 'permission'`, `block.tool ''`, no `promptId`, and `outside.plugin === false`.
-  - `SessionEnd and a vanished registry entry make it leave (exit is emitted once)`.
+  - `SessionEnd makes it leave at once, a vanished registry entry after two scans (exit is emitted once, sessionGone is called once)`.
   - `a session never seen in the registry leaves after 30 quiet minutes, never while blocked`.
-  - `registry leaving waiting closes the card`: block with `promptId 'p1'` then `scanned` with `waiting`, then `busy`. `promptGone` is called with `('s-a','p1')` and the view is no longer blocked.
+  - `registry leaving waiting closes the card`: block with `promptId 'p1'` then a scan with `waiting`, then one with `busy`. `promptGone` is called with `('s-a','p1')` and the view is no longer blocked.
   - `promptId is shown only while openPrompt says so`.
   - `a replayed PermissionRequest is read-only` (no `openPrompt` → no `promptId`).
   - `outdated marks the view` (`outside.outdated === true`).
@@ -427,6 +459,7 @@ export class LiveSessions {
   - `appendSessionLine writes 0600 under state/sessions/<id> and rotates past 1 MiB`.
   - `a session id that is not one never becomes a path`: `sessionEventsFile('../x')`, `'a/b'`, `''` and `'-rf'` throw. A directory named `..x` or a symlinked directory under `state/sessions` is skipped by `replaySessions` and never removed by `pruneSessions`.
   - `replaySessions applies a 256 KiB tail per session`.
+  - `replaySessions reads the rotated .1 before the current file` (Ruling 2): `SessionStart` and `SubagentStart a1` only in `events.jsonl.1`, a `Stop` in `events.jsonl`; the applied events are in that order, and a `LiveSessions` fed by them has `a1` among its subagents.
   - `pruneSessions removes only sessions ended over 24 h ago`: a live one older than 24 h stays; a dead one 23 h old stays; a dead one 25 h old goes.
 - [ ] **Step 4: Run** `npm test`. Expect FAIL.
 - [ ] **Step 5: Implement.** `apply` keeps per-session the reducer's own return values (as `LiveRooms` does), and calls `promptGone(session, old)` whenever the raw block's `promptId` changes away from `old`. `place` is called once per new `cwd`, and its result emits again.
@@ -442,11 +475,12 @@ export class LiveSessions {
 - Modify: `src/live-api.ts`, `src/cli.ts` (serve wiring), `test/live-api.test.ts`
 
 **Interfaces:**
-- Consumes: `LiveSessions`, `appendSessionLine`, `replaySessions`, `pruneSessions`, `sessionKey` (Task 4); `scanOutside`, `defaultScanDeps`, `liveFor`, `hostOf` (Task 1).
+- Consumes: `LiveSessions`, `appendSessionLine`, `replaySessions`, `pruneSessions`, `sessionKey`, `SHOW_GRACE_MS` (Task 4); `scanOutside`, `defaultScanDeps`, `liveFor`, `hostOf` (Task 1); `HOOK_EVENTS` (`events.ts`); `CAP` (`plugin/hooks/trim.mjs`, test only).
 - Produces (`src/session-routes.ts`):
   - `HOOK_PROTOCOL = 1`, re-exported from `src/session-protocol.ts`
   - `HOOK_BODY_MAX = 32 * 1024`
-  - `interface SessionRouteDeps { sessions: LiveSessions; env: NodeJS.ProcessEnv; now?: () => number; scan?: Pick<ScanDeps, 'sessionsDir' | 'proc' | 'uid'>; board?: DecisionBoard }` (`board` arrives in Task 6)
+  - `HOOK_CAPS`: the lounge's copy of `trim.mjs`'s `CAP` table, used to re-cap every string (pinned by a parity test)
+  - `interface SessionRouteDeps { sessions: LiveSessions; env: NodeJS.ProcessEnv; now?: () => number; scan?: Pick<ScanDeps, 'sessionsDir' | 'proc' | 'uid' | 'onlyFiles'>; board?: DecisionBoard }` (`board` arrives in Task 6)
   - `sessionRoutes(deps: SessionRouteDeps): (req, res, url, auth?) => boolean`
   - `hookLine(body: unknown, now: number): HookLine | 'outdated' | string`, which returns an error message as a string
   - `interactive(session: string, scan): boolean`, which is `liveFor(...)` non-empty and every `hostOf ≠ 'other'`
@@ -454,25 +488,26 @@ export class LiveSessions {
   - `LiveRooms.attach(source: { states(): RoomState[]; on(fn: (s: RoomState) => void): () => void }): () => void`. Sessions' views go through `emit` (so `shown`, floors and listeners see them), and `snapshot()` appends `source.states()`. `refresh()`'s guest sweep skips keys that start with `@`.
   - `LiveRooms.knowsSession(session: string): boolean`: true when any room's `RoomSessions.own?.session` equals it, or `others.has` it.
   - `forTicks(r: RoomState): boolean`, which is `r.outside === undefined`; the cli's ticks subscription uses it.
-- Produces (`src/cli.ts`, serve):
-  1. build `LiveSessions` (with `isRoomSession: (s) => rooms.knowsSession(s)`), run `replaySessions`, then `rooms.attach(sessions)`;
-  2. route `(req,res,url,auth) => sessionRoutes(...)(req,res,url,auth) || liveRoutes(...)(req,res,url,auth)`;
-  3. a 5 s `setInterval` (`unref`) running `sessions.scanned(scanOutside(env, scanDeps))` inside `try`;
-  4. `pruneSessions` at boot and every hour;
-  5. the ticks subscription becomes `rooms.on((r) => { if (forTicks(r)) t.roomUpdate(r); })`;
-  6. on stop, clear both intervals.
+- Produces (`src/cli.ts`, serve), in this order:
+  1. build `LiveSessions` (with `isRoomSession: (s) => rooms.knowsSession(s)` and `interactive: (s) => interactive(s, scanDeps)`);
+  2. after `tail.start()` (so the rooms' own sessions are known to `knowsSession` before any replayed line is judged), run `replaySessions`, then `rooms.attach(sessions)`;
+  3. route `(req,res,url,auth) => sessionRoutes(...)(req,res,url,auth) || liveRoutes(...)(req,res,url,auth)`;
+  4. one scan at once, `sessions.scanned(scanOutside(env, scanDeps))` inside `try`, then the same every 5 s (`setInterval`, `unref`);
+  5. `pruneSessions` only after that first scan (so a live session idle over 24 h is known live), then every hour;
+  6. the ticks subscription becomes `rooms.on((r) => { if (forTicks(r)) t.roomUpdate(r); })`;
+  7. on stop, clear both intervals.
 
 **`/api/hook` rules, in order:**
 1. `POST` only.
 2. `auth === 'header'`, else 403.
 3. `content-type: application/json`, body ≤ `HOOK_BODY_MAX` (else 413).
 4. `v !== HOOK_PROTOCOL` → `sessions.outdated(session)` when the session is valid, and `409 {kind:'outdated', want: 1}`.
-5. `line.session` must pass `isSessionId`, `line.event` must be a string of 1–48 characters; else 400.
+5. `line.session` must pass `isSessionId`, and `line.event` must be one of `HOOK_EVENTS` (`src/events.ts`), the only names the hook sends; else 400. A `Maitre*` or any other name is refused.
 6. `entrypoint ∉ ENTRYPOINTS` → `200 {kind:'ignored'}`.
 7. `knowsSession` → `200 {kind:'ignored'}`.
 8. Build the `HookLine` from whitelisted fields only:
    - `event`, `session`, `agent_id`, `agent_type`, `tool`, `tool_use_id`, `input`, `input_truncated`, `response{agentId,resolvedModel,stdout,answers,is_error}`, `notification_type`, `message`, `last_message`, `background_running`, `model`, `source`, `transcript`, `prompt`, `synthetic`, `cwd`, `permission_mode`, `entrypoint`;
-   - each with its type checked and its string re-capped to the hook's caps;
+   - each with its type checked and its string re-capped with `HOOK_CAPS`;
    - `ts` is the lounge's clock; `room = sessionKey(session)`; `v: 1`.
 9. Only for `PermissionRequest` and when `interactive(session)`: `prompt_id = randomBytes(12).toString('base64url')`, plus `board?.open(session, prompt_id)`.
 10. `appendSessionLine` (a failure only warns), `sessions.apply(line)`, then reply `200 {kind:'ok', prompt?}`.
@@ -480,7 +515,7 @@ export class LiveSessions {
 - [ ] **Step 1: Failing tests** in `test/session-routes.test.ts`, with a real `startLoungeServer` on port 0, a temp `MAITRE_HOME`, `fakeProc` and a temp registry:
   - `/api/hook needs the token header: a cookie, a key or a browser request is 403`.
   - `a wrong protocol answers 409 outdated and marks the session`.
-  - `a line becomes a figure and a file line`: `snapshot()` holds `@<id>`; `state/sessions/<id>/events.jsonl` has one line with `room '@<id>'`, the lounge's `ts`, and no field outside the whitelist (send an extra `evil: 1`).
+  - `a line becomes a figure and a file line`: with a live `cli` registry entry for the session (so `interactive` is true at the first line), `snapshot()` holds `@<id>`; `state/sessions/<id>/events.jsonl` has one line with `room '@<id>'`, the lounge's `ts`, and no field outside the whitelist (send an extra `evil: 1`).
   - `a traversal session id is refused 400 and writes nothing`: `../../x` and `a/b`; `state/sessions` stays empty.
   - `headless entrypoints are ignored and never get a prompt id`: `sdk-cli` gives `{kind:'ignored'}` and no figure.
   - `a PermissionRequest gets a prompt id only from an interactive registry entry` (the lounge's leg of Ruling 7):
@@ -491,6 +526,9 @@ export class LiveSessions {
   - `the reply comes before any git call finishes`: a `place` dep that never resolves; the POST still answers within 300 ms.
   - `the body cap answers 413`.
   - `unknown, missing and mistyped fields degrade`: an extra field is dropped, `tool: 5` is dropped, no `event` is 400; nothing throws and the server keeps serving.
+  - `an event outside HOOK_EVENTS is 400`: `MaitreNote`, `Foo` and a 48-character name are refused and write nothing.
+  - `a session with no registry entry stays hidden until the grace ends` (Ruling 7): a POST with no registry entry answers `{kind:'ok'}` and `snapshot()` has no `@<id>`; after the injected clock passes `SHOW_GRACE_MS` and a `sessions.scanned(...)`, it is there.
+  - `the lounge's caps equal the hook's`: `await import(pathToFileURL('plugin/hooks/trim.mjs'))`'s `CAP` deep-equals `HOOK_CAPS`.
 - [ ] **Step 2: Failing tests** in `test/live-api.test.ts`:
   - `attached sessions are in the snapshot, the SSE stream and the floors`: a session view with `kind 'code', project 'api'` makes `floors()` include `api`, and the SSE client receives a `room` event with `room '@s1'`.
   - `refresh never sweeps a session as a vanished guest`: after `refresh()`, `@s1` is still shown, and no `exit` is emitted for it.
@@ -504,7 +542,7 @@ export class LiveSessions {
 ### Task 6: Decisions: the long-poll and the answer route
 
 **Files:**
-- Create: `src/session-decisions.ts`, `test/session-decisions.test.ts`
+- Create: `src/session-decisions.ts`, `test/session-decisions.test.ts`, `test/fixtures/answer-options-cases.json` (shared `{ block, options }` cases for `answerOptions`; Task 8 reads it too)
 - Modify: `src/session-routes.ts`, `src/cli.ts` (board wiring), `test/session-routes.test.ts`
 
 **Interfaces:**
@@ -533,6 +571,11 @@ export class DecisionBoard {
   closeSession(session: string): void;
   onDelivered(fn: (session: string, prompt: string, d: SessionDecision) => void): void; // every delivery, however late
 }
+export type AnswerOptions =
+  | { kind: 'permission'; choices: ('yes-once' | 'no')[] }   // ['no'] when truncated; never for ExitPlanMode
+  | { kind: 'question'; labels: string[] }                    // the single plain question's option labels
+  | { kind: 'none'; why: 'approve it in the session' | 'answer it in the session' }; // ExitPlanMode: 'approve…'; a coarse block (tool '') and any other question: 'answer…'
+export function answerOptions(block: Block): AnswerOptions;  // pure; Ruling 13 in one place, used by answerSession and Task 7
 export async function answerSession(sessions: LiveSessions, board: DecisionBoard, session: string, body: unknown): Promise<AnswerReply>;
 ```
 
@@ -544,7 +587,7 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
    - `message`, if present, is a string of at most 500 characters with no `unsafeLine`;
    - else 400.
 3. `live(session)`, `block(session)?.promptId === prompt` and `board.isOpen` → else `{status:409, error: MOVED}`.
-4. Permission:
+4. Steps 4–5 read `answerOptions(block)` only; they hold no eligibility rule of their own. A `none` answer is 400 with its `why`, whatever the choice (so `ExitPlanMode` refuses `no` as well as `yes-once`). Permission:
    - `'yes-once'` → allow. Refused 400 `approve it in the session` when `block.truncated` or `block.tool === 'ExitPlanMode'`.
    - `'no'` → deny with `message?.trim() || DEFAULT_DENY`.
    - Else 400.
@@ -563,7 +606,7 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
 - Wiring (in `cli.ts`, and the same in the tests' server):
   - `openPrompt: board.isOpen` and `promptGone: board.close` on `LiveSessions`;
   - `board.onDelivered((s, p, d) => sessions.answered(s, p, d.behavior === 'deny'))`, so a decision picked up after `DELIVER_MS` still closes the card;
-  - `LiveSessions` calls a new dep `sessionGone?: (session: string) => void` when a session leaves, wired to `board.closeSession`.
+  - `sessionGone: board.closeSession` (the dep is declared and called in Task 4; this task only wires it, and does not edit `src/sessions.ts`).
 
 - [ ] **Step 1: Failing tests** in `test/session-decisions.test.ts` (fake clock):
   - `a decision resolves the waiting poll; pickedUp turns true once delivered`.
@@ -572,6 +615,9 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
   - `a prompt with no poll for 35 s is no longer open`.
   - `a poll ends with wait after 25 s`.
   - `MAX_OPEN closes the oldest`.
+  - `a prompt opened but never polled is open for 35 s` (Ruling 6: opened or polled).
+  - `answerOptions matches every shared case`: each `{ block, options }` in `test/fixtures/answer-options-cases.json` (Bash → `yes-once`, `no`; truncated Bash → `no`; ExitPlanMode → `none`/`approve it in the session`; one plain question → its labels; two questions, `multiSelect`, a hidden question, a truncated question and a coarse block with `tool ''` → `none`/`answer it in the session`) deep-equals `answerOptions(block)`.
+  - `the hook holds a poll as long as the lounge does`: read `plugin/hooks/session-hook.mjs` with `/const HOLD_MS = ([\d_]+);/`; it equals `HOLD_MS`, and the hook's `POLL_MS` (`HOLD_MS + 5_000`) is greater.
 - [ ] **Step 2: Failing tests** in `test/session-routes.test.ts`. A real server and a hook simulated by `fetch` calls with the token header:
   - `allow from the lounge reaches the poll, and the card closes`: POST answer `{prompt, choice:'yes-once'}` → `200 {kind:'ok', lines:['answered']}`; the poll got `{behavior:'allow'}`; the view has no block.
   - `deny carries the reason, or the default`.
@@ -579,11 +625,12 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
   - `a stale click is refused`: a second PermissionRequest (new id `p2`); posting `p1` answers 409 `MOVED`; `p1`'s poll got `gone` (Review Focus 2).
   - `a duplicate click is refused`: second POST for `p2` → 409; the poll saw exactly one decision.
   - `the paired PostToolUse closes the card; its poll gets gone` (answered in the session).
-  - `a parallel tool's PostToolUse does not close the card` (different `tool_use_id`).
+  - `a parallel tool's PostToolUse does not close the card` (different `tool_use_id`; the block was opened by a `PreToolUse` with its own id before the `PermissionRequest`).
+  - `a block with no matching PreToolUse closes on any PostToolUse` (Ruling 6, accepted): no `PreToolUse` before the `PermissionRequest`; another tool's `PostToolUse` closes the card and its poll gets `gone`.
   - `a replayed PermissionRequest is read-only after a restart` (Review Focus 1): a new `LiveSessions` + `DecisionBoard` replaying the file; the view has no `promptId`; posting the old id → 409.
   - `a decision for a session that left is refused`.
   - `nobody polling: the answer is sent but marked needsYou; a poll that comes later still gets it and closes the card`.
-  - `truncated input: yes-once is 400, no works`; `ExitPlanMode: yes-once is 400`.
+  - `truncated input: yes-once is 400, no works`; `ExitPlanMode: yes-once and no are 400`.
   - `the decision route needs the token header`.
 - [ ] **Step 3: Run** `npm test`. Expect FAIL.
 - [ ] **Step 4: Implement.**
@@ -599,14 +646,17 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
 - Modify: `src/notify.ts`, `src/cli.ts` (pass `answerSession`), `test/notify.test.ts`
 
 **Interfaces:**
-- Consumes: `answerSession` (Task 6); `RoomState.outside`, `Block.promptId` (Task 4).
+- Consumes: `answerSession`, `answerOptions` (Task 6); `RoomState.outside`, `Block.promptId` (Task 4).
+- Changes (`src/notify.ts`): the private `identity(room: string, block: Block)` becomes `identity(r: RoomState): string`, with today's room key for rooms and the session keys below for `r.outside`. `watch()` seeds `notified` with `identity(r)` for every blocked state in the snapshot, sessions included, and `roomUpdate` checks the same function.
 - Produces: `NotifierDeps.answerSession?: (session: string, body: Record<string, unknown>) => Promise<AnswerReply>`. `Shown` gains `send: (body: Record<string, unknown>) => Promise<AnswerReply>`, so a choice goes to the room route or the session route.
   - `roomUpdate(room)`: when `room.outside` is set and `room.state === 'blocked'`, notify with:
     - title `` `maître · ${bodyText(room.outside.label)}` ``;
     - identity `` `${room.room}\0prompt\0${promptId}` ``, or `` `${room.room}\0coarse\0${room.since}` `` for a block with no `promptId`.
   - Choices only with a `promptId` and `outside.plugin`:
-    - an answerable permission (same rules as `answerSession`) gets `yes` → `{prompt, choice:'yes-once'}` labelled `Yes, this time`, and `no` → `{prompt, choice:'no'}` labelled `No` (a truncated input gets `No` only);
-    - a single plain question gets up to `MAX_CHOICES` options with today's uniqueness rule.
+    - the buttons come from `answerOptions(block)` only (no rule copied here);
+    - `permission` gets `yes` → `{prompt, choice:'yes-once'}` labelled `Yes, this time` when `choices` has `'yes-once'`, and `no` → `{prompt, choice:'no'}` labelled `No` (a truncated input gets `No` only);
+    - `question` gets up to `MAX_CHOICES` of its `labels` with today's uniqueness rule;
+    - `none` gets no buttons.
   - Body: the question, else `` `${block.tool}: ${block.detail}` ``, else `needs you (permission)` / `needs you (question)` for a coarse block.
   - Rooms are unchanged.
 
@@ -616,6 +666,8 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
   - `a truncated session permission offers No only`.
   - `a session without the plugin, or a coarse block, gets a plain notification`.
   - `a session prompt is notified once per prompt id`.
+  - `a session already blocked when the lounge starts is not notified again`: `watch()` on a snapshot holding a blocked `@s1` with `promptId 'p1'`, then the same state through `on`; no `notify-send` call. A new `promptId 'p2'` is notified.
+  - `ExitPlanMode and a multiSelect question get no buttons` (the `answerOptions` `none` case).
   - `markup in a session's text is escaped in the body`: a question `<b>x</b> & y` gives body `&lt;b&gt;x&lt;/b&gt; &amp; y`.
   - `rooms keep their behaviour` (the existing tests stay green).
 - [ ] **Step 2: Run** `npm test`. Expect FAIL.
@@ -628,7 +680,7 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
 **Depends on:** the one-figure fix (`live.js`, `panel.js`, `i18n.js`).
 
 **Files:**
-- Modify: `lounge/js/live.js`, `lounge/js/panel.js`, `lounge/js/reception.js`, `lounge/js/main.js`, `lounge/js/i18n.js`, `test/lounge/live.test.mjs`, `test/lounge/panel.test.mjs`, `test/lounge/reception.test.mjs`
+- Modify: `lounge/js/live.js`, `lounge/js/panel.js` (export `sessionOptions`), `lounge/js/reception.js`, `lounge/js/main.js`, `lounge/js/i18n.js`, `test/lounge/live.test.mjs`, `test/lounge/panel.test.mjs` (reads `test/fixtures/answer-options-cases.json`), `test/lounge/reception.test.mjs`
 
 **Interfaces:**
 - Consumes: the wire `RoomState.outside` and `Block.promptId` (Task 4); routes `api/sessions/<id>/answer` (Task 6), `/open` and `/message` (Task 9; the page shows their buttons only when `outside.open`/`outside.message` are set, which only Task 9 sets).
@@ -638,10 +690,10 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
   - `info.session = room.session` when `typeof room.session === 'string'`;
   - `where = project · branch`, else `outside.folder`;
   - subagents `` { id: `${id}/${s.id}`, label: `${outside.label} ↳ ${type}`, state: 'slot' } ``.
-- Produces (`reception.js`), all `{ kind, lines, … }` like `sendAnswer`:
-  - `sendSessionAnswer(session, body, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {})`;
-  - `openSession(session, fetchImpl = fetch, lang = 'en')`, which resolves to `{ ok: true } | { ok: false, message }`;
-  - `sendSessionMessage(session, text, fetchImpl = fetch, lang = 'en', { timeoutMs = MESSAGE_TIMEOUT_MS } = {})`.
+- Produces (`reception.js`):
+  - `sendSessionAnswer(session, body, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {})`, which resolves to `{ kind, lines, … }` like `sendAnswer`;
+  - `openSession(session, fetchImpl = fetch, lang = 'en')`, which maps the `/open` reply (Task 9: `200 {kind:'ok'}`, or a non-200 `{kind:'error', message}`) to `{ ok: true } | { ok: false, message }`; a network error or an unparseable body is `{ ok: false, message }` too;
+  - `sendSessionMessage(session, text, fetchImpl = fetch, lang = 'en', { timeoutMs = MESSAGE_TIMEOUT_MS } = {})`, which resolves to `{ kind, lines, … }` like `sendAnswer`.
 - Produces (`panel.js`), `panelModel` for an agent with `info.outside`:
   - no `room`, `terminal`, `wake`, `conversation`, `handRun` or `guest` keys;
   - `session: info.session`;
@@ -653,6 +705,7 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
     - coarse (`tool === ''`): `intro` = `panel.waitsPermission` / `panel.waitsQuestion`;
     - permission: `{ live:true, kind:'permission', key:`prompt:${id}`, id:{ prompt:id }, options: yes-once (unless truncated) and no, denyReason: true }`. `ExitPlanMode` is read-only.
     - question: `{ live:true, kind:'question', key, id, options, freeText:false }` under Ruling 13.
+    - Which of these applies is a JS copy of Task 6's `answerOptions`, `sessionOptions(block)` in `panel.js`, held to it by the shared cases file.
 - `renderPanel` new options: `onSessionAnswer`, `sessionAnswerState`, `onOpenSession`, `openError`, `onSessionMessage`, `sessionMessageState`.
   - The deny reason is an `input` (`maxLength 500`, placeholder `panel.denyReason`); "No" sends `{ prompt, choice:'no', message }`.
   - The open button uses `panel.openTerminal`.
@@ -660,7 +713,7 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
 - `main.js`: one `answerStates` instance. `send` dispatches `a.info.outside ? sendSessionAnswer(a.info.session, …) : sendAnswer(a.id, …)`. A second `answerStates` handles session messages, as rooms' messages do.
 - `i18n.js`, new keys (en / pt-BR):
   - `panel.noPlugin`: `No plugin events from this session, so the lounge only shows it: install maître's plugin (./setup --plugin), or type /reload-plugins in the session if it is installed` / `Nenhum evento do plugin desta sessão, então o lounge só a mostra: instale o plugin do maître (./setup --plugin), ou digite /reload-plugins na sessão se ele já estiver instalado`
-  - `panel.outdated`: `Update maître's plugin: claude plugin update maitre@maitre` / `Atualize o plugin do maître: claude plugin update maitre@maitre`
+  - `panel.outdated`: `update maître's plugin: claude plugin update maitre@maitre` (the spec's text, verbatim) / `atualize o plugin do maître: claude plugin update maitre@maitre`
   - `panel.answerInSession`: `Answer it in the session` / `Responda na sessão`
   - `panel.appNote`: `Runs in the Claude desktop app: the lounge cannot jump to this conversation on Linux, so switch to the app` / `Roda no app desktop do Claude: no Linux o lounge não consegue abrir esta conversa, então troque para o app`
   - `panel.terminalNote`: `Runs in a terminal window the lounge cannot bring forward` / `Roda numa janela de terminal que o lounge não consegue trazer para a frente`
@@ -679,6 +732,7 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
   - `a truncated session permission offers No only`.
   - `ExitPlanMode, multiSelect, several questions and hidden questions are read-only`.
   - `a session question offers its options and no free text`.
+  - `sessionOptions matches answerOptions on the shared cases`: every `{ block, options }` in `test/fixtures/answer-options-cases.json` (Task 6) deep-equals `sessionOptions(block)`.
   - `no plugin, outdated, or no promptId: read-only with the matching note`.
   - `a coarse block shows Waiting on a permission prompt`.
   - `a session panel has no terminal, wake, conversation or hand-run parts`.
@@ -690,7 +744,7 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
   - `clicking No sends the reason`: `onSessionAnswer` got `{ prompt: 'p1', choice: 'no', message: 'not now' }`.
 - [ ] **Step 3: Failing tests** in `test/lounge/reception.test.mjs`:
   - `sendSessionAnswer posts to api/sessions/<encoded id>/answer; 409 is moved`.
-  - `openSession and sendSessionMessage post to their routes and map errors`.
+  - `openSession and sendSessionMessage post to their routes and map errors`: `/open` `200 {kind:'ok'}` gives `{ ok: true }`; `409 {kind:'error', message:'not running'}` gives `{ ok: false, message: 'not running' }`; a rejected fetch gives `{ ok: false, message }`.
 - [ ] **Step 4: Run** `npm test`. Expect FAIL. `test/lounge/i18n.test.mjs` also fails until both tables have the keys.
 - [ ] **Step 5: Implement.**
 - [ ] **Step 6: Run** `npm test`. Expect PASS. Then `npm run demo` and check the demo lounge is unchanged (it has no session).
@@ -700,12 +754,12 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
 
 **Files:**
 - Create: `src/session-actions.ts`, `test/session-actions.test.ts`
-- Modify: `src/session-routes.ts` (two routes), `src/lounge-reception.ts` (`terminalCommand(env, session = herdrSession(env))`, a new optional parameter only; export `checkMessage`), `src/herdr.ts` (`focusPaneTab`), `src/cli.ts` (`actions` dep), `test/session-routes.test.ts`, `test/herdr.test.ts`
+- Modify: `src/session-routes.ts` (two routes), `src/lounge-reception.ts` (`terminalCommand(env, session = herdrSession(env))`, a new optional parameter only; export `checkMessage`, the `SpawnTerminal` type and `spawnDetached`, which `session-actions.ts` uses as `openOutside`'s default `spawnTerminal`), `src/herdr.ts` (`focusPaneTab`), `src/cli.ts` (`actions` dep), `test/session-routes.test.ts`, `test/herdr.test.ts`
 
 **Depends on:** the folder-trust PR (it changes `src/lounge-reception.ts`).
 
 **Interfaces:**
-- Consumes: `OutsideSession` (Task 1); `LiveSessions.facts/live/block`, `SessionsDeps.actions` (Task 4); `displayEnv`, `terminalCommand` (`lounge-reception.ts`); `cleanEnv`.
+- Consumes: `OutsideSession` (Task 1); `LiveSessions.facts/live/block`, `SessionsDeps.actions` (Task 4); `displayEnv`, `terminalCommand`, `SpawnTerminal`, `spawnDetached`, `checkMessage` (`lounge-reception.ts`, exported by this task); `cleanEnv`.
 - Produces (`src/session-actions.ts`):
 
 ```ts
@@ -723,10 +777,10 @@ export const NOT_DELIVERED = 'not delivered';
 - Produces (`src/herdr.ts`): `focusPaneTab(paneId: string, session: string): Promise<void>`. It runs the focus command from Step 1 with `--session <session>` (through `rawHerdr` with `MAITRE_HERDR_SESSION` set to `session` in the env it passes), and throws `HerdrError` like the other calls.
 
 - Routes:
-  - `POST /api/sessions/<id>/open`:
+  - `POST /api/sessions/<id>/open`, replying `200 {kind:'ok'}`, or `{kind:'error', message}` with the status below (Task 8's `openSession` parses exactly these two):
     - 409 `not running` unless `live`;
     - 409 `cannot open this session from the lounge` unless `actionsFor(...).open`;
-    - else `openOutside`.
+    - else `openOutside`: `{ok:true}` → `200 {kind:'ok'}`; `{ok:false, status, message}` → `status {kind:'error', message}`.
   - `POST /api/sessions/<id>/message`:
     - body `{text}` with the room route's `checkMessage` rules (export it from `lounge-reception.ts`);
     - 409 while the session's block has a `promptId` (`answer the prompt first`);
@@ -756,7 +810,8 @@ export const NOT_DELIVERED = 'not delivered';
   - `openOutside on tmux selects the pane, then attaches`: a fake `tmux` on `PATH` (`fakeBin`); argv as in Step 2.
   - `actionsFor offers only what was verified and what the facts support`.
 - [ ] **Step 5: Failing tests** in `test/session-routes.test.ts`:
-  - `open is refused for a session with no verified backend`.
+  - `open is refused for a session with no verified backend`: `409 {kind:'error', message:'cannot open this session from the lounge'}`; a session that left gives `409 {kind:'error', message:'not running'}`.
+  - `open replies {kind:'ok'} when the backend opens it` (an injected `spawnTerminal` and the fake herdr or tmux from Step 4).
   - `message is refused while a prompt is open, and for a session with no socket`.
   - `message reports sent, with the hold note for a bypass-mode session`.
   - `a client cannot choose the socket or the pane`: the body fields `path` and `pane` are 400 (unknown field).
@@ -776,7 +831,7 @@ export const NOT_DELIVERED = 'not delivered';
 - A temp root with short paths: `MAITRE_HOME`, `XDG_CONFIG_HOME`, and a work folder that is a **sibling** of `MAITRE_HOME`, never under it (the scan drops folders under `MAITRE_HOME`).
 - `runtime.json` written with `runtimeContent(process.execPath, MAITRE_HOME)`.
 - An in-process lounge (`startLoungeServer` port 0 + `LiveRooms` + `LiveSessions` + `DecisionBoard` + `sessionRoutes`), then `claimLounge(port, env)`.
-- The scan deps are `defaultScanDeps` with `proc: onlyPids(procReader(), new Set([child.pid]))`, so no other process is read. The registry dir is the real one (Claude Code writes there), so `ScanDeps` gains an optional `onlyFiles?: (name: string) => boolean` (default: all), set to `` (name) => name === `${child.pid}.json` ``: every other session's file is skipped unread.
+- The scan deps are `defaultScanDeps` with `proc: onlyPids(procReader(), new Set([child.pid]))`, so no other process is read. The registry dir is the real one (Claude Code writes there), so the test sets Task 1's `ScanDeps.onlyFiles` to `` (name) => name === `${child.pid}.json` ``, for both the scan and `sessionRoutes`' `scan` deps: every other session's file is skipped unread. This task changes no file under `src/`.
 - `claude` runs with:
   - the real `HOME` (login);
   - env `cleanEnv(process.env)` with every `MAITRE_*` key removed, plus `{ XDG_CONFIG_HOME, DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }`;
@@ -802,6 +857,7 @@ export const NOT_DELIVERED = 'not delivered';
     - run `claude -p "Reply OK" --plugin-dir <repo>/plugin --model haiku --setting-sources project,local` with the same env minus `CLAUDE_CODE_ENTRYPOINT`;
     - assert zero `/api/hook` requests during the run (the server counts them);
     - record the entrypoint the wrapper saw by temporarily pointing it at a logging copy of `run.sh` in the temp folder, and put that value in the commit body.
+    - If that value is `cli`, this case goes red by design: stop and tell the controller (Ruling 7). Do not widen or loosen the assertion; the wrapper gate stays, and the lounge's registry check is what keeps the run off the floor.
   - `a terminal claude exports CLAUDE_CODE_ENTRYPOINT=cli to its hooks` (skipped without `tmux`):
     - start `claude --plugin-dir <logging copy> --model haiku --setting-sources project,local` in a private tmux server (`tmux -S <short tmp>/t new-session -d`), with the same env as above minus `CLAUDE_CODE_ENTRYPOINT`;
     - answer the folder-trust dialog with `tmux send-keys Enter` once `capture-pane` shows it;
@@ -890,13 +946,15 @@ The owner may also try the candidate "Open in app" URL by hand (Ruling 17).
 - **Type consistency:**
   - `sessionKey`, `OutsideSession`, `OutsideInfo`, `Place`, `DecisionBoard`, `SessionDecision`, `answerSession`, `HOOK_PROTOCOL` and `actionsFor` are named the same in every task that uses them;
   - `Block.promptId` is set in Task 4 and read in 6, 7, 8;
-  - `openPrompt`/`promptGone`/`actions` are declared in Task 4 and wired in 6 and 9.
+  - `openPrompt`/`promptGone`/`sessionGone`/`interactive`/`actions` are declared in Task 4 and wired in 5, 6 and 9;
+  - `answerOptions` is defined once in Task 6 and used by 6 and 7; Task 8's `sessionOptions` is its JS copy, held to it by shared cases;
+  - `onlyFiles` and `OutsideScan` are Task 1's; Tasks 4, 5 and 10 only consume them.
 - **Not verified before building** (each has a step that measures it):
   - the `CLAUDE_CODE_ENTRYPOINT` a terminal and a `claude -p` export to hooks (Task 10);
   - the manifest shape and the `claude plugin list` format (Task 2 Step 6);
   - herdr tab focus and tmux headless select (Task 9 Steps 1–2);
   - the socket's reply bytes (Task 10).
-- **Proportion:** the plan is about 900 lines against a 113-line spec, with three code blocks, all interface signatures. The length is the decided interfaces and test names across 12 tasks, not code bodies.
+- **Proportion:** the plan is about 960 lines against a 113-line spec, with three code blocks, all interface signatures. The length is the decided interfaces and test names across 12 tasks, not code bodies.
 - **Unmappable:**
   - IDE sessions (Ruling 8);
   - "Open in app" (Ruling 17);

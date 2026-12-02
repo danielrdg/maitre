@@ -53,13 +53,18 @@ function sandbox(script: string, file?: string): Sandbox {
   return { home, fake, out, env, cleanup: () => rmSync(base, { recursive: true, force: true }) };
 }
 
-function lines(home: string, room: string): HookLine[] {
+function allLines(home: string, room: string): HookLine[] {
   const file = join(roomDir(room, { MAITRE_HOME: home }), 'events.jsonl');
   if (!existsSync(file)) return [];
   return readFileSync(file, 'utf8')
     .split('\n')
     .filter((l) => l !== '')
     .map((l) => JSON.parse(l) as HookLine);
+}
+
+// Without the run's start line, which one test below pins.
+function lines(home: string, room: string): HookLine[] {
+  return allLines(home, room).filter((l) => l.event !== 'MaitreStart');
 }
 
 function assertExitLine(l: HookLine, room: string): void {
@@ -97,6 +102,7 @@ test('buildRoomCommand wires settings, prompt, room env and strips session marke
     assert.ok(existsSync(settings));
     assert.equal(r.env.MAITRE_ROOM, 'nf-bug');
     assert.equal(r.env.MAITRE_HOME, home);
+    assert.equal(r.env.MAITRE_RUN_PID, String(process.pid), "the hook tells the room's own Claude by it");
     assert.equal(r.env.PATH, `${BIN}${delimiter}/usr/bin`);
     assert.equal(r.env.KEEP, 'yes');
     assert.deepEqual([r.env.ANTHROPIC_BASE_URL, r.env.CLAUDE_CONFIG_DIR, r.env.CLAUDE_CODE_USE_VERTEX], ['https://gw', '/cfg', '1']);
@@ -381,5 +387,16 @@ test('buildRoomCommand passes --resume through after the model, with no brief to
     assert.deepEqual(args.slice(0, -4), buildRoomCommand('x', ['--model', 'sonnet'], { MAITRE_HOME: home }, 'brief').args.slice(0, -3));
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("room run writes its start line, with its run id, before claude starts: a new run of the room", () => {
+  const sb = sandbox('exit 0');
+  try {
+    const r = spawnSync(process.execPath, [MAITRE, 'room', 'run', 't1', '--run', 'r-0003'], { env: sb.env, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.deepEqual(allLines(sb.home, 't1').map((l) => [l.event, l.run, l.session]), [['MaitreStart', 'r-0003', ''], ['MaitreExit', 'r-0003', '']]);
+  } finally {
+    sb.cleanup();
   }
 });

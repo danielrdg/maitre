@@ -115,6 +115,28 @@ function response(p) {
   return Object.keys(r).length > 0 ? r : undefined;
 }
 
+// `maitre room run` exports its pid: the room's own Claude descends from it. Claude Code's background sessions
+// live in a daemon that keeps the room's env and flags but not its parentage. undefined: not known (no marker,
+// no /proc), and the line is taken as the room's, as before the marker existed.
+function outsideRoom() {
+  const marker = Number(process.env.MAITRE_RUN_PID);
+  if (!Number.isInteger(marker) || marker <= 1) return undefined;
+  try {
+    let pid = process.ppid;
+    for (let i = 0; i < 16; i++) {
+      if (pid === marker) return false;
+      // pid 1 is the root of the tree; 0 or junk is a namespace edge or an unreadable stat: not known.
+      if (pid === 1) return true;
+      if (!Number.isInteger(pid) || pid < 1) return undefined;
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
+      pid = Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function buildLine(p, room) {
   const prompt = typeof p.prompt === 'string' ? p.prompt : undefined;
   const tasks = Array.isArray(p.background_tasks) ? p.background_tasks : undefined;
@@ -141,6 +163,7 @@ function buildLine(p, room) {
     transcript: str(p.transcript_path, CAP.path),
     prompt: prompt === undefined ? undefined : clip(prompt, CAP.prompt),
     synthetic: prompt === undefined ? undefined : SYNTHETIC.test(prompt.trimStart()),
+    outside: outsideRoom() || undefined,
   };
 }
 

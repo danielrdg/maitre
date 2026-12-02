@@ -13,7 +13,7 @@ import { ANSWERED_EVENT } from './events.js';
 import { roomActivity } from './activity.js';
 import { transcriptStamp, transcriptTurns, type Turn } from './minutes.js';
 import { LOUNGE_LOCK_WAIT_MS, StaleDelivery, deliverToRoom, describeDelivery, isRecord, probeRoom, readEventsTail, roomEventsFile, roomLabel, type Delivered } from './room-open.js';
-import { DECLARED_TOOL, blockHidden, reduce, startingOnly, type Block, type RoomState } from './room-state.js';
+import { DECLARED_TOOL, blockHidden, ownState, startingOnly, type Block, type RoomState } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { dispatchRouteDetailed, isRequestId, readRequests, routeRequests, storedRequestIds } from './router.js';
 import { storeRequest } from './requests.js';
@@ -449,8 +449,7 @@ function checkAnswer(body: unknown): AnswerBody | string {
 
 // The room's state as the lounge's reducer gives it, read fresh from its events.
 function roomState(room: string, env: NodeJS.ProcessEnv): RoomState | undefined {
-  let s: RoomState | undefined;
-  for (const l of readEventsTail(room, env)) s = reduce(s, l);
+  const s = ownState(readEventsTail(room, env));
   return s;
 }
 

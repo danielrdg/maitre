@@ -1,7 +1,7 @@
 import { countsAsActivity } from './events.js';
 import type { PrState } from './pr-state.js';
 import { readEventsTail, type RoomLiveness } from './room-open.js';
-import { reduce, startingOnly, type LiveState, type RoomState } from './room-state.js';
+import { RoomSessions, atWork, othersBusy, startingOnly, type LiveState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
 
 export interface RoomActivity {
@@ -9,8 +9,10 @@ export interface RoomActivity {
   lastEventAt?: number;
   prUrl?: string;
   transcript?: string;
-  // The reducer's current session: a late line from a session before /clear does not count.
+  // The room's own session (RoomSessions): not a session before /clear, nor another one under its marker.
   session?: string;
+  // Another session under the marker works or waits on you (RoomSessions): the room is not idle.
+  othersBusy?: true;
   // Blocked only by maître's own starting note: no question Claude asked through its hooks.
   starting?: true;
 }
@@ -19,34 +21,40 @@ export interface RoomActivity {
 export function roomActivity(room: string, env: NodeJS.ProcessEnv = process.env): RoomActivity {
   const lines = readEventsTail(room, env);
   if (lines.length === 0) return { state: 'none' };
-  let state: RoomState | undefined;
+  const sessions = new RoomSessions();
   // The newest transcript each session gave: a late line of the session before /clear names its old one.
   const transcripts = new Map<string, string>();
   let lastEventAt: number | undefined;
   for (const l of lines) {
-    state = reduce(state, l);
+    sessions.add(l);
     if (typeof l.transcript === 'string' && l.transcript !== '' && typeof l.session === 'string') transcripts.set(l.session, l.transcript);
-    if (countsAsActivity(l)) lastEventAt = l.ts;
+    // Another session's too once it works: the room is not idle while one works in it (a spare starting is not).
+    if (countsAsActivity(l) && atWork(l)) lastEventAt = l.ts;
   }
+  const state = sessions.own;
+  // A PR another session under the marker opened (the room's task moved to a background session, say) still
+  // counts: pr-watch keeps only one on the room's branch.
+  const prUrl = state?.prUrl ?? sessions.otherPr;
   const transcript = state === undefined ? undefined : transcripts.get(state.session);
   return {
     state: state?.state ?? 'none',
     ...(lastEventAt !== undefined ? { lastEventAt } : {}),
-    ...(state?.prUrl !== undefined ? { prUrl: state.prUrl } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
     ...(transcript !== undefined ? { transcript } : {}),
     ...(state !== undefined && state.session !== '' ? { session: state.session } : {}),
     ...(state !== undefined && startingOnly(state) ? { starting: true as const } : {}),
+    ...(othersBusy(sessions) ? { othersBusy: true as const } : {}),
   };
 }
 
 export function isIdle(a: RoomActivity, now: number, idleMs: number): boolean {
-  return (a.state === 'ready' || a.state === 'coffee') && a.lastEventAt !== undefined && now - a.lastEventAt > idleMs;
+  return (a.state === 'ready' || a.state === 'coffee') && a.othersBusy !== true && a.lastEventAt !== undefined && now - a.lastEventAt > idleMs;
 }
 
 // Quiet: parked-worthy silence (ready, coffee, whisky or couch with herdr idle and no countable event for `ms`).
 export function isQuiet(a: RoomActivity, herdr: RoomLiveness, now: number, ms: number): boolean {
   const resting = a.state === 'ready' || a.state === 'coffee' || a.state === 'whisky' || a.state === 'couch';
-  return resting && herdr === 'idle' && a.lastEventAt !== undefined && now - a.lastEventAt > ms;
+  return resting && a.othersBusy !== true && herdr === 'idle' && a.lastEventAt !== undefined && now - a.lastEventAt > ms;
 }
 
 // `running` is the caller's liveness probe; a present couch counts as couched (staleness is the janitor's call).

@@ -1120,3 +1120,18 @@ test('a malformed tally, or a seat released in the future, never throws or goes 
   await wakeRoom('a', process.env, QUICK);
   assert.deepEqual(tallyOf(readRoom('a')!), zeros);
 });
+
+test("another session starting under the room's marker (outside its tab) is no failed resume: the resume is waited for", async () => {
+  await open('a');
+  parkByHand('a');
+  process.env.FAKE_HERDR_RESUME = 'hang';
+  let late: NodeJS.Timeout | undefined;
+  const afterTab = () => {
+    event('a', 'SessionStart', { session: 'bg', outside: true });
+    late = setTimeout(() => event('a', 'SessionStart'), 1_000);
+  };
+  const w = await wakeRoom('a', process.env, { ...QUICK, resumeTimeoutMs: 300, slowStartMs: 60_000, afterTab });
+  clearTimeout(late);
+  assert.deepEqual(w, { resumed: true, lines: ['woke a: resumed its session'], needsYou: false });
+  assert.equal(runs().filter((r) => r.includes("'--brief-file'")).length, 1, 'no fresh start');
+});

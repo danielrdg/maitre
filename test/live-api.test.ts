@@ -1424,3 +1424,111 @@ test("LiveRooms: maître's own starting note is marked on the wire, a room's own
   rooms.apply(at('r1', 'MaitreStatus', 30, { session: '', status: 'blocked', text: 'Ship?', options: ['Yes'] }));
   assert.equal(rooms.snapshot().find((r) => r.room === 'r1')?.block?.starting, undefined, 'the room took over');
 });
+
+// Claude Code's background sessions inherit the room's MAITRE_ROOM and --settings, so their lines land in the
+// room's events, marked `outside` by the hook: each is its own figure, on the room's floor, read-only.
+test("LiveRooms: another session under a room's marker is its own figure, and never moves or blocks the room", () => {
+  const home = tmp('maitre-live-guest-');
+  const env = { MAITRE_HOME: home };
+  writeRoomRecord({ ...REC }, env);
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  const seen: RoomState[] = [];
+  rooms.on((r) => seen.push(r));
+  let ts = 10;
+  const line = (session: string, event: string, extra: Partial<HookLine> = {}): HookLine => ({ v: 1, ts: ts++, room: 'r1', session, event, ...extra });
+  const out = (session: string, event: string, extra: Partial<HookLine> = {}): HookLine => line(session, event, { ...extra, outside: true });
+  const input = { questions: [{ question: 'Clean up?', options: [{ label: 'A' }, { label: 'B' }, { label: 'C' }] }] };
+  for (const l of [
+    line('own-1', 'SessionStart'),
+    line('own-1', 'UserPromptSubmit', { prompt: 'next task' }),
+    out('spare-9', 'SessionStart'),
+    out('doctor-2', 'SessionStart'),
+    out('doctor-2', 'UserPromptSubmit', { prompt: 'claude doctor' }),
+    out('doctor-2', 'SubagentStart', { agent_id: 'sub-d', agent_type: 'reader' }),
+    out('doctor-2', 'PreToolUse', { tool: 'AskUserQuestion', tool_use_id: 'q1', input }),
+    out('doctor-2', 'PermissionRequest', { tool: 'AskUserQuestion', input }),
+    line('own-1', 'PreToolUse', { tool: 'Bash', tool_use_id: 'b1', input: { command: 'npm test' } }),
+  ]) rooms.apply(l);
+  const snap = rooms.snapshot();
+  const own = snap.find((r) => r.room === 'r1');
+  const guest = snap.find((r) => r.room !== 'r1');
+  assert.equal(snap.length, 2, 'one figure per session at work; the spare that only started has none');
+  assert.equal(own?.session, 'own-1');
+  assert.equal(own?.state, 'work');
+  assert.equal(own?.block, undefined);
+  assert.equal(own?.registered, true);
+  assert.ok(guest !== undefined);
+  assert.equal(guest.guestOf, 'r1');
+  assert.equal(guest.session, 'doctor-2');
+  assert.equal(guest.state, 'blocked');
+  assert.equal(guest.block?.toolUseId, 'q1');
+  assert.deepEqual(guest.subagents.map((a) => a.id), ['sub-d']);
+  assert.equal(guest.project, 'backend', "on the room's floor");
+  assert.equal(guest.registered, undefined, 'never answered or written to from the lounge');
+  assert.ok(!/^[a-z0-9-]+$/.test(guest.room), 'its key can never be a room name');
+  assert.ok(seen.some((r) => r.room === guest.room && r.state === 'blocked'), 'sent over SSE too');
+  assert.ok(!seen.some((r) => r.room === 'r1' && r.state === 'blocked'), 'the room itself never showed blocked');
+
+  rooms.apply(out('doctor-2', 'SessionEnd'));
+  assert.equal(seen.at(-1)?.room, guest.room);
+  assert.equal(seen.at(-1)?.state, 'exit');
+  assert.deepEqual(rooms.snapshot().map((r) => r.room), ['r1']);
+});
+
+test("LiveRooms: guests walk out when the room's Claude exits or the room is closed, and come back only by working", () => {
+  const home = tmp('maitre-live-guest-close-');
+  const env = { MAITRE_HOME: home };
+  writeRoomRecord({ ...REC }, env);
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  const seen: string[] = [];
+  rooms.on((r) => seen.push(`${r.room}:${r.state}`));
+  const line = (session: string, event: string, ts: number, outside = false): HookLine => ({ v: 1, ts, room: 'r1', session, event, ...(outside ? { outside: true as const } : {}) });
+  for (const l of [line('own', 'SessionStart', 10), line('bg', 'SessionStart', 11, true), line('bg', 'UserPromptSubmit', 12, true)]) rooms.apply(l);
+  assert.deepEqual(rooms.snapshot().map((r) => r.room), ['r1', 'r1~bg']);
+  rooms.apply(line('', 'MaitreExit', 20));
+  assert.ok(seen.includes('r1~bg:exit'), "the room's exit walks its guests out");
+  assert.deepEqual(rooms.snapshot().filter((r) => r.guestOf !== undefined), []);
+  rooms.apply(line('bg', 'PreToolUse', 30, true));
+  assert.deepEqual(rooms.snapshot().filter((r) => r.guestOf !== undefined).map((r) => r.room), ['r1~bg'], 'back once it works');
+  writeRoomRecord({ ...REC, closedAt: 40, closedBy: 'janitor' }, env);
+  rooms.refresh();
+  assert.equal(seen.at(-1), 'r1~bg:exit', 'a closed room shows no guest that has not worked since');
+  rooms.apply(line('bg', 'PreToolUse', 50, true));
+  assert.deepEqual(rooms.snapshot().map((r) => r.room), ['r1~bg'], 'a guest working after the close shows; the closed room does not reopen');
+});
+
+test('LiveRooms: a guest that died with no SessionEnd is gone once its room is found not running, and never shows in a later opening', () => {
+  const home = tmp('maitre-live-guest-ghost-');
+  const env = { MAITRE_HOME: home };
+  writeRoomRecord({ ...REC, createdAt: 5 }, env);
+  const input = { questions: [{ question: 'Clean up?', options: [{ label: 'A' }, { label: 'B' }] }] };
+  const line = (session: string, event: string, ts: number, extra: Partial<HookLine> = {}): HookLine => ({ v: 1, ts, room: 'r1', session, event, ...extra });
+  const lines = [
+    line('own', 'SessionStart', 10),
+    line('bg', 'PreToolUse', 11, { tool: 'AskUserQuestion', tool_use_id: 'q', input, outside: true }),
+    line('bg', 'PermissionRequest', 12, { tool: 'AskUserQuestion', input, outside: true }),
+  ];
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  for (const l of lines) rooms.apply(l);
+  assert.deepEqual(rooms.snapshot().map((r) => `${r.room}:${r.state}`), ['r1:coffee', 'r1~bg:blocked']);
+  // A reboot: no exit line, and the janitor finds the room not running.
+  writeRoomRecord({ ...REC, createdAt: 5, closedAt: 20 }, env);
+  rooms.refresh();
+  assert.deepEqual(rooms.snapshot().filter((r) => r.guestOf !== undefined), [], 'found not running');
+  // The same name closed, then opened again: a lounge replaying the file never shows the old guest.
+  writeRoomRecord({ ...REC, createdAt: 100 }, env);
+  const replay = new LiveRooms(env, { now: () => 1 });
+  for (const l of [...lines, line('new', 'SessionStart', 110)]) replay.apply(l);
+  assert.deepEqual(replay.snapshot().map((r) => r.room), ['r1'], 'a guest from before this opening');
+});
+
+test("LiveRooms: a guest walks out at once when the room's Claude ends with SessionEnd then its exit line", () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-guest-exit-') };
+  writeRoomRecord({ ...REC }, env);
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  const seen: string[] = [];
+  rooms.on((r) => seen.push(`${r.room}:${r.state}`));
+  const line = (session: string, event: string, ts: number, outside = false): HookLine => ({ v: 1, ts, room: 'r1', session, event, ...(outside ? { outside: true as const } : {}) });
+  for (const l of [line('own', 'SessionStart', 10), line('bg', 'UserPromptSubmit', 11, true), line('own', 'SessionEnd', 12), line('', 'MaitreExit', 13)]) rooms.apply(l);
+  assert.ok(seen.includes('r1~bg:exit'), 'no refresh needed');
+});

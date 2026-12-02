@@ -178,3 +178,54 @@ test('isActive: without pr.json, a room that once printed a PR counts again once
   assert.equal(isActive(rec({ kind: 'scratch' }), act({ prUrl: pr, state: 'work' }), true), true);
   assert.equal(isActive(rec({ kind: 'scratch' }), act({ prUrl: pr, state: 'whisky' }), true), false);
 });
+
+test("only the room's own Claude decides its state, session and transcript; any session counts as activity", () => {
+  withHome((env) => {
+    write(env, 'r1', [
+      start(1000, { session: 'own', transcript: '/t/own.jsonl' }),
+      { ...prompt(1500), session: 'own' },
+      stop(2000, { session: 'own' }),
+      start(3000, { session: 'bg', transcript: '/t/bg.jsonl', outside: true }),
+      { ...prompt(3500), session: 'bg', outside: true },
+      { ts: 4000, event: 'PreToolUse', session: 'bg', tool: 'Bash', tool_use_id: 'pr', input: { command: 'gh pr create' }, outside: true },
+      { ts: 4001, event: 'PostToolUse', session: 'bg', tool: 'Bash', tool_use_id: 'pr', response: { stdout: 'https://github.com/acme/app/pull/3' }, outside: true },
+    ]);
+    const a = roomActivity('r1', env);
+    assert.equal(a.session, 'own');
+    assert.equal(a.transcript, '/t/own.jsonl');
+    assert.equal(a.state, 'ready');
+    assert.equal(a.lastEventAt, 4001, 'the room is not idle while another session under its marker works');
+    assert.equal(a.prUrl, 'https://github.com/acme/app/pull/3', "a PR another session opened is offered to pr-watch, which keeps only the room's branch");
+  });
+});
+
+test('a spare that only starts under the marker is no activity; another session at work is', () => {
+  withHome((env) => {
+    write(env, 'r1', [start(1000, { session: 'own' }), stop(2000, { session: 'own' }), start(3000, { session: 'spare', outside: true }), stop(3500, { session: 'late', outside: true })]);
+    assert.equal(roomActivity('r1', env).lastEventAt, 2000);
+    write(env, 'r1', [{ ...prompt(4000), session: 'spare', outside: true }]);
+    assert.equal(roomActivity('r1', env).lastEventAt, 4000);
+  });
+});
+
+test('another session waiting on you or at work holds the room: never idle or quiet, however long it waits', () => {
+  withHome((env) => {
+    const ask = { questions: [{ question: 'Clean up?', options: [{ label: 'A' }] }] };
+    write(env, 'r1', [
+      start(1000, { session: 'own' }),
+      stop(2000, { session: 'own' }),
+      { ...prompt(3000), session: 'bg', outside: true },
+      { ts: 3001, event: 'PreToolUse', session: 'bg', tool: 'AskUserQuestion', tool_use_id: 'q', input: ask, outside: true },
+      { ts: 3002, event: 'PermissionRequest', session: 'bg', tool: 'AskUserQuestion', input: ask, outside: true },
+    ]);
+    const a = roomActivity('r1', env);
+    assert.equal(a.state, 'ready');
+    assert.equal(a.othersBusy, true);
+    assert.equal(isIdle(a, 3002 + 100 * HOUR, HOUR), false);
+    assert.equal(isQuiet(a, 'idle', 3002 + 100 * HOUR, HOUR), false);
+    write(env, 'r1', [{ ts: 4000, event: 'SessionEnd', session: 'bg', outside: true }]);
+    const after = roomActivity('r1', env);
+    assert.equal(after.othersBusy, undefined);
+    assert.equal(isIdle(after, 4000 + 2 * HOUR, HOUR), true);
+  });
+});

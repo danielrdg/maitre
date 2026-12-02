@@ -359,3 +359,26 @@ test('the close line and the update line go through the same appender', () => {
     h.done();
   }
 });
+
+test("countBlocks leaves out another session's prompts and starts (lines marked outside)", () => {
+  const h = home();
+  try {
+    const dir = roomDir('a', h.env);
+    mkdirSync(dir, { recursive: true });
+    const ev = (ts: number, event: string, extra: Record<string, unknown> = {}) => JSON.stringify({ v: 1, ts, room: 'a', session: 's', event, ...extra });
+    writeFileSync(
+      join(dir, 'events.jsonl'),
+      [
+        ev(1, 'SessionStart'),
+        ev(2, 'PermissionRequest', { tool: 'Bash', input: { command: 'ls' } }),
+        ev(3, 'SessionStart', { session: 'bg', outside: true }),
+        ev(4, 'PermissionRequest', { session: 'bg', tool: 'Bash', input: { command: 'ls' }, outside: true }),
+        ev(5, 'PermissionRequest', { session: 'bg', tool: 'Bash', input: { command: 'pwd' }, outside: true }),
+        '',
+      ].join('\n'),
+    );
+    assert.equal(countBlocks('a', h.env, 1), 1);
+  } finally {
+    h.done();
+  }
+});

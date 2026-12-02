@@ -26,7 +26,7 @@ import { shownText } from './pending.js';
 import { cells, plainOf } from './prompt-screen.js';
 import { dropPrState, readsNotice, roomPr } from './pr-state.js';
 import { readIndex, type Project } from './projects.js';
-import { BRIEF_HEADER, reduce, type RoomState } from './room-state.js';
+import { BRIEF_HEADER, RoomSessions } from './room-state.js';
 import { readFailed, readQueue } from './queue.js';
 import { couchHolds, listRooms, parked, patchRoom, readRoom, writeRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
@@ -342,7 +342,7 @@ export function linesSince(file: string, offset: number): HookLine[] {
 }
 
 function sessionStarted(file: string, offset: number): boolean {
-  return parseLines(readFrom(file, offset)).some((l) => l.event === 'SessionStart' && l.agent_id === undefined);
+  return parseLines(readFrom(file, offset)).some((l) => l.event === 'SessionStart' && l.agent_id === undefined && l.outside !== true);
 }
 
 // Claude Code wraps a pasted prompt in these tags. Mirrored in hooks/requests.mjs.
@@ -667,14 +667,16 @@ export function readEventsTail(room: string, env: NodeJS.ProcessEnv): HookLine[]
 // The lounge's view of a room: its live state, a couch that still holds, a dead room's pending reasons.
 function loungeColumn(rec: RoomRecord, herdr: RoomLiveness, env: NodeJS.ProcessEnv): string {
   if (rec.closedBy !== undefined) return 'closed';
-  let state: RoomState | undefined;
+  const sessions = new RoomSessions();
   let last: number | undefined;
   let prompted = -Infinity;
   for (const l of readEventsTail(rec.room, env)) {
-    state = reduce(state, l);
+    sessions.add(l);
+    if (l.outside === true) continue;
     if (countsAsActivity(l)) last = l.ts;
     if (readsNotice(l) && typeof l.ts === 'number') prompted = Math.max(prompted, l.ts);
   }
+  const state = sessions.own;
   const parked = herdr === 'not running' && parkedState(rec, env) !== undefined;
   const column = loungeState(rec, herdr, parked ? 'parked' : (state?.state ?? '-'), last);
   const unfinished = herdr === 'not running' && unfinishedClose(rec, env);

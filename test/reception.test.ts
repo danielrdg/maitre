@@ -138,6 +138,7 @@ test('buildReceptionCommand is exactly the reception call, with markers stripped
     assert.equal(out.PATH, `${join(ROOT, 'bin')}${delimiter}/usr/bin`);
     assert.equal(out.MAITRE_HOME, home);
     assert.equal(out.KEEP, '1');
+    assert.equal(out.MAITRE_RECEPTION, '1', "marks the reception's claude as maître's own");
     assert.ok(existsSync(join(home, 'settings', 'reception.json')));
     const dir = join(home, 'reception');
     assert.equal(statSync(dir).mode & 0o777, 0o700);

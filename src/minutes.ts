@@ -151,7 +151,7 @@ function callHaiku(prompt: string, env: NodeJS.ProcessEnv): Promise<string> {
     const child = execFile(
       'claude',
       minutesArgs(prompt),
-      { env: cleanEnv(env), cwd: tmpdir(), timeout, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' },
+      { env: { ...cleanEnv(env), MAITRE_ROUTER: '1' }, cwd: tmpdir(), timeout, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' },
       (err, stdout) => (err === null ? done(stdout) : fail(err)),
     );
     child.stdin?.end();

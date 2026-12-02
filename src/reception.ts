@@ -80,7 +80,7 @@ export function buildReceptionCommand(env: NodeJS.ProcessEnv = process.env): Rec
   const model = receptionModel(env);
   const settings = writeReceptionSettings({ ...env, MAITRE_HOME: home });
   receptionDir({ ...env, MAITRE_HOME: home });
-  const out: NodeJS.ProcessEnv = { ...cleanEnv(env), MAITRE_HOME: home };
+  const out: NodeJS.ProcessEnv = { ...cleanEnv(env), MAITRE_HOME: home, MAITRE_RECEPTION: '1' };
   out.PATH = env.PATH ? `${BIN_DIR}${delimiter}${env.PATH}` : BIN_DIR;
   const args = [
     '--model', model,

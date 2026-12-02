@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Test double for the `claude` CLI as the router calls it.
-// Appends {argv, env} (env: only CLAUDE*/ANTHROPIC* keys) as one JSON line to $FAKE_CLAUDE_LOG.
+// Appends {argv, env} (env: only CLAUDE*/ANTHROPIC* keys, MAITRE_ROUTER and MAITRE_RECEPTION) as one JSON line to $FAKE_CLAUDE_LOG.
 // FAKE_CLAUDE_REPLIES: a JSON file of [substring, stdout] pairs; the first pair whose substring occurs in any argv
 // element answers, else FAKE_CLAUDE_STDOUT.
 // FAKE_CLAUDE_STDOUT: what to print. FAKE_CLAUDE_SLEEP_MS: sleep before answering. FAKE_CLAUDE_EXIT: exit code.
@@ -8,7 +8,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
 const log = process.env.FAKE_CLAUDE_LOG;
 if (log) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^CLAUDE|^ANTHROPIC/.test(k)));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^CLAUDE|^ANTHROPIC|^MAITRE_ROUTER$|^MAITRE_RECEPTION$/.test(k)));
   appendFileSync(log, JSON.stringify({ argv: process.argv.slice(2), env }) + '\n');
 }
 const sleep = Number(process.env.FAKE_CLAUDE_SLEEP_MS ?? 0);

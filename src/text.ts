@@ -27,3 +27,7 @@ export const unsafeLine = (s: string): boolean => UNSAFE_ONE.test(s.replace(VARI
 const UNSAFE_BODY_ONE = new RegExp(UNSAFE_BODY.source, 'u');
 // Whether a body of text holds anything safeBody replaces (tabs and newlines are fine).
 export const unsafeBody = (s: string): boolean => UNSAFE_BODY_ONE.test(s.replace(VARIATION, ''));
+
+// A session id as Claude Code writes it; anything else (a string starting with `-`, spaces) is never passed on.
+const SESSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+export const isSessionId = (s: unknown): s is string => typeof s === 'string' && SESSION.test(s);

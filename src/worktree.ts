@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { maitreHome, roomSlug } from './paths.js';
@@ -19,13 +19,28 @@ function gitOk(cwd: string, args: string[]): boolean {
   }
 }
 
+const resolveCommonDir = (cwd: string, out: string): string => realpathSync(isAbsolute(out) ? out : resolve(cwd, out));
+
 function commonDir(cwd: string): string | undefined {
   try {
-    const out = git(cwd, ['rev-parse', '--git-common-dir']);
-    return realpathSync(isAbsolute(out) ? out : resolve(cwd, out));
+    return resolveCommonDir(cwd, git(cwd, ['rev-parse', '--git-common-dir']));
   } catch {
     return undefined;
   }
+}
+
+// The async twin of commonDir for callers that must not block (the lounge's scan): undefined on any error or timeout.
+export function gitCommonDir(cwd: string, env: NodeJS.ProcessEnv, ms: number): Promise<string | undefined> {
+  return new Promise((done) => {
+    execFile('git', ['rev-parse', '--git-common-dir'], { cwd, env, timeout: ms, killSignal: 'SIGKILL', encoding: 'utf8' }, (err, stdout) => {
+      if (err !== null) return done(undefined);
+      try {
+        done(resolveCommonDir(cwd, stdout.trim()));
+      } catch {
+        done(undefined);
+      }
+    });
+  });
 }
 
 function isWorktreeOnBranch(project: Project, dir: string, branch: string): boolean {

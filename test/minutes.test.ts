@@ -141,6 +141,7 @@ test('minutes: file name, front matter, links and the exact haiku call', async (
     assert.deepEqual(a.slice(2), ['--model', 'haiku', '--setting-sources', '', '--tools', '', '--system-prompt', MINUTES_SYSTEM, '--output-format', 'json']);
     assert.ok(a[1]!.includes('User: fix the bug'));
     assert.ok(a[1]!.includes('````'), 'the data fence is longer than any backtick run inside');
+    assert.equal(call!.env.MAITRE_ROUTER, '1', "marks the minutes' claude as maître's own");
   });
 });
 

@@ -36,7 +36,8 @@ import { createScratch, createWorktree } from './worktree.js';
 
 export { BRIEF_HEADER };
 export const STARTING_TEXT = 'Room is still starting — check its tab';
-export const TRUST_BLOCKED_TEXT = "Trust this folder? Answer in the room's tab";
+export const TRUST_BLOCKED_TEXT = "Trust this folder? Answer in the lounge or in the room's tab";
+export const TRUST_LINE = 'answer the folder-trust question in the lounge or its tab';
 
 // 'unknown': herdr detects the room's agent but cannot tell its state.
 export type RoomLiveness = 'working' | 'blocked' | 'idle' | 'unknown' | 'not running';
@@ -155,7 +156,7 @@ export type OpenedRoom = RoomRecord & { warnings: string[]; needsTrust: boolean 
 
 export function describeOpen(r: OpenedRoom): string {
   const line = `opened ${r.room} in ${r.project ?? 'scratch'} on ${r.model}`;
-  return r.needsTrust ? `${line} — answer the folder-trust question in its tab` : line;
+  return r.needsTrust ? `${line} — ${TRUST_LINE}` : line;
 }
 
 export async function openRoom(
@@ -258,15 +259,18 @@ export async function startInTab(
     started: () => sessionStarted(events, offset),
   });
   if (trust === 'no-agent') throw new Error(`room ${room} did not start: no Claude appeared in its tab (is \`claude\` on PATH?)`);
-  if (trust === 'unresolved' || trust === 'needs-you') noteStarting(room, trust === 'needs-you' ? TRUST_BLOCKED_TEXT : STARTING_TEXT, env, timing.resumes, timing.run);
+  if (trust === 'needs-you') noteStarting(room, TRUST_BLOCKED_TEXT, env, timing.resumes, timing.run, dir);
+  if (trust === 'unresolved') noteStarting(room, STARTING_TEXT, env, timing.resumes, timing.run);
   return trust;
 }
 
 // Shown in the lounge until the room's SessionStart clears it. `resumes`: the session of the room a wake
 // starts again (its own --resume, or a fresh Claude in its place); a fresh open has none. `run`: the
-// `--run` id of the command a wake typed, so only that run's exit line ends the start.
-export function noteStarting(room: string, text: string, env: NodeJS.ProcessEnv, resumes?: string, run?: string): void {
-  appendRoomLine(room, 'MaitreStatus', { status: 'blocked', text, options: [], starting: true, ...(resumes !== undefined ? { resumes } : {}), ...(run !== undefined ? { run } : {}) }, env);
+// `--run` id of the command a wake typed, so only that run's exit line ends the start. `trustFolder`: the
+// note is for Claude Code's folder-trust dialog on that folder, which the lounge offers to answer.
+export function noteStarting(room: string, text: string, env: NodeJS.ProcessEnv, resumes?: string, run?: string, trustFolder?: string): void {
+  const trust = trustFolder !== undefined ? { trust: true, folder: trustFolder } : {};
+  appendRoomLine(room, 'MaitreStatus', { status: 'blocked', text, options: [], starting: true, ...trust, ...(resumes !== undefined ? { resumes } : {}), ...(run !== undefined ? { run } : {}) }, env);
 }
 
 export const roomEventsFile = (room: string, env: NodeJS.ProcessEnv = process.env): string => join(roomDir(room, env), 'events.jsonl');

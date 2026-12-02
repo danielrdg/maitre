@@ -233,6 +233,74 @@ test("maître's own starting or trust note, a parked room and a declared block w
   assert.equal(panelModel(blockedRoom(declared({ since: undefined }))).block.readOnly, true);
 });
 
+const trustNote = (over = {}) => declared({
+  detail: "Trust this folder? Answer in the lounge or in the room's tab", starting: true, trust: true, folder: '/w/proj/<b>x</b>', since: 777,
+  questions: [{ question: "Trust this folder? Answer in the lounge or in the room's tab", options: [] }], ...over,
+});
+
+test("maître's folder-trust note offers Trust this folder and No, with the folder, in both languages", () => {
+  for (const lang of ['en', 'pt-BR']) {
+    const m = panelModel(blockedRoom(trustNote()), lang);
+    assert.equal(m.block.live, true);
+    assert.equal(m.block.kind, 'trust');
+    assert.equal(m.block.key, 'trust:777');
+    assert.deepEqual(m.block.id, { blockSince: 777 });
+    assert.equal(m.block.folder, '/w/proj/<b>x</b>');
+    assert.equal(m.block.freeText, false);
+    assert.deepEqual(m.block.options.map(o => [o.text, o.body, o.confirm ?? null]), [
+      [t('panel.trustYes', lang), { trust: 'yes' }, null],
+      [t('panel.trustNo', lang), { trust: 'no' }, t('panel.trustNoConfirm', lang)],
+    ]);
+  }
+  assert.equal(t('panel.trustYes', 'en'), 'Trust this folder');
+  assert.equal(t('panel.trustYes', 'pt-BR'), 'Confiar nesta pasta');
+  assert.equal(t('panel.trustNo', 'pt-BR'), 'Não');
+  assert.match(t('panel.trustNoConfirm', 'en'), /exit/);
+  assert.match(t('panel.trustNoConfirm', 'pt-BR'), /sai/);
+});
+
+test('a trust note in a parked room, a room run by hand, or once answered gets no buttons', () => {
+  const parked = blockedRoom(trustNote());
+  parked.info.parked = true;
+  assert.equal(panelModel(parked).block.readOnly, true);
+  const byHand = blockedRoom(trustNote());
+  byHand.info.registered = false;
+  assert.equal(panelModel(byHand).block.readOnly, true);
+  const done = panelModel(blockedRoom(trustNote({ answered: true })));
+  assert.equal(done.block.readOnly, true);
+  assert.equal(done.block.note, t('panel.answerSent'));
+});
+
+test('the trust note renders its folder as text; Trust sends at once, No asks to confirm first', () => {
+  const root = clickDoc();
+  const sent = [];
+  const draw = draft => renderPanel(root, panelModel(blockedRoom(trustNote())), () => {}, {
+    onTerminal: async () => null, onRoomAnswer: b => sent.push(b), draft, onDraft: d => { drafts.push(d); },
+  });
+  const drafts = [];
+  draw(null);
+  assert.ok(walkNodes(root).every(n => n.tag !== 'b' || n.textContent !== 'x'), 'the folder is never markup');
+  assert.ok(textOf(root).includes('/w/proj/<b>x</b>'));
+  const [yes, no] = answerButtons(root);
+  assert.equal(buttonText(yes), t('panel.trustYes'));
+  no.listeners.click();
+  assert.deepEqual(sent, [], 'the first click on No only asks');
+  assert.equal(buttonText(no), t('panel.trustNoConfirm'));
+  assert.deepEqual(drafts.at(-1), { key: 'trust:777', armed: 'no' });
+  // A re-render keeps the question asked.
+  draw({ key: 'trust:777', armed: 'no' });
+  const again = answerButtons(root)[1];
+  assert.equal(buttonText(again), t('panel.trustNoConfirm'));
+  again.listeners.click();
+  assert.deepEqual(sent, [{ blockSince: 777, trust: 'no' }]);
+
+  const root2 = clickDoc();
+  const sent2 = [];
+  renderPanel(root2, panelModel(blockedRoom(trustNote())), () => {}, { onTerminal: async () => null, onRoomAnswer: b => sent2.push(b) });
+  answerButtons(root2)[0].listeners.click();
+  assert.deepEqual(sent2, [{ blockSince: 777, trust: 'yes' }]);
+});
+
 test('a block the server marks hidden is read-only, with a note saying why', () => {
   for (const b of [hookQuestion({ hidden: true }), declared({ hidden: true })]) {
     const m = panelModel(blockedRoom(b), 'pt-BR');

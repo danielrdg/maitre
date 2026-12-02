@@ -17,6 +17,7 @@ import {
   terminalCommand,
   type AnswerFn,
   type DeliverFn,
+  type TrustFn,
   type ReceptionDeps,
   type TerminalCommand,
   type WakeFn,
@@ -454,7 +455,7 @@ test('reception: a new worktree room blocked on the trust question answers needs
     kind: 'dispatched',
     id: '1',
     room: 'nf-bug',
-    lines: ['opened nf-bug in backend on opus — answer the folder-trust question in its tab'],
+    lines: ['opened nf-bug in backend on opus — answer the folder-trust question in the lounge or its tab'],
     needsYou: true,
   });
   assert.equal(herdrCalls('agent', 'send-keys').length, 0);
@@ -949,7 +950,7 @@ function declare(room: string, options: string[], ts: number): void {
   hookLines(room, { event: 'MaitreStatus', status: 'blocked', text: 'Ready to ship?', options, session: '', ts });
 }
 
-async function startAnswer(o: { answer?: AnswerFn; deliver?: DeliverFn; queue?: ReceptionQueue; reception?: boolean } = {}): Promise<number> {
+async function startAnswer(o: { answer?: AnswerFn; deliver?: DeliverFn; trust?: TrustFn; queue?: ReceptionQueue; reception?: boolean } = {}): Promise<number> {
   const env = process.env;
   live = new LiveRooms(env, { warn: () => {} });
   const reception =
@@ -960,6 +961,7 @@ async function startAnswer(o: { answer?: AnswerFn; deliver?: DeliverFn; queue?: 
           env,
           answer: o.answer ?? answerSpy().answer,
           deliver: o.deliver ?? deliverSpy().deliver,
+          ...(o.trust !== undefined ? { trust: o.trust } : {}),
         });
   const root = join(sb.dir, 'www');
   mkdirSync(root, { recursive: true });
@@ -1182,6 +1184,37 @@ test("answer: a declared block's delivery that is refused, uncertain or would la
     await server?.close();
     server = undefined;
   }
+});
+
+test('answer: the folder-trust note takes trust yes or no through the same checks, and only then reaches the trust answer', async () => {
+  answerRoomFixture();
+  hookLines('p', { event: 'SessionStart' }, { event: 'Stop' });
+  noteStarting('p', TRUST_BLOCKED_TEXT, process.env, undefined, undefined, '/tmp/p');
+  const since = JSON.parse(readFileSync(roomEventsFile('p'), 'utf8').trim().split('\n').at(-1)!).ts as number;
+  const calls: unknown[][] = [];
+  const trust: TrustFn = async (room, choice, s) => {
+    calls.push([room, choice, s]);
+    return { ok: true, lines: [`${room}: trusted its folder`] };
+  };
+  const a = answerSpy();
+  const d = deliverSpy();
+  const port = await startAnswer({ answer: a.answer, deliver: d.deliver, trust });
+  const self = `http://127.0.0.1:${port}`;
+  const body = JSON.stringify({ blockSince: since, trust: 'yes' });
+  assert.equal((await call(port, '/api/rooms/p/answer', { auth: 'cookie', body, headers: { origin: 'http://evil.example', 'x-maitre-request': '1' } })).status, 403);
+  assert.equal((await call(port, '/api/rooms/p/answer', { auth: 'cookie', body, headers: { origin: self } })).status, 403);
+  assert.deepEqual(calls, []);
+  for (const payload of [{ text: 'yes' }, { choice: 'yes', blockSince: since }, { trust: 'yes', blockSince: since + 1 }, { trust: 'yes' }]) {
+    assert.equal((await answerPost(port, 'p', payload)).status, 409, JSON.stringify(payload));
+  }
+  assert.equal((await answerPost(port, 'p', { trust: 'always', blockSince: since })).status, 400);
+  assert.deepEqual(calls, []);
+  const ok = await call(port, '/api/rooms/p/answer', { auth: 'cookie', body, headers: { origin: self, 'x-maitre-request': '1' } });
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json, { kind: 'ok', lines: ['p: trusted its folder'] });
+  assert.deepEqual(calls, [['p', 'yes', since]]);
+  assert.deepEqual(a.calls, []);
+  assert.deepEqual(d.calls, []);
 });
 
 test("answer: maître's own starting and trust notes are refused with 409, nothing answered or delivered", async () => {

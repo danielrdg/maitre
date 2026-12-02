@@ -62,18 +62,29 @@ function identity(room: string, block: Block): string {
 
 interface Shown {
   body: string;
-  choices: Map<string, string>;
-  id: Record<string, unknown>;
+  // Per button key: its label and the answer it sends.
+  choices: Map<string, { label: string; answer: Record<string, unknown> }>;
 }
 
+const TRUST_YES = 'Trust this folder';
+const TRUST_NO = 'No (Claude exits)';
+
 // Options only for a block the answer route takes one for: a single question asked by the hook, or a declared
-// block of the room's Claude, in a registered room. Permissions, multiSelect, several questions, maître's own
-// notes and rooms run by hand: the tab.
+// block of the room's Claude, or maître's folder-trust note, in a registered room. Permissions, multiSelect,
+// several questions, maître's other notes and rooms run by hand: the tab.
 function describe(block: Block, registered: boolean): Shown {
   const qs = block.questions ?? [];
   const single = qs.length === 1 ? qs[0]! : undefined;
+  const choices: Shown['choices'] = new Map();
+  if (block.tool === DECLARED_TOOL && block.starting === true && block.trust === true) {
+    const body = bodyText(block.folder !== undefined ? `Trust this folder? ${block.folder}` : block.detail);
+    if (registered && block.since !== undefined && block.hidden !== true) {
+      choices.set('trust', { label: TRUST_YES, answer: { blockSince: block.since, trust: 'yes' } });
+      choices.set('no', { label: TRUST_NO, answer: { blockSince: block.since, trust: 'no' } });
+    }
+    return { body, choices };
+  }
   const body = bodyText(single?.question ?? block.detail);
-  const choices = new Map<string, string>();
   const declared = block.tool === DECLARED_TOOL;
   let id: Record<string, unknown> = {};
   if (registered && declared && block.starting !== true && block.since !== undefined) id = { blockSince: block.since };
@@ -82,10 +93,10 @@ function describe(block: Block, registered: boolean): Shown {
     // Two options whose clipped buttons read the same cannot be told apart: neither is offered.
     const shown = single.options.map((o) => label(o.label));
     single.options.forEach((o, i) => {
-      if (choices.size < MAX_CHOICES && offersChoice(o.label, declared) && shown.indexOf(shown[i]!) === shown.lastIndexOf(shown[i]!)) choices.set(`o${i + 1}`, o.label);
+      if (choices.size < MAX_CHOICES && offersChoice(o.label, declared) && shown.indexOf(shown[i]!) === shown.lastIndexOf(shown[i]!)) choices.set(`o${i + 1}`, { label: o.label, answer: { ...id, choice: o.label } });
     });
   }
-  return { body, choices, id };
+  return { body, choices };
 }
 
 function probeActions(env: NodeJS.ProcessEnv, timeout: number): Promise<boolean> {
@@ -178,13 +189,13 @@ export function blockNotifier(env: NodeJS.ProcessEnv, deps: NotifierDeps): Block
     });
 
   const show = async (room: string, block: Block, registered: boolean) => {
-    const { body, choices, id } = describe(block, registered);
+    const { body, choices } = describe(block, registered);
     const title = `maître · ${bodyText(room)}`;
     const e = cleanEnv((await display(env)) ?? env);
     if (stopped) return;
     if (!(await supports(e))) return plain(title, body, e);
     if (stopped) return;
-    const buttons = [...choices].map(([k, l]) => `--action=${k}=${label(l)}`);
+    const buttons = [...choices].map(([k, c]) => `--action=${k}=${label(c.label)}`);
     const args = [APP, ...buttons, `--action=${OPEN}=Open lounge`, '--wait', '--', title, body];
     const { code, out } = await track(run('notify-send', args, { env: e, stdio: ['ignore', 'pipe', 'ignore'] }));
     if (stopped) return;
@@ -194,7 +205,7 @@ export function blockNotifier(env: NodeJS.ProcessEnv, deps: NotifierDeps): Block
     if (key === OPEN) return deps.open(e);
     const choice = key === undefined ? undefined : choices.get(key);
     if (choice === undefined) return;
-    plain(title, bodyText(resultLine(await answer(room, { ...id, choice }))), e);
+    plain(title, bodyText(resultLine(await answer(room, choice.answer))), e);
   };
 
   const notifyBlock = (room: string, block: Block, registered: boolean): void => {

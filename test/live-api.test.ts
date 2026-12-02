@@ -805,7 +805,7 @@ type Bell = { snapshot(r: RoomState[], t: number): void; room(r: RoomState, t: n
 
 // The wake's own lines, as wakeRoom writes them: the starting note, then the record without seat or closedAt.
 for (const [why, text] of [
-  ['the folder-trust dialog', "Trust this folder? Answer in the room's tab"],
+  ['the folder-trust dialog', "Trust this folder? Answer in the lounge or in the room's tab"],
   ['a question Claude Code asks on resume', 'Room is still starting — check its tab'],
 ] as const) {
   test(`LiveRooms: a woken room stopped by ${why} before its SessionStart is blocked and rings, not parked`, async () => {

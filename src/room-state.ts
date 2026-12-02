@@ -23,8 +23,11 @@ export interface Block {
   since?: number;
   // A declared block maître sent an answer to: shown without buttons until the room's own events clear it.
   answered?: true;
-  // Set on the wire by LiveRooms on maître's own starting or trust note, which never gets buttons.
+  // Set on the wire by LiveRooms on maître's own starting or trust note. Only the trust note gets buttons.
   starting?: true;
+  // maître's starting note for Claude Code's folder-trust dialog, and the folder it asks about.
+  trust?: true;
+  folder?: string;
   // Set on the wire by LiveRooms when the question, a label or a description holds hidden, bidi or control
   // characters (blockHidden): it is sent filtered, and gets no buttons.
   hidden?: true;
@@ -60,7 +63,8 @@ export function blockHidden(b: Block): boolean {
 // labels stay exactly as the room wrote them, since the page sends a label back as the answer.
 export function shownBlock(b: Block): Block {
   const detail = safeLine(b.detail);
-  if (!blockHidden(b)) return detail === b.detail ? b : { ...b, detail };
+  const folder = b.folder === undefined ? undefined : safeLine(b.folder);
+  if (!blockHidden(b)) return detail === b.detail && folder === b.folder ? b : { ...b, detail, ...(folder !== undefined ? { folder } : {}) };
   const questions = b.questions!.map((q) => ({
     ...q,
     question: safeBody(q.question),
@@ -70,7 +74,7 @@ export function shownBlock(b: Block): Block {
       ...(o.description !== undefined ? { description: safeBody(o.description) } : {}),
     })),
   }));
-  return { ...b, detail, questions, hidden: true };
+  return { ...b, detail, ...(folder !== undefined ? { folder } : {}), questions, hidden: true };
 }
 
 export interface RoomState {
@@ -501,6 +505,11 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
         const raw: unknown[] = Array.isArray(ev.options) ? ev.options : [];
         const options = raw.filter((o): o is string => typeof o === 'string').map((label) => ({ label }));
         s.block = { kind: 'question', tool: DECLARED_TOOL, detail: clip(text, DETAIL_MAX), questions: [{ question: text, options }], since: ev.ts };
+        if (ev.starting === true && ev.trust === true) {
+          s.block.trust = true;
+          const folder = str(ev.folder);
+          if (folder !== undefined) s.block.folder = folder;
+        }
       } else {
         dropWait();
         if (ev.status === 'waiting') {

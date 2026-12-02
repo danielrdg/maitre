@@ -145,7 +145,7 @@ test('a worktree room\'s trust dialog is left to the user: no keys, registered, 
   assert.deepEqual(herdrCalls('agent', 'send-keys'), []);
   assert.ok(readRoom('x'));
   const got = events('x');
-  assert.deepEqual(got.map((l) => [l.event, l.status, l.text, l.starting]), [['MaitreStatus', 'blocked', "Trust this folder? Answer in the room's tab", true]]);
+  assert.deepEqual(got.map((l) => [l.event, l.status, l.text, l.starting, l.trust, l.folder]), [['MaitreStatus', 'blocked', "Trust this folder? Answer in the lounge or in the room's tab", true, true, rec.dir]]);
   let st: RoomState | undefined;
   for (const l of got) st = reduce(st, l);
   assert.equal(st?.state, 'blocked');
@@ -172,7 +172,7 @@ test('maitre room open of a worktree room prints the warning and the trust quest
     encoding: 'utf8',
   });
   assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, 'opened x in proj on opus — answer the folder-trust question in its tab\n');
+  assert.equal(r.stdout, 'opened x in proj on opus — answer the folder-trust question in the lounge or its tab\n');
   assert.equal(r.stderr, 'maitre: warning: reopened existing worktree on maitre/x\n');
 });
 

@@ -584,11 +584,13 @@ test("the folder-trust dialog in a worktree is left to the user: the room is wok
   event('a', 'SessionEnd');
   process.env.FAKE_HERDR_RESUME = 'trust';
   const w = await wakeRoom('a', process.env, QUICK);
-  assert.deepEqual(w, { resumed: true, lines: ['woke a — answer the folder-trust question in its tab'], needsYou: true });
+  assert.deepEqual(w, { resumed: true, lines: ['woke a — answer the folder-trust question in the lounge or its tab'], needsYou: true });
   assert.equal(sb.calls().filter((c) => c[0] === 'agent' && c[1] === 'send-keys').length, 0);
   assert.equal(readRoom('a')!.seat, undefined);
   assert.equal(readRoom('a')!.herdr!.workspaceId, tabs()[0]);
   await assertShownBlocked('a', TRUST_BLOCKED_TEXT);
+  const note = readFileSync(eventsFile('a'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).filter((l) => l.event === 'MaitreStatus').at(-1)!;
+  assert.deepEqual([note.trust, note.folder], [true, readRoom('a')!.dir], 'the lounge can offer its buttons');
 });
 
 // Before its SessionStart, a woken room that waits on a question is shown blocked, in room list and the lounge.

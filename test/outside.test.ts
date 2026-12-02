@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   defaultScanDeps,
   ENV_NAMES,
+  findTranscript,
   hostOf,
   isClaudeExe,
   launchFlags,
@@ -44,7 +45,7 @@ function withWorld(fn: (w: World) => void | Promise<void>): () => Promise<void> 
     const home = join(root, 'home');
     const work = join(home, 'work');
     mkdirSync(work, { recursive: true });
-    const w: World = { root, home, work, env: { HOME: home, MAITRE_HOME: join(root, 'maitre') }, sessionsDir: join(root, 'sessions'), projectsDir: join(root, 'projects') };
+    const w: World = { root, home, work, env: { HOME: home, MAITRE_HOME: join(root, 'maitre'), XDG_CONFIG_HOME: join(root, 'xdg'), CLAUDE_CONFIG_DIR: join(root, 'cfg') }, sessionsDir: join(root, 'sessions'), projectsDir: join(root, 'projects') };
     mkdirSync(w.sessionsDir);
     mkdirSync(w.projectsDir);
     try {
@@ -242,6 +243,32 @@ test('a half-written registry file is reported unreadable, not dropped silently'
   assert.deepEqual(scan.sessions.map((s) => s.pid), [201]);
 }));
 
+test('a registry file that vanishes between the listing and the read is a session ending, not an unreadable file', withWorld((w) => {
+  writeEntry(w.sessionsDir, { pid: 301, sessionId: 'vanish-1', cwd: w.work });
+  writeEntry(w.sessionsDir, { pid: 302, sessionId: 'stay-1', cwd: w.work });
+  writeFileSync(join(w.sessionsDir, '303.json'), '{"sessionId":');
+  const bad: number[] = [];
+  const got = readRegistry(w.sessionsDir, {
+    only: (n) => {
+      if (n === '301.json') rmSync(join(w.sessionsDir, n));
+      return true;
+    },
+    unreadable: (pid) => bad.push(pid),
+  });
+  assert.deepEqual(got.map((e) => e.pid), [302]);
+  assert.deepEqual(bad, [303], 'only a file that exists and cannot be read is reported');
+}));
+
+test('findTranscript only answers for a session id, never a path', withWorld((w) => {
+  transcript(w, 'ft-1', [{ type: 'user' }]);
+  writeFileSync(join(w.projectsDir, 'escape.jsonl'), '{}\n');
+  assert.equal(findTranscript(w.projectsDir, 'ft-1'), join(w.projectsDir, '-some-folder', 'ft-1.jsonl'));
+  assert.equal(findTranscript(w.projectsDir, '../escape'), undefined);
+  assert.equal(findTranscript(w.projectsDir, '-ft-1'), undefined);
+  assert.equal(findTranscript(w.projectsDir, ''), undefined);
+  assert.equal(findTranscript(w.projectsDir, 'no-such'), undefined);
+}));
+
 test('tailLines reads only the tail and drops the partial first line', withWorld((w) => {
   const file = join(w.root, 'big.jsonl');
   const row = (i: number) => `${String(i).padStart(6, '0')}${'x'.repeat(93)}`;
@@ -408,7 +435,7 @@ test('real /proc, isolated: a spawned fake session is read through onlyPids and 
   const cwd = w.work;
   let child: ChildProcess | undefined;
   try {
-    child = spawn(process.execPath, [FAKE_SESSION, w.sessionsDir, 'real-proc-s', cwd, 'cli', 'term'], { cwd, env: fixtureEnv({ HOME: w.home, XDG_CONFIG_HOME: join(w.root, 'xdg'), CLAUDE_CONFIG_DIR: join(w.root, 'cfg'), MAITRE_HOME: w.env.MAITRE_HOME }), stdio: 'ignore' });
+    child = spawn(process.execPath, [FAKE_SESSION, w.sessionsDir, 'real-proc-s', cwd, 'cli'], { cwd, env: fixtureEnv(w.env), stdio: 'ignore' });
     const pid = child.pid!;
     const file = join(w.sessionsDir, `${pid}.json`);
     for (let i = 0; i < 200 && !existsSync(file); i++) await new Promise((r) => setTimeout(r, 25));
@@ -465,6 +492,6 @@ test('defaultScanDeps: the registry and /proc roots come from the env; unset, th
   rmSync(join(p, 'environ'));
   assert.equal(d.proc.read(4242), undefined, 'any unreadable file is undefined');
 
-  assert.equal(defaultScanDeps(w.env).sessionsDir, join(w.home, '.claude', 'sessions'));
-  assert.equal(defaultScanDeps({ ...w.env, CLAUDE_CONFIG_DIR: join(w.root, 'cfg') }).sessionsDir, join(w.root, 'cfg', 'sessions'));
+  assert.equal(defaultScanDeps({ HOME: w.home }).sessionsDir, join(w.home, '.claude', 'sessions'));
+  assert.equal(defaultScanDeps(w.env).sessionsDir, join(w.root, 'cfg', 'sessions'));
 }));

@@ -19,6 +19,7 @@ export const gitEnv = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => toolEnv(env
 interface GitFacts {
   common?: string;
   branch?: string;
+  branchRead: boolean;
 }
 
 // What git said about a folder, remembered: a folder whose git hangs would otherwise cost GIT_MS on every scan.
@@ -40,13 +41,11 @@ function branchOf(cwd: string, env: NodeJS.ProcessEnv): Promise<string | undefin
   });
 }
 
-async function gitFacts(cwd: string, env: NodeJS.ProcessEnv, now: number): Promise<GitFacts> {
+async function commonFacts(cwd: string, env: NodeJS.ProcessEnv, now: number): Promise<GitFacts> {
   const hit = facts.get(cwd);
   if (hit !== undefined && now - hit.at < PLACE_TTL_MS) return hit.facts;
-  const genv = gitEnv(env);
-  const common = await gitCommonDir(cwd, genv, GIT_MS);
-  const branch = common !== undefined ? await branchOf(cwd, genv) : undefined;
-  const out: GitFacts = { ...(common !== undefined ? { common } : {}), ...(branch !== undefined ? { branch } : {}) };
+  const common = await gitCommonDir(cwd, gitEnv(env), GIT_MS);
+  const out: GitFacts = { ...(common !== undefined ? { common } : {}), branchRead: false };
   if (facts.size >= PLACE_CACHE) facts.delete(facts.keys().next().value!);
   facts.set(cwd, { at: now, facts: out });
   return out;
@@ -64,9 +63,15 @@ export async function placeFor(
   now: () => number = Date.now,
 ): Promise<Place> {
   const gitDirs = new Map(projects.map((p) => [join(real(p.path), '.git'), p.name]));
-  const f = await gitFacts(cwd, env, now());
+  const f = await commonFacts(cwd, env, now());
   const owner = f.common === undefined ? undefined : gitDirs.get(f.common);
-  if (owner !== undefined) return { project: owner, ...(f.branch !== undefined ? { branch: f.branch } : {}) };
+  if (owner !== undefined) {
+    if (!f.branchRead) {
+      f.branch = await branchOf(cwd, gitEnv(env));
+      f.branchRead = true;
+    }
+    return { project: owner, ...(f.branch !== undefined ? { branch: f.branch } : {}) };
+  }
   for (const dir of addDirs) {
     const at = real(dir);
     const p = projects.find((q) => underOrSame(at, real(q.path)));

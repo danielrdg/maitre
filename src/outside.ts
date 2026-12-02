@@ -138,8 +138,9 @@ export function readRegistry(dir: string, opts: { only?: (name: string) => boole
     try {
       const st = statSync(file);
       if (st.isFile() && st.size <= MAX_ENTRY_BYTES) e = parseEntry(file, JSON.parse(readFileSync(file, 'utf8')));
-    } catch {
-      e = undefined;
+    } catch (err) {
+      // A file that vanished is a session ending; only one that exists and cannot be read is unknown.
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
     }
     const pid = parseInt(name, 10);
     if (e !== undefined) out.push(e);
@@ -239,6 +240,7 @@ export function launchFlags(cmdline: string[]): LaunchFlags {
 }
 
 export function findTranscript(projectsDir: string, session: string): string | undefined {
+  if (!isSessionId(session)) return undefined;
   let folders;
   try {
     folders = readdirSync(projectsDir, { withFileTypes: true });
@@ -442,7 +444,7 @@ export function scanOutside(env: NodeJS.ProcessEnv, deps: ScanDeps): OutsideScan
       ...(e.statusUpdatedAt !== undefined ? { since: e.statusUpdatedAt } : {}),
       ...(e.messagingSocketPath !== undefined ? { messagingSocket: e.messagingSocketPath } : {}),
       env: p.env,
-      pids: copies.get(e.sessionId) ?? group.length,
+      pids: copies.get(e.sessionId)!,
     });
   }
   sessions.sort((a, b) => (b.since ?? -Infinity) - (a.since ?? -Infinity) || b.pid - a.pid);

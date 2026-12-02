@@ -117,6 +117,31 @@ test('placeFor: a git that never answers gives {} within 2 s', withWorld(async (
   }
 }));
 
+test('placeFor reads the branch only when a project matched', withWorld(async (w) => {
+  const api = repo(w, 'api');
+  const stranger = repo(w, 'stranger');
+  const real = execFileSync('which', ['git'], { encoding: 'utf8', env: w.env }).trim();
+  const bin = join(w.root, 'bin');
+  mkdirSync(bin);
+  const log = join(w.root, 'git.log');
+  writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$PWD $1" >> '${log}'\nexec '${real}' "$@"\n`);
+  chmodSync(join(bin, 'git'), 0o755);
+  const env = { ...w.env, PATH: `${bin}${delimiter}${w.env.PATH ?? ''}` };
+  const calls = () => {
+    try {
+      return readFileSync(log, 'utf8').split('\n').filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+  assert.deepEqual(await placeFor(stranger, [], [project('api', api)], env), {});
+  assert.deepEqual(calls(), [`${stranger} rev-parse`]);
+  assert.deepEqual(await placeFor(api, [], [project('api', api)], env), { project: 'api', branch: 'trunk' });
+  assert.deepEqual(calls().slice(1), [`${api} rev-parse`, `${api} symbolic-ref`]);
+  assert.deepEqual(await placeFor(api, [], [project('api', api)], env), { project: 'api', branch: 'trunk' });
+  assert.equal(calls().length, 3, 'the answer is cached, the branch with it');
+}));
+
 test("gitEnv keeps the test's git isolation and adds maître's tool settings (M3)", withWorld((w) => {
   const out = gitEnv(w.env);
   assert.equal(out.GIT_CONFIG_NOSYSTEM, '1');

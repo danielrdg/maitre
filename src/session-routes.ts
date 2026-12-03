@@ -412,6 +412,9 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
       if (req.method !== (read ? 'GET' : 'POST')) return notAllowed(req, res, read ? 'GET' : 'POST');
       // A session's own words: a page of the lounge asks for them, never a link or an image tag.
       if (read && auth !== 'header' && req.headers['x-maitre-request'] !== '1') return forbidden(req, res);
+      // Typing as the user is the browser's: the token header is what any process of the user's (a session's own
+      // hook, a script) can present, so it never types into a session.
+      if (what === 'message' && auth === 'header') return forbidden(req, res);
       let session: string;
       try {
         session = decodeURIComponent(sessionFor[1]!);

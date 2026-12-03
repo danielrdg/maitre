@@ -1203,6 +1203,13 @@ test('message on herdr types with send-text in the session the socket names, the
   }
 });
 
+test('message is the browser’s alone: the token header (what the hook and the CLI hold) gets 403 and types nothing', async () => {
+  const t = await typing();
+  const res = await t.r.http('POST', `/api/sessions/${SESSION}/message`, { body: { text: SIGN_OFF } }).done;
+  assert.equal(res.status, 403);
+  assert.deepEqual(t.fx.calls(), [], 'no tmux call');
+});
+
 test('message: two sessions on one pane never type into it at once', async () => {
   const t = await typing();
   const other = '0a1b2c3d-0000-4000-8000-000000000007';
@@ -1324,7 +1331,7 @@ test('conversation: a live session answers its own transcript, with a tool line 
   const turns = (res.json as { turns: { who: string; text: string }[] }).turns;
   assert.deepEqual(turns.map((t) => t.who), ['user', 'assistant', 'tool', 'tool', 'assistant']);
   assert.deepEqual(turns[2], { who: 'tool', text: 'Read /w/api/a.ts' });
-  assert.ok(turns[3]!.text.startsWith('Bash echo x') && Array.from(turns[3]!.text).length <= 85);
+  assert.equal(turns[3]!.text, 'Bash echo …', 'a command shows its program and a plain first word only');
   assert.ok(!JSON.stringify(res.json).includes('secret file contents') && !JSON.stringify(res.json).includes('not mine'));
 });
 

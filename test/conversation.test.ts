@@ -43,11 +43,11 @@ test('transcriptConversation: one short line per tool call, between the turns, i
   ]);
 });
 
-test('transcriptConversation: a command is one line clipped to 80 characters; a tool with no input is just its name; a subagent\'s calls are not shown', () => {
+test('transcriptConversation: an argument is one line clipped to 80 characters; a tool with no input is just its name; a subagent\'s calls are not shown', () => {
   const { env, write } = setup();
   const long = `echo ${'é'.repeat(200)}\nsecond line\twith a tab`;
   const file = write([
-    said('assistant', [tool('Bash', { command: long })]),
+    said('assistant', [tool('Grep', { pattern: long })]),
     said('assistant', [tool('Bash', { command: 'line one\n  line two' })]),
     said('assistant', [tool('TodoWrite', {})]),
     said('assistant', [tool('Bash', { command: 'sidechain' })], { isSidechain: true }),
@@ -57,12 +57,34 @@ test('transcriptConversation: a command is one line clipped to 80 characters; a 
   assert.equal(turns.length, 4);
   assert.ok(turns.every((t) => t.who === 'tool'));
   const first = turns[0]!.text;
-  assert.ok(first.startsWith('Bash echo ééé') && first.endsWith('…'));
-  assert.equal(Array.from(first.slice('Bash '.length)).length, 80);
+  assert.ok(first.startsWith('Grep echo ééé') && first.endsWith('…'));
+  assert.equal(Array.from(first.slice('Grep '.length)).length, 80);
   assert.ok(!/[\n\t]/.test(first));
-  assert.equal(turns[1]!.text, 'Bash line one line two');
+  assert.equal(turns[1]!.text, 'Bash line one', 'a command over lines: its program and first word');
   assert.equal(turns[2]!.text, 'TodoWrite');
   assert.equal(turns[3]!.text, 'Read');
+});
+
+test('transcriptConversation: a Bash line shows the program and a plain first argument only, and no tool line shows a secret', () => {
+  const { env, write } = setup();
+  const lines: [string, unknown, string][] = [
+    ['Bash', { command: 'git status --short' }, 'Bash git status'],
+    ['Bash', { command: 'npm --prefix /w/api test' }, 'Bash npm …'],
+    ['Bash', { command: 'ls' }, 'Bash ls'],
+    ['Bash', { command: '/usr/bin/git log' }, 'Bash git log'],
+    ['Bash', { command: 'API_TOKEN=abc123 curl -H "Authorization: Bearer abc123" https://x' }, 'Bash curl …'],
+    ['Bash', { command: 'echo "$(cat ~/.ssh/id)"' }, 'Bash echo …'],
+    ['Bash', { command: '"weird prog" x' }, 'Bash …'],
+    ['WebFetch', { url: 'https://api.example/v1?token=abc123&q=1' }, 'WebFetch https://api.example/v1?token=…&q=1'],
+    ['WebFetch', { url: 'https://api.example/v1?api_key=abc123' }, 'WebFetch https://api.example/v1?api_key=…'],
+    ['Task', { description: 'call it with Authorization: Bearer abc123 now' }, 'Task call it with Authorization: … now'],
+    ['Task', { description: 'use bearer abc123' }, 'Task use Bearer …'],
+    ['Task', { description: 'set MY_SECRET=abc123 and DB_PASSWORD="abc 123" then GITHUB_KEY=abc123' }, 'Task set MY_SECRET=… and DB_PASSWORD=… then GITHUB_KEY=…'],
+    ['Grep', { pattern: 'password=hunter2' }, 'Grep password=…'],
+  ];
+  const file = write(lines.map(([name, input]) => said('assistant', [tool(name, input)])));
+  assert.deepEqual(transcriptConversation(file, SESSION, env).map((t) => t.text), lines.map(([, , want]) => want));
+  for (const t of transcriptConversation(file, SESSION, env)) assert.ok(!/abc123|hunter2|abc 123/.test(t.text), t.text);
 });
 
 test('transcriptTurns (the minutes and the last reply) never carries a tool line', () => {
@@ -77,11 +99,11 @@ test('conversationTurns: the same filter as the turns, tool lines included, insi
   const file = write([
     said('user', 'the very first ask'),
     ...many,
-    said('assistant', [{ type: 'text', text: 'all <b>done</b>‮ here\u0007' }, tool('Bash', { command: 'rm‮ -rf\u0007 x' })]),
+    said('assistant', [{ type: 'text', text: 'all <b>done</b>‮ here\u0007' }, tool('Grep', { pattern: 'rm‮ -rf\u0007 x' })]),
     said('user', `${'x'.repeat(5000)} the end`),
   ]);
   const turns = conversationTurns('@k1', file, SESSION, env);
-  assert.deepEqual(turns.at(-2), { who: 'tool', text: 'Bash rm? -rf? x' });
+  assert.deepEqual(turns.at(-2), { who: 'tool', text: 'Grep rm? -rf? x' });
   assert.deepEqual(turns.at(-3), { who: 'assistant', text: 'all <b>done</b>? here?' });
   const last = turns.at(-1)!;
   assert.ok(Buffer.byteLength(last.text) <= TURN_BYTES && last.text.startsWith('…'));

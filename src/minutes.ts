@@ -111,13 +111,36 @@ function oneLine(s: string, max: number): string {
   return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
 }
 
-// "Read <path>", "Bash <command>": the tool's name and the one argument that says what it did, on one short line.
+// What would hand a credential to whoever reads the panel: the value goes, the name stays.
+const SECRETS: [RegExp, string][] = [
+  [/\b(authorization)\s*:\s*\S+(?:\s+\S+)?/gi, '$1: …'],
+  [/\bbearer\s+\S+/gi, 'Bearer …'],
+  [/\b([A-Za-z0-9_]*?(?:token|key|secret|password))=(?:"[^"]*"|'[^']*'|[^\s&;"']+)/gi, '$1=…'],
+];
+const redact = (s: string): string => SECRETS.reduce((t, [re, by]) => t.replace(re, by), s);
+const PLAIN_WORD = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+// A shell command as the panel shows it: the program and its first argument when that is a plain word. The rest
+// (paths, flags, quoted text, a pipe) can hold anything.
+function shellLine(command: string): string {
+  const words = command.trim().split(/\s+/);
+  while (words.length > 0 && ASSIGNMENT.test(words[0]!)) words.shift();
+  const program = words[0]?.split('/').pop() ?? '';
+  if (!PLAIN_WORD.test(program)) return '…';
+  const arg = words[1];
+  return arg === undefined ? program : PLAIN_WORD.test(arg) ? `${program} ${arg}` : `${program} …`;
+}
+
+// "Read <path>", "Bash git status": the tool's name and the one argument that says what it did, on one short line.
 function toolLine(block: Record<string, unknown>): string | undefined {
   if (typeof block.name !== 'string' || block.name.trim() === '') return undefined;
   const name = oneLine(block.name, TOOL_NAME_CHARS);
   const input = isObject(block.input) ? block.input : {};
   const key = TOOL_ARGS.find((k) => typeof input[k] === 'string' && (input[k] as string).trim() !== '');
-  return key === undefined ? name : `${name} ${oneLine(input[key] as string, TOOL_LINE_CHARS)}`;
+  if (key === undefined) return name;
+  const arg = input[key] as string;
+  return `${name} ${oneLine(redact(block.name === 'Bash' && key === 'command' ? shellLine(arg) : arg), TOOL_LINE_CHARS)}`;
 }
 
 function parseTranscript(path: string, session: string | undefined, env: NodeJS.ProcessEnv, bytes: number, tools: boolean): Step[] {

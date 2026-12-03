@@ -329,6 +329,17 @@ async function call(path: string, body: unknown): Promise<{ status: number; json
   return { status: res.status, json: (await res.json()) as Record<string, unknown> };
 }
 
+// As the lounge's page sends it: the message route refuses the token header.
+async function browserCall(path: string, body: unknown): Promise<{ status: number; json: Record<string, unknown> }> {
+  const port = rig.server.port;
+  const res = await fetch(`http://127.0.0.1:${port}${path}`, {
+    method: 'POST',
+    headers: { cookie: `maitre_key_${port}=${rig.token}`, origin: `http://127.0.0.1:${port}`, 'x-maitre-request': '1', 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, json: (await res.json()) as Record<string, unknown> };
+}
+
 const eventsOf = (session: string): HookLine[] => {
   try {
     return readFileSync(sessionEventsFile(session, rig.env), 'utf8')
@@ -422,7 +433,7 @@ describe('maître with a real throwaway claude', { skip }, () => {
       note(`registry: host=${facts.host} entrypoint=${facts.entrypoint} status=${facts.status}`);
       const mark = eventsOf(session).length;
 
-      const reply = await call(`/api/sessions/${session}/message`, { text: 'Reply with the single word PLUM.' });
+      const reply = await browserCall(`/api/sessions/${session}/message`, { text: 'Reply with the single word PLUM.' });
       note(`message reply: ${JSON.stringify(reply)}`);
       assert.equal(reply.status, 409);
       assert.equal(reply.json.message, 'cannot message this session from the lounge');

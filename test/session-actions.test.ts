@@ -489,6 +489,18 @@ test('typeFollowUp: delivery is confirmed by the transcript, by the hook, and no
   assert.deepEqual(assistant.res, unconfirmed);
 });
 
+test('typeFollowUp: the confirmation window starts after the typing, however long the typing took', async () => {
+  const { fx, r, f } = await tmuxFollowRig();
+  try {
+    const plain = r.deps.now!;
+    r.deps.now = () => plain() + (fx.subs().includes('send-keys') ? 10_000 : 0);
+    r.clock.on(500, () => r.transcript.add(human(TEXT)));
+    assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'ok', lines: [TYPED] });
+  } finally {
+    fx.cleanup();
+  }
+});
+
 test('typeFollowUp: a transcript that did not exist before the typing counts from its first line', async () => {
   const { fx, r, f } = await tmuxFollowRig();
   try {

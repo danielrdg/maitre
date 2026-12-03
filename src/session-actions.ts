@@ -273,7 +273,8 @@ function isTypedLine(line: string, text: string): boolean {
 async function confirmed(text: string, deps: FollowUpDeps, begin: { path: string | undefined; size: number; at: number }): Promise<boolean> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)));
-  const deadline = begin.at + (deps.confirmMs ?? CONFIRM_MS);
+  // From the end of the typing (herdr's own wait and a slow tmux are not the session's delay), not from its start.
+  const deadline = now() + (deps.confirmMs ?? CONFIRM_MS);
   for (;;) {
     if (deps.hookSeen?.(text, begin.at) === true) return true;
     const path = deps.transcript.path();

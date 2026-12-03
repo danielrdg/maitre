@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sendRequest, sendAnswer, sendMessage, fetchConversation, answerTimeout, MESSAGE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
+import { sendRequest, sendAnswer, sendMessage, sendSessionAnswer, openSession, sendSessionMessage, fetchConversation, answerTimeout, MESSAGE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
 import { t } from '../../lounge/js/i18n.js';
 
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -377,4 +377,72 @@ test('a message, and a declared answer typed as one, wait 75 s for the lounge; a
     Object.defineProperty(AbortSignal, 'timeout', own);
   }
   assert.deepEqual(asked, [75000, 30000]);
+});
+
+const MOVED = 'this prompt moved on; look again';
+const NOT_PICKED = 'sent, but the session has not picked it up yet; check it';
+
+test('sendSessionAnswer posts to api/sessions/<encoded id>/answer; 409 is moved', async () => {
+  const f = fakeFetch(json(200, { kind: 'ok', lines: ['answered'] }));
+  const r = await sendSessionAnswer('s 1', { prompt: 'p1', choice: 'no', message: 'later' }, f);
+  assert.deepEqual(r, { kind: 'ok', lines: ['answered'] });
+  const { url, init } = f.calls[0];
+  assert.equal(url, 'api/sessions/s%201/answer');
+  assert.equal(init.method, 'POST');
+  assert.equal(init.headers['x-maitre-request'], '1');
+  assert.deepEqual(JSON.parse(init.body), { prompt: 'p1', choice: 'no', message: 'later' });
+  assert.ok(init.signal, 'it gives up after a timeout');
+
+  assert.deepEqual(await sendSessionAnswer('s1', { prompt: 'p1', choice: 'no' }, fakeFetch(json(409, { kind: 'error', message: MOVED }))),
+    { kind: 'moved', lines: [MOVED] });
+  assert.deepEqual(await sendSessionAnswer('s1', { prompt: 'p1', choice: 'no' }, fakeFetch({ ok: false, status: 409, json: async () => { throw new SyntaxError('x'); } })),
+    { kind: 'moved', lines: [t('session.moved')] });
+  assert.deepEqual(await sendSessionAnswer('s1', { prompt: 'p1', choice: 'no' }, fakeFetch(json(200, { kind: 'ok', lines: [NOT_PICKED], needsYou: true }))),
+    { kind: 'ok', lines: [NOT_PICKED], needsYou: true });
+  assert.deepEqual(await sendSessionAnswer('s1', { prompt: 'p1', choice: 'no' }, fakeFetch(json(400, { kind: 'error', message: 'invalid prompt id' }))),
+    { kind: 'notSent', lines: ['invalid prompt id'] });
+  assert.deepEqual(await sendSessionAnswer('s1', { prompt: 'p1', choice: 'no' }, async () => { throw new TypeError('Failed to fetch'); }),
+    { kind: 'notSent', lines: [t('reception.offline')], unconfirmed: true });
+});
+
+test("sendSessionAnswer shows the server's refusals in the page's language", async () => {
+  const pt = (status, message) => sendSessionAnswer('s1', { prompt: 'p1', choice: 'x' }, fakeFetch(json(status, { kind: 'error', message })), 'pt-BR');
+  assert.deepEqual(await pt(409, MOVED), { kind: 'moved', lines: [t('session.moved', 'pt-BR')] });
+  assert.deepEqual(await pt(400, 'approve it in the session'), { kind: 'notSent', lines: [t('session.approveInSession', 'pt-BR')] });
+  assert.deepEqual(await pt(400, 'answer it in the session'), { kind: 'notSent', lines: [t('session.answerInSession', 'pt-BR')] });
+  assert.deepEqual(await sendSessionAnswer('s1', { prompt: 'p1', choice: 'x' }, fakeFetch(json(200, { kind: 'ok', lines: [NOT_PICKED], needsYou: true })), 'pt-BR'),
+    { kind: 'ok', lines: [t('session.notPicked', 'pt-BR')], needsYou: true });
+  assert.deepEqual(await sendSessionAnswer('s1', { prompt: 'p1', choice: 'x' }, fakeFetch(json(200, { kind: 'ok', lines: ['answered'] })), 'pt-BR'),
+    { kind: 'ok', lines: [t('session.answered', 'pt-BR')] });
+  for (const k of ['moved', 'notPicked', 'approveInSession', 'answerInSession', 'answered']) assert.notEqual(t(`session.${k}`, 'pt-BR'), t(`session.${k}`, 'en'), k);
+  assert.equal(t('session.moved'), MOVED);
+  assert.equal(t('session.notPicked'), NOT_PICKED);
+});
+
+test('openSession and sendSessionMessage post to their routes and map errors', async () => {
+  const open = fakeFetch(json(200, { kind: 'ok' }));
+  assert.deepEqual(await openSession('s 1', open), { ok: true });
+  assert.equal(open.calls[0].url, 'api/sessions/s%201/open');
+  assert.equal(open.calls[0].init.method, 'POST');
+  assert.equal(open.calls[0].init.headers['x-maitre-request'], '1');
+  assert.deepEqual(await openSession('s1', fakeFetch(json(409, { kind: 'error', message: 'not running' }))), { ok: false, message: 'not running' });
+  assert.deepEqual(await openSession('s1', async () => { throw new TypeError('Failed to fetch'); }, 'pt-BR'), { ok: false, message: t('reception.offline', 'pt-BR') });
+  assert.deepEqual(await openSession('s1', fakeFetch({ ok: false, status: 500, json: async () => { throw new SyntaxError('x'); } })), { ok: false, message: t('reception.badReply', 'en', { status: 500 }) });
+  assert.deepEqual(await openSession('s1', fakeFetch(json(200, { kind: 'nope' }))), { ok: false, message: t('reception.badReply', 'en', { status: 200 }) });
+
+  const msg = fakeFetch(json(200, { kind: 'ok', lines: ['sent as a message from another session'] }));
+  assert.deepEqual(await sendSessionMessage('s 1', 'hi', msg), { kind: 'ok', lines: ['sent as a message from another session'] });
+  assert.equal(msg.calls[0].url, 'api/sessions/s%201/message');
+  assert.deepEqual(JSON.parse(msg.calls[0].init.body), { text: 'hi' });
+  assert.deepEqual(await sendSessionMessage('s1', 'hi', fakeFetch(json(409, { kind: 'error', message: 'not running' }))), { kind: 'notSent', lines: ['not running'] });
+  assert.deepEqual(await sendSessionMessage('s1', 'hi', async () => { throw new TypeError('x'); }), { kind: 'notSent', lines: [t('reception.offline')], unconfirmed: true });
+  assert.equal(MESSAGE_TIMEOUT_MS, 75_000);
+});
+
+test("the page's copies of the server's answer texts are the server's own", () => {
+  const src = readFileSync(new URL('../../src/session-decisions.ts', import.meta.url), 'utf8');
+  for (const text of [MOVED, NOT_PICKED, 'approve it in the session', 'answer it in the session', 'answered']) {
+    assert.ok(src.includes(`'${text}'`), text);
+  }
+  assert.ok(src.includes(`export const MOVED = '${MOVED}'`) && src.includes(`export const NOT_PICKED = '${NOT_PICKED}'`));
 });

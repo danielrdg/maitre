@@ -85,3 +85,15 @@ test('the answer strings exist and are translated in both languages', () => {
   assert.equal(t('panel.typeSomething'), 'Type something');
   assert.equal(t('panel.answerSent'), 'answer sent; waiting for the room');
 });
+
+test('the session strings exist in both languages and pt-BR is translated', () => {
+  const keys = [
+    'panel.noPlugin', 'panel.outdated', 'panel.answerInSession', 'panel.appNote', 'panel.terminalNote', 'panel.waitsPermission', 'panel.waitsQuestion',
+    'panel.denyReason', 'panel.peerNote', 'panel.mayHold', 'panel.checkSession', 'panel.followPlaceholder',
+    'session.moved', 'session.notPicked', 'session.approveInSession', 'session.answerInSession', 'session.answered',
+  ];
+  for (const k of keys) {
+    for (const lang of ['en', 'pt-BR']) assert.ok(typeof STRINGS[lang][k] === 'string' && STRINGS[lang][k].trim(), `${lang} ${k}`);
+    assert.notEqual(STRINGS['pt-BR'][k], STRINGS.en[k], `${k} is translated`);
+  }
+});

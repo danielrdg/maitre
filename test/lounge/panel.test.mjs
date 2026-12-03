@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { panelModel, musicMenuModel, renderPanel } from '../../lounge/js/panel.js';
+import { panelModel, musicMenuModel, renderPanel, sessionOptions } from '../../lounge/js/panel.js';
 import { t } from '../../lounge/js/i18n.js';
 import { STYLE_IDS } from '../../lounge/js/music.js';
 import { createCast } from '../../lounge/js/agents.js';
@@ -701,4 +701,249 @@ test('a tab in the message becomes two spaces before it is sent: the lounge refu
   box.value = 'if (x) {\n\treturn 1;\n}';
   walkNodes(root).find(n => n.tag === 'button' && n.textContent === t('panel.send')).listeners.click();
   assert.deepEqual(sent, ['if (x) {\n  return 1;\n}']);
+});
+
+// A session's figure: outside says where it runs and what the lounge may do with it.
+const sessionAgent = (block, outside = {}, over = {}) => ({
+  id: '@s1', label: 'api', state: block ? 'blocked' : 'work', look: { model: 'opus' },
+  info: {
+    live: true, task: 'Fix it', steps: [], where: 'api · main', since: Date.now(), session: 's1', project: 'api', kind: 'code',
+    outside: { host: 'tmux', plugin: true, label: 'api', folder: '/w/api', ...outside }, ...(block ? { block } : {}), ...over,
+  },
+});
+const sessionPermission = (over = {}) => ({ kind: 'permission', tool: 'Bash', detail: 'ls -la', input: 'ls -la', promptId: 'p1', ...over });
+const sessionQuestion = (over = {}) => ({
+  kind: 'question', tool: 'AskUserQuestion', detail: 'Which env?', promptId: 'p2',
+  questions: [{ question: 'Which env?', options: [{ label: 'dev', description: 'the dev cluster' }, { label: 'prod' }] }], ...over,
+});
+const sessionRoot = (block, outside, opts = {}) => {
+  const root = clickDoc();
+  const sent = [];
+  renderPanel(root, panelModel(sessionAgent(block, outside), opts.lang), () => assert.fail('the demo answer'), { onSessionAnswer: b => sent.push(b), ...opts });
+  return { root, sent };
+};
+
+test('a session permission offers Yes, this time and No, with a reason field', () => {
+  const m = panelModel(sessionAgent(sessionPermission()));
+  assert.equal(m.block.live, true);
+  assert.equal(m.block.kind, 'permission');
+  assert.equal(m.block.key, 'prompt:p1');
+  assert.deepEqual(m.block.id, { prompt: 'p1' });
+  assert.equal(m.block.denyReason, true);
+  const { root, sent } = sessionRoot(sessionPermission());
+  assert.deepEqual(answerButtons(root).map(buttonText), ['Yes, this time', 'No']);
+  assert.equal(t('panel.yesOnce'), 'Yes, this time');
+  const reason = walkNodes(root).find(n => n.tag === 'input');
+  assert.equal(reason.maxLength, 500);
+  assert.equal(reason.placeholder, t('panel.denyReason'));
+  assert.ok(textOf(root).includes('ls -la'));
+  answerButtons(root)[0].listeners.click();
+  assert.deepEqual(sent, [{ prompt: 'p1', choice: 'yes-once' }]);
+  assert.ok(answerButtons(root).every(n => n.disabled), 'no second click');
+});
+
+test('clicking No sends the reason', () => {
+  const { root, sent } = sessionRoot(sessionPermission());
+  walkNodes(root).find(n => n.tag === 'input').value = ' not now ';
+  answerButtons(root)[1].listeners.click();
+  assert.deepEqual(sent, [{ prompt: 'p1', choice: 'no', message: 'not now' }]);
+  const bare = sessionRoot(sessionPermission());
+  answerButtons(bare.root)[1].listeners.click();
+  assert.deepEqual(bare.sent, [{ prompt: 'p1', choice: 'no' }], 'no reason, no message key');
+});
+
+test('a typed reason survives a re-render and every change is reported', () => {
+  const drafts = [];
+  const { root } = sessionRoot(sessionPermission(), {}, { draft: { key: 'prompt:p1', text: 'half' }, onDraft: d => drafts.push(d) });
+  const reason = walkNodes(root).find(n => n.tag === 'input');
+  assert.equal(reason.value, 'half');
+  reason.value = 'half typed';
+  reason.listeners.input();
+  assert.deepEqual(drafts, [{ key: 'prompt:p1', text: 'half typed' }]);
+  const other = sessionRoot(sessionPermission(), {}, { draft: { key: 'prompt:old', text: 'stale' } });
+  assert.equal(walkNodes(other.root).find(n => n.tag === 'input').value, '', "another prompt's draft is not this one's");
+});
+
+test('a truncated session permission offers No only', () => {
+  const { root } = sessionRoot(sessionPermission({ truncated: true }));
+  assert.deepEqual(answerButtons(root).map(buttonText), ['No']);
+  assert.ok(textOf(root).includes(t('panel.inputCut')));
+});
+
+test('ExitPlanMode, multiSelect, several questions and hidden questions are read-only', () => {
+  const two = [{ question: 'A?', options: [{ label: 'x' }] }, { question: 'B?', options: [{ label: 'y' }] }];
+  const cases = [
+    sessionPermission({ tool: 'ExitPlanMode', detail: 'the plan' }),
+    sessionQuestion({ questions: [{ question: 'Which?', multiSelect: true, options: [{ label: 'a' }, { label: 'b' }] }] }),
+    sessionQuestion({ questions: two }),
+    sessionQuestion({ hidden: true }),
+    sessionQuestion({ truncated: true }),
+  ];
+  for (const b of cases) {
+    const m = panelModel(sessionAgent(b));
+    assert.equal(m.block.readOnly, true, b.tool + JSON.stringify(b.questions ?? ''));
+    assert.equal(m.block.note, t('panel.answerInSession'));
+    const { root } = sessionRoot(b);
+    assert.deepEqual(answerButtons(root), []);
+    assert.ok(walkNodes(root).every(n => n.tag !== 'input'));
+  }
+});
+
+test('a session question offers its options and no free text', () => {
+  const { root, sent } = sessionRoot(sessionQuestion());
+  assert.deepEqual(answerButtons(root).map(buttonText), ['Adevthe dev cluster', 'Bprod']);
+  assert.ok(walkNodes(root).every(n => n.tag !== 'input' && n.tag !== 'textarea'), 'no free text');
+  assert.ok(textOf(root).includes('Which env?'));
+  answerButtons(root)[1].listeners.click();
+  assert.deepEqual(sent, [{ prompt: 'p2', choice: 'prod' }]);
+});
+
+test('sessionOptions matches answerOptions on the shared cases', () => {
+  const cases = JSON.parse(readFileSync(new URL('../fixtures/answer-options-cases.json', import.meta.url), 'utf8'));
+  assert.equal(cases.length, 15);
+  for (const c of cases) assert.deepEqual(sessionOptions(c.block), c.options, c.name);
+});
+
+test('sessionOptions reads a label told apart only by an invisible character as hidden', () => {
+  const q = labels => ({ kind: 'question', tool: 'AskUserQuestion', detail: '', questions: [{ question: 'Q?', options: labels.map(label => ({ label })) }] });
+  assert.equal(sessionOptions(q(['a', 'a\ufe0f'])).kind, 'none');
+  assert.equal(sessionOptions(q(['a', 'a\u200b'])).kind, 'none');
+  assert.equal(sessionOptions(q(['a', 'b'])).kind, 'question');
+});
+
+test('no plugin, outdated, or no promptId: read-only with the matching note', () => {
+  const none = { plugin: false };
+  for (const [outside, block, note] of [
+    [none, sessionPermission(), 'panel.noPlugin'],
+    [{ plugin: undefined }, sessionQuestion(), 'panel.noPlugin'],
+    [{ outdated: true }, sessionPermission(), 'panel.outdated'],
+    [{ plugin: false, outdated: true }, sessionPermission(), 'panel.outdated'],
+    [{}, sessionPermission({ promptId: undefined }), 'panel.answerInSession'],
+    [{}, sessionQuestion({ promptId: '' }), 'panel.answerInSession'],
+  ]) {
+    const m = panelModel(sessionAgent(block, outside), 'pt-BR');
+    assert.equal(m.block.readOnly, true, note);
+    assert.equal(m.block.note, t(note, 'pt-BR'), note);
+    const { root } = sessionRoot(block, outside, { lang: 'pt-BR' });
+    assert.deepEqual(answerButtons(root), []);
+    assert.ok(textOf(root).includes(t(note, 'pt-BR')));
+  }
+  assert.equal(t('panel.outdated'), "update maître's plugin: claude plugin update maitre@maitre");
+});
+
+test('a coarse block shows Waiting on a permission prompt', () => {
+  const coarse = kind => ({ kind, tool: '', detail: '' });
+  assert.equal(panelModel(sessionAgent(coarse('permission'))).block.intro, 'Waiting on a permission prompt');
+  assert.equal(panelModel(sessionAgent(coarse('question')), 'pt-BR').block.intro, t('panel.waitsQuestion', 'pt-BR'));
+  assert.equal(t('panel.waitsQuestion'), 'Waiting on a question');
+  const { root } = sessionRoot({ ...coarse('permission'), promptId: 'p9' });
+  assert.ok(textOf(root).includes('Waiting on a permission prompt'));
+  assert.deepEqual(answerButtons(root), []);
+  assert.ok(textOf(root).includes(t('panel.answerInSession')));
+});
+
+test('a session panel has no terminal, wake, conversation or hand-run parts', () => {
+  for (const block of [undefined, sessionPermission()]) {
+    const m = panelModel(sessionAgent(block, { host: 'herdr', open: 'herdr', message: true }));
+    for (const k of ['room', 'terminal', 'wake', 'conversation', 'handRun', 'guest']) assert.equal(k in m, false, k);
+    assert.equal(m.session, 's1');
+    const { root } = sessionRoot(block, { host: 'herdr' }, { onTerminal: async () => null, onWake: async () => null, conversation: convo() });
+    assert.deepEqual(tabButtons(root), []);
+    assert.ok(!buttons(root).some(n => n.textContent === t('panel.wake')));
+  }
+});
+
+test('the open button and the follow-up field appear only when the server offers them', async () => {
+  const none = sessionRoot(undefined, { host: 'herdr' }, { onOpenSession: async () => null, onSessionMessage: () => {} });
+  assert.ok(!buttons(none.root).some(n => n.textContent === t('panel.openTerminal')), 'no open set');
+  assert.ok(walkNodes(none.root).every(n => n.tag !== 'textarea'), 'no message set');
+  const m = panelModel(sessionAgent(undefined, { host: 'tmux', open: 'tmux', message: true, mayHold: true }));
+  assert.equal(m.open, 'tmux');
+  assert.equal(m.followUp, true);
+  assert.equal('open' in panelModel(sessionAgent(undefined, {})), false);
+  assert.equal(panelModel(sessionAgent(undefined, {})).followUp, false);
+
+  const opened = [], sent = [];
+  const root = clickDoc();
+  renderPanel(root, m, () => {}, { onOpenSession: () => { opened.push(1); return null; }, onSessionMessage: text => sent.push(text), openError: 'not running' });
+  const btn = buttons(root).find(n => n.textContent === t('panel.openTerminal'));
+  assert.ok(btn);
+  assert.ok(textOf(root).includes(t('panel.terminalFailed', 'en', { message: 'not running' })));
+  btn.listeners.click();
+  assert.equal(opened.length, 1);
+  const text = textOf(root);
+  assert.ok(text.includes(t('panel.peerNote')) && text.includes(t('panel.mayHold')));
+  const field = walkNodes(root).find(n => n.tag === 'textarea');
+  field.value = ' hello ';
+  walkNodes(root).find(n => n.className === 'send').listeners.click();
+  assert.deepEqual(sent, ['hello']);
+  assert.equal(field.disabled, true, 'no second send while it goes');
+
+  const plain = clickDoc();
+  renderPanel(plain, panelModel(sessionAgent(undefined, { message: true })), () => {}, { onSessionMessage: () => {} });
+  assert.ok(!textOf(plain).includes(t('panel.mayHold')));
+  const noHandler = clickDoc();
+  renderPanel(noHandler, m, () => {});
+  assert.ok(walkNodes(noHandler).every(n => n.tag !== 'textarea') && !buttons(noHandler).some(n => n.textContent === t('panel.openTerminal')));
+});
+
+test('the follow-up field is locked while it goes, shows the server lines, and keeps the typed text', () => {
+  const m = panelModel(sessionAgent(undefined, { message: true }));
+  for (const [state, locked] of [[{ key: 'm1', phase: 'busy', lines: [] }, true], [{ key: 'm1', phase: 'ok', lines: ['sent as a message'], needsYou: true }, true], [{ key: 'm1', phase: 'ok', lines: ['sent as a message'] }, false], [{ key: 'm1', phase: 'notSent', lines: ['refused'] }, false]]) {
+    const root = clickDoc();
+    renderPanel(root, m, () => {}, { onSessionMessage: () => {}, sessionMessageState: state, messageDraft: 'typed', onMessageDraft: () => {} });
+    const field = walkNodes(root).find(n => n.tag === 'textarea');
+    assert.equal(field.disabled, locked, state.phase);
+    assert.equal(field.value, 'typed');
+    assert.ok(textOf(root).includes(state.phase === 'busy' ? t('panel.sending') : state.lines[0]));
+  }
+  const drafts = [];
+  const root = clickDoc();
+  renderPanel(root, m, () => {}, { onSessionMessage: () => {}, messageDraft: '', onMessageDraft: d => drafts.push(d) });
+  const field = walkNodes(root).find(n => n.tag === 'textarea');
+  field.value = 'abc';
+  field.listeners.input();
+  assert.deepEqual(drafts, ['abc']);
+});
+
+test('the outside note says why the lounge cannot jump to the session', () => {
+  const note = (outside, block) => panelModel(sessionAgent(block, outside), 'pt-BR').outsideNote;
+  assert.equal(note({ outdated: true, host: 'desktop' }), t('panel.outdated', 'pt-BR'));
+  assert.equal(note({ plugin: false, host: 'desktop' }), t('panel.noPlugin', 'pt-BR'));
+  assert.equal(note({ host: 'desktop' }), t('panel.appNote', 'pt-BR'));
+  assert.equal(note({ host: 'terminal' }), t('panel.terminalNote', 'pt-BR'));
+  assert.equal('outsideNote' in panelModel(sessionAgent(undefined, { host: 'tmux' })), false);
+  const root = clickDoc();
+  renderPanel(root, panelModel(sessionAgent(undefined, { host: 'desktop' })), () => {});
+  assert.ok(textOf(root).includes(t('panel.appNote')));
+});
+
+test('a stale or unpicked answer disables the prompt and tells the server text, never "answered"', () => {
+  for (const state of [
+    { key: 'prompt:p1', phase: 'moved', lines: ['this prompt moved on; look again'] },
+    { key: 'prompt:p1', phase: 'ok', needsYou: true, lines: ['sent, but the session has not picked it up yet; check it'] },
+  ]) {
+    const { root, sent } = sessionRoot(sessionPermission(), {}, { sessionAnswerState: state });
+    assert.ok(answerButtons(root).length === 2 && answerButtons(root).every(n => n.disabled));
+    answerButtons(root)[0].listeners.click();
+    assert.deepEqual(sent, []);
+    assert.ok(textOf(root).includes(state.lines[0]));
+    assert.ok(!/answered/i.test(textOf(root).replace(state.lines[0], '')));
+  }
+});
+
+test('session text is never HTML', () => {
+  const evil = '<img src=x onerror=alert(1)>';
+  const agent = sessionAgent(sessionQuestion({ detail: evil, questions: [{ question: evil, options: [{ label: evil, description: evil }] }] }), { label: evil });
+  Object.assign(agent, { label: evil });
+  Object.assign(agent.info, { task: evil, reply: evil });
+  const root = clickDoc();
+  renderPanel(root, panelModel(agent), () => {}, { onSessionAnswer: () => {} });
+  assert.ok(walkNodes(root).every(n => n.tag !== 'img'));
+  assert.ok(textOf(root).includes(evil));
+  const perm = clickDoc();
+  renderPanel(perm, panelModel(sessionAgent(sessionPermission({ input: evil, detail: evil, tool: evil }))), () => {}, { onSessionAnswer: () => {} });
+  assert.ok(walkNodes(perm).every(n => n.tag !== 'img'));
+  assert.ok(textOf(perm).includes(evil));
+  assert.equal(/innerHTML/.test(readFileSync(new URL('../../lounge/js/panel.js', import.meta.url), 'utf8')), false, 'grep -n innerHTML lounge/js/panel.js prints nothing');
 });

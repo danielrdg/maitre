@@ -178,3 +178,37 @@ test("the last ok's lines are a note until a new block or the panel closes", asy
   s.closed();
   assert.equal(s.note(a), null, 'closing the panel clears it');
 });
+
+test('sticky: a 409 or an unpicked answer keeps the prompt locked until another prompt shows', async () => {
+  const sticky = a => a.session === true;
+  const { s, clock, pending } = setup({ sticky });
+  const a = { session: true };
+  const p = s.answer(a, 'prompt:p1', { prompt: 'p1', choice: 'no' });
+  pending[0].resolve({ kind: 'moved', lines: ['this prompt moved on; look again'] });
+  await p;
+  clock.tick(MOVED_RETRY_MS * 10);
+  s.roomMoved([a]);
+  assert.equal(s.get(a).phase, 'moved', 'neither the retry timer nor a new state of the session reopens it');
+  assert.equal(await s.answer(a, 'prompt:p1', { prompt: 'p1', choice: 'yes-once' }), false);
+  assert.equal(pending.length, 1);
+  s.shown(a, 'prompt:p2');
+  assert.equal(s.get(a), null, 'a new prompt starts clean');
+
+  const b = { session: true };
+  const q = s.answer(b, 'prompt:p3', { prompt: 'p3', choice: 'no' });
+  pending[1].resolve({ kind: 'ok', lines: ['sent, but the session has not picked it up yet; check it'], needsYou: true });
+  await q;
+  clock.tick(UNCONFIRMED_MS * 10);
+  assert.equal(s.get(b).phase, 'ok', 'never re-enabled after an unpicked answer');
+  assert.equal(s.get(b).needsYou, true);
+});
+
+test('without sticky (a room) the 409 and the unconfirmed fallbacks still reopen', async () => {
+  const { s, clock, pending } = setup({ sticky: a => a.session === true });
+  const room = {};
+  const p = s.answer(room, 'k', { choice: 'no' });
+  pending[0].resolve({ kind: 'moved', lines: ['x'] });
+  await p;
+  clock.tick(MOVED_RETRY_MS);
+  assert.equal(s.get(room).phase, 'notSent');
+});

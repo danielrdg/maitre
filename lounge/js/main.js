@@ -17,7 +17,7 @@ import { defaultView } from './building.js';
 import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs, canvasClicked, roofScroll } from './views.js';
 import { STEP, makeRngs, createWorld, stepWorld, ringNow, demoActions, onScreen } from './sim.js';
 import { createLiveCast, createBell, titleFor, LiveSource, singleRoom } from './live.js';
-import { receptionSession, openTerminal, wakeRoom, sendAnswer, answerTimeout, sendMessage, fetchConversation, oneWakeAtATime, loungePlacement } from './reception.js';
+import { receptionSession, openTerminal, openSession, wakeRoom, sendAnswer, sendSessionAnswer, answerTimeout, sendMessage, sendSessionMessage, fetchConversation, oneWakeAtATime, loungePlacement } from './reception.js';
 import { conversationFeed } from './conversation.js';
 import { saveFloorTheme, themeSwitch, withSavedTheme } from './floors-api.js';
 import { answerStates } from './answer-state.js';
@@ -488,7 +488,11 @@ export function boot(doc = document) {
   // Live answers outlive a re-render and a closed panel, so a reopened panel can't send one again. The typed
   // text ({ agent, key, open, text }) outlives a re-render.
   const answers = answerStates({
-    send: (a, body) => sendAnswer(a.id, body, undefined, lang, answerTimeout(body)),
+    send: (a, body) => (a.info.outside
+      ? sendSessionAnswer(a.info.session, body, undefined, lang)
+      : sendAnswer(a.id, body, undefined, lang, answerTimeout(body))),
+    // The server sends no state when a session's prompt goes stale: a 409 locks it until another prompt shows.
+    sticky: a => !!a.info.outside,
     onChange: a => { if (panelFor === a) openPanel(a); },
     // The room leaves the bell only when the server's state says so: nothing here moves a live room.
     onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (draft?.agent === a) draft = null; } },
@@ -506,6 +510,18 @@ export function boot(doc = document) {
     onChange: a => { if (panelFor === a) openPanel(a); },
     onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (message?.agent === a) message = null; convo.want(a); } },
   });
+  // A session's follow-up: its own answer states, and the text being typed ({ agent, text }), like a room's message.
+  let follow = null;
+  const sessionMessages = answerStates({
+    send: (a, body) => sendSessionMessage(a.info.session, body.text, undefined, lang),
+    onChange: a => { if (panelFor === a) openPanel(a); },
+    onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (follow?.agent === a) follow = null; } },
+  });
+  function sendSessionMessageFor(a, text) {
+    const s = sessionMessages.get(a);
+    if (s && (s.phase === 'busy' || (s.phase === 'ok' && s.needsYou))) return;
+    sessionMessages.answer(a, `m${++messageSeq}`, { text });
+  }
   function sendMessageFor(a, text) {
     const s = messages.get(a);
     if (s && (s.phase === 'busy' || (s.phase === 'ok' && s.needsYou))) return;
@@ -513,7 +529,7 @@ export function boot(doc = document) {
   }
   function closePanel() {
     panel.style.display = 'none'; panelFor = null; termError = null; woke = null; draft = null; answers.closed();
-    tab = 'details'; message = null; convo.stop();
+    tab = 'details'; message = null; follow = null; convo.stop();
   }
   async function wakeFor(a) {
     const r = await wakes.run(a, lang);
@@ -526,13 +542,13 @@ export function boot(doc = document) {
     if (termBusy) return termError?.agent === a ? termError.message : null;
     termBusy = true;
     let r;
-    try { r = await openTerminal(a.id, undefined, lang); } finally { termBusy = false; }
+    try { r = await (a.info.outside ? openSession(a.info.session, undefined, lang) : openTerminal(a.id, undefined, lang)); } finally { termBusy = false; }
     termError = r.ok ? null : { agent: a, message: r.message };
     if (termError && panelFor === a) openPanel(a);
     return r.ok ? null : r.message;
   }
   function openPanel(a) {
-    if (panelFor !== a) { tab = 'details'; message = null; convo.stop(); }
+    if (panelFor !== a) { tab = 'details'; message = null; follow = null; convo.stop(); }
     panelFor = a;
     const model = panelModel(a, lang);
     const key = model.block?.live ? model.block.key : undefined;
@@ -546,6 +562,10 @@ export function boot(doc = document) {
         onRoomAnswer: body => answers.answer(a, key, body), answerState: answers.get(a),
         draft: draft?.agent === a ? draft : null, onDraft: d => { draft = { agent: a, ...d }; },
         answerNote: answers.note(a),
+        onSessionAnswer: body => answers.answer(a, key, body), sessionAnswerState: answers.get(a),
+        onOpenSession: () => terminalFor(a), openError: termError?.agent === a ? termError.message : null,
+        onSessionMessage: text => sendSessionMessageFor(a, text), sessionMessageState: sessionMessages.get(a),
+        messageDraft: follow?.agent === a ? follow.text : '', onMessageDraft: text => { follow = { agent: a, text }; },
         conversation: {
           tab, ...(convo.get(a) ?? { turns: null, error: null }),
           onTab: next => { tab = next; if (next === 'conversation') convo.want(a); else convo.stop(); openPanel(a); },

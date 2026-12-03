@@ -10,6 +10,7 @@ const DECLARED_TOOL = 'maitre status';
 // The only permissions the server answers; any other tool is answered in the terminal.
 const ANSWERABLE_TOOLS = new Set(['Bash', 'Edit', 'Write']);
 const MAX_TEXT = 2000;
+const MAX_REASON = 500;
 
 const questionsOf = b => (b.questions || []).map(q => ({
   text: q.question,
@@ -78,6 +79,85 @@ function liveBlock(b, lang, answerable, note) {
   return { ...base, kind: 'question', intro: null, question: qs[0].question, options: options(qs), freeText: true };
 }
 
+// A session's prompt gets buttons by the server's rule (answerOptions in src/session-decisions.ts); this is its copy,
+// held to it by test/fixtures/answer-options-cases.json. The server sends a hidden question filtered and marked, so the
+// raw-character check below is only the fail-safe: it reads a superset of what the server calls hidden.
+const APPROVE = { kind: 'none', why: 'approve it in the session' };
+const ANSWER = { kind: 'none', why: 'answer it in the session' };
+const VARIATION = /[︀-️\u{e0100}-\u{e01ef}]/gu;
+const JOINS = /[‍︀-️\u{e0100}-\u{e01ef}]/gu;
+const HIDE = '\\p{Cf}\\u2028\\u2029\\u034f\\u115f\\u1160\\u3164\\uffa0';
+const HIDDEN_LINE = new RegExp(`[\\p{Cc}${HIDE}]`, 'u');
+const HIDDEN_BODY = new RegExp(`[\\0-\\x08\\x0b-\\x1f\\x7f-\\x9f${HIDE}]`, 'u');
+const hiddenIn = (re, text) => re.test(String(text ?? '').replace(VARIATION, ''));
+const bare = text => text.replace(/\s+/g, '');
+
+function lookalike(q) {
+  const seen = new Map();
+  for (const o of q.options || []) {
+    const key = bare(String(o.label).replace(JOINS, ''));
+    const was = seen.get(key);
+    if (was !== undefined && was !== bare(String(o.label))) return true;
+    seen.set(key, bare(String(o.label)));
+  }
+  return false;
+}
+
+const blockHidden = b => (b.questions || []).some(q => hiddenIn(HIDDEN_BODY, q.question) || lookalike(q)
+  || (q.options || []).some(o => hiddenIn(HIDDEN_LINE, o.label) || hiddenIn(HIDDEN_BODY, o.description)));
+
+export function sessionOptions(b) {
+  if (b.tool === '') return ANSWER;
+  if (b.kind === 'permission') {
+    if (b.tool === 'ExitPlanMode') return APPROVE;
+    return { kind: 'permission', choices: b.truncated === true ? ['no'] : ['yes-once', 'no'] };
+  }
+  const qs = b.questions ?? [];
+  const q = qs[0];
+  if (q === undefined || qs.length !== 1 || q.multiSelect === true || b.truncated === true || b.hidden === true || blockHidden(b)) return ANSWER;
+  return { kind: 'question', labels: q.options.map(o => o.label) };
+}
+
+// A session's prompt, answered through its hook: buttons only for what sessionOptions allows, and only when the
+// plugin's events are current and the prompt has the id the answer names. Anything else is the session's to answer.
+function sessionBlock(b, lang, outside) {
+  const waits = b.tool === '' ? t(b.kind === 'permission' ? 'panel.waitsPermission' : 'panel.waitsQuestion', lang) : undefined;
+  const readOnly = note => ({ ...readOnlyLive(b, lang, note), ...(waits ? { intro: waits } : {}) });
+  if (outside.outdated === true) return readOnly(t('panel.outdated', lang));
+  if (outside.plugin !== true) return readOnly(t('panel.noPlugin', lang));
+  const inSession = t('panel.answerInSession', lang);
+  const id = b.promptId;
+  if (typeof id !== 'string' || !id) return readOnly(inSession);
+  const o = sessionOptions(b);
+  if (o.kind === 'none') return readOnly(inSession);
+  const base = { live: true, session: true, key: `prompt:${id}`, id: { prompt: id } };
+  if (o.kind === 'permission') {
+    const cut = b.truncated === true;
+    return {
+      ...base, kind: 'permission', intro: t('panel.permission', lang, { tool: b.tool }), question: null,
+      input: typeof b.input === 'string' ? b.input : b.detail, truncated: cut, denyReason: true,
+      options: o.choices.map(c => ({ key: null, text: t(c === 'no' ? 'panel.no' : 'panel.yesOnce', lang), detail: '', choice: c })),
+      freeText: false, ...(cut ? { note: t('panel.inputCut', lang) } : {}),
+    };
+  }
+  const q = b.questions[0];
+  if (!o.labels.length) return readOnly(inSession);
+  return {
+    ...base, kind: 'question', intro: null, question: q.question,
+    options: q.options.map((x, i) => ({ key: letter(i), text: x.label, detail: x.description || '', choice: x.label })),
+    freeText: false,
+  };
+}
+
+// Why the lounge cannot take the person to this session, first match.
+function outsideNoteOf(outside, lang) {
+  if (outside.outdated === true) return t('panel.outdated', lang);
+  if (outside.plugin !== true) return t('panel.noPlugin', lang);
+  if (outside.host === 'desktop') return t('panel.appNote', lang);
+  if (outside.host === 'terminal') return t('panel.terminalNote', lang);
+  return undefined;
+}
+
 function usageFor(info, lang, now) {
   if (!info.live) {
     return { usageLabel: t('panel.inRoom', lang), usage: t('panel.usage', lang, { minutes: info.minutes ?? 0, tokens: info.tokens ?? '—' }) };
@@ -94,15 +174,17 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
   // Only a live room's main agent has a terminal; a subagent's id is `<room>/<id>`. A queued room has no tab yet,
   // a parked one no longer has one: it is woken instead.
   // Another session under a room's marker (info.guest) has no tab of its own either.
-  const guest = info.live && info.guest === true;
-  const room = info.live && !guest && !String(agent.id).includes('/') && agent.state !== 'queue' ? String(agent.id) : undefined;
+  // A session of Claude Code that is no room's (info.outside) has no room: only the lounge's view of it, and what its hooks allow.
+  const outside = info.live && info.outside && typeof info.outside === 'object' ? info.outside : undefined;
+  const guest = !outside && info.live && info.guest === true;
+  const room = info.live && !outside && !guest && !String(agent.id).includes('/') && agent.state !== 'queue' ? String(agent.id) : undefined;
   const parked = room !== undefined && info.parked === true;
   // Only a room maître opened is answered, written to or read from the lounge: the server has no other.
   const registered = room !== undefined && info.registered === true;
   // A room sent without a kind is still starting, and its record may not be written yet: not called hand-run.
   const placed = info.kind === 'code' || info.kind === 'scratch';
   const handRun = room !== undefined && !registered && placed ? t('panel.handRun', lang) : undefined;
-  const block = !b ? undefined : b.kind ? liveBlock(b, lang, registered && !parked, guest ? t('panel.guest', lang) : handRun) : {
+  const block = !b ? undefined : outside && b.kind ? sessionBlock(b, lang, outside) : b.kind ? liveBlock(b, lang, registered && !parked, guest ? t('panel.guest', lang) : handRun) : {
     reason: b.reason,
     options: b.options.map((o, i) => ({ key: 'ABC'[i], text: o.text, detail: o.detail, recommended: !!o.recommended })),
   };
@@ -123,6 +205,11 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     ...(room === undefined ? {} : parked ? { wake: true, room } : registered ? { terminal: true, room } : { room, ...(b || !placed ? {} : { handRun: t('panel.handRunIdle', lang) }) }),
     ...(registered ? { conversation: true } : {}),
     ...(guest && !b ? { guest: t('panel.guestIdle', lang) } : {}),
+    ...(outside ? {
+      outside: true, session: info.session, followUp: outside.message === true,
+      ...(outside.open ? { open: outside.open } : {}), ...(outside.mayHold === true ? { mayHold: true } : {}),
+      ...(outsideNoteOf(outside, lang) ? { outsideNote: outsideNoteOf(outside, lang) } : {}),
+    } : {}),
     ...waitLine(agent, info, lang),
     ...noticeFor(info, lang),
     block,
@@ -239,14 +326,20 @@ function noticeBox(doc, lang, n) {
 // disabled, notSent re-enables them.
 // conversation ({ tab, onTab, turns, error, text, onDraft, onMessage, state }) gives a live room its tabs: the
 // details, and its last turns with a message field. turns null: still loading.
+// A session's figure (model.outside) takes onSessionAnswer and sessionAnswerState in place of the room's pair, and
+// answers, drafts and notes work the same. onOpenSession opens its pane (openError: the last failure). onSessionMessage
+// sends the follow-up field's text; sessionMessageState is its answer state, messageDraft/onMessageDraft the typed text.
 export function renderPanel(root, model, onAnswer, {
   lang = 'en', portrait = null, onClose = null, onTerminal = null, terminalError = null, onWake = null, waking = false, wakeResult = null,
   onRoomAnswer = null, answerState = null, draft = null, onDraft = null, answerNote = null, conversation = null,
+  onSessionAnswer = null, sessionAnswerState = null, onOpenSession = null, openError = null,
+  onSessionMessage = null, sessionMessageState = null, messageDraft = '', onMessageDraft = null,
 } = {}) {
   const doc = root.ownerDocument;
   // A room event re-renders the panel while the user may be typing an answer.
   const active = doc.activeElement;
   const typing = !!active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && !!root.contains?.(active);
+  const typingIn = typing ? active.className : '';
   const caret = typing && Number.isInteger(active.selectionStart) ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
   // The turns stay where the user scrolled them, unless they were at the newest one.
   const before = turnLists.get(root);
@@ -294,8 +387,20 @@ export function renderPanel(root, model, onAnswer, {
   );
   if (model.reply) root.append(el(doc, 'div', 'lbl', t('panel.lastReply', lang)), el(doc, 'div', 'reply', model.reply));
   if (model.usage != null) root.append(el(doc, 'div', 'lbl', model.usageLabel), el(doc, 'div', null, model.usage));
-  const liveBlockShown = model.block?.live && onRoomAnswer;
-  const state = liveBlockShown && answerState?.key === model.block.key ? answerState : null;
+  const session = model.outside === true;
+  const answerFn = session ? onSessionAnswer : onRoomAnswer;
+  const answerNow = session ? sessionAnswerState : answerState;
+  const liveBlockShown = model.block?.live && answerFn;
+  const state = liveBlockShown && answerNow?.key === model.block.key ? answerNow : null;
+  if (session && model.outsideNote && model.outsideNote !== model.block?.note) root.append(el(doc, 'div', 'note', model.outsideNote));
+  if (session && model.open && onOpenSession) root.append(terminalRow(doc, lang, onOpenSession, openError));
+  // The follow-up field closes a session's panel, whichever way the block above it ended.
+  const tail = () => {
+    if (!session || !model.followUp || !onSessionMessage) return;
+    const shown = followUp(doc, lang, model, { onSessionMessage, state: sessionMessageState, text: messageDraft, onDraft: onMessageDraft });
+    root.append(shown.node);
+    if (typing && typingIn === 'follow') shown.refocus(caret);
+  };
   if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, state?.open === true));
   if (model.handRun) root.append(el(doc, 'div', 'note', model.handRun));
   if (model.guest) root.append(el(doc, 'div', 'note', model.guest));
@@ -307,16 +412,19 @@ export function renderPanel(root, model, onAnswer, {
 
   if (model.block?.readOnly) {
     root.append(readOnlyBlock(doc, model.block, lang));
+    tail();
     return;
   }
   if (model.block?.live) {
     if (!liveBlockShown) {
-      root.append(readOnlyBlock(doc, { ...model.block, questions: [], reason: model.block.input ?? model.block.question, note: t('panel.answerInTerminal', lang) }, lang));
+      root.append(readOnlyBlock(doc, { ...model.block, questions: [], reason: model.block.input ?? model.block.question, note: t(session ? 'panel.answerInSession' : 'panel.answerInTerminal', lang) }, lang));
+      tail();
       return;
     }
-    const shown = answerBlock(doc, model.block, lang, onRoomAnswer, state, draft?.key === model.block.key ? draft : null, onDraft);
+    const shown = answerBlock(doc, model.block, lang, answerFn, state, draft?.key === model.block.key ? draft : null, onDraft);
     root.append(shown.node);
-    if (typing) shown.refocus(caret);
+    if (typing && (!session || typingIn === 'reason')) shown.refocus(caret);
+    tail();
     return;
   }
 
@@ -355,6 +463,7 @@ export function renderPanel(root, model, onAnswer, {
     root.append(stuck);
   }
   root.append(done);
+  tail();
 }
 
 const turnLists = new WeakMap();
@@ -431,6 +540,49 @@ function conversationView(doc, lang, convo, running) {
   return { node: box, list, refocus };
 }
 
+// The message field of a session's panel: it reaches the session as a message from another session, so the panel says so
+// (and that the session may hold it). Enter sends, Shift+Enter starts a new line; the typed text outlives a re-render.
+function followUp(doc, lang, model, { onSessionMessage, state, text, onDraft }) {
+  const box = el(doc, 'div', 'follow-box');
+  box.append(el(doc, 'div', 'lbl', t('panel.peerNote', lang)));
+  if (model.mayHold) box.append(el(doc, 'div', 'note', t('panel.mayHold', lang)));
+  const locked = state != null && (state.phase === 'busy' || (state.phase === 'ok' && state.needsYou === true));
+  const form = el(doc, 'div', 'other msg');
+  const input = el(doc, 'textarea', 'follow');
+  input.rows = 2;
+  input.placeholder = t('panel.followPlaceholder', lang);
+  input.maxLength = MAX_TEXT;
+  input.value = text ?? '';
+  const go = el(doc, 'button', 'send', t('panel.send', lang));
+  const submit = () => {
+    const v = input.value.trim();
+    if (!v || input.disabled || go.disabled) return;
+    input.disabled = go.disabled = true;
+    onSessionMessage(v);
+  };
+  input.addEventListener('input', () => onDraft && onDraft(input.value));
+  input.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    submit();
+  });
+  go.addEventListener('click', submit);
+  input.disabled = go.disabled = locked;
+  form.append(input, go);
+  box.append(form);
+  if (state) {
+    const out = el(doc, 'div', state.phase === 'ok' ? 'woke' : state.phase === 'busy' ? 'note' : 'termerr');
+    box.append(fillLines(doc, out, state.phase === 'busy' ? [t('panel.sending', lang)] : state.lines));
+    if (state.unconfirmed && state.phase === 'notSent') box.append(el(doc, 'div', 'note', t('panel.checkSession', lang)));
+  }
+  const refocus = caret => {
+    if (input.disabled || !input.focus) return;
+    input.focus();
+    if (caret && input.setSelectionRange) input.setSelectionRange(...caret);
+  };
+  return { node: box, refocus };
+}
+
 function fillLines(doc, out, lines) {
   out.replaceChildren(...lines.map(l => el(doc, 'div', null, l)));
   return out;
@@ -456,6 +608,22 @@ function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft) {
     for (const c of controls) c.disabled = true;
     onRoomAnswer({ ...block.id, ...body });
   };
+  // A session's "No" carries the reason typed above it: Claude reads it as the denial's message.
+  let reason = null;
+  if (block.denyReason) {
+    reason = el(doc, 'input', 'reason');
+    reason.placeholder = t('panel.denyReason', lang);
+    reason.maxLength = MAX_REASON;
+    reason.value = draft?.text ?? '';
+    reason.addEventListener('input', () => onDraft && onDraft({ key: block.key, text: reason.value }));
+    controls.push(reason);
+    stuck.append(reason);
+    refocus = caret => {
+      if (reason.disabled || !reason.focus) return;
+      reason.focus();
+      if (caret && reason.setSelectionRange) reason.setSelectionRange(...caret);
+    };
+  }
   for (const o of block.options) {
     const b = el(doc, 'button', 'opt');
     // An option with a confirm text asks first; the question asked outlives a re-render through the draft.
@@ -471,7 +639,8 @@ function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft) {
         if (onDraft) onDraft({ key: block.key, armed: o.body.trust });
         return;
       }
-      send(o.body ?? { choice: o.choice });
+      const note = reason && o.choice === 'no' ? reason.value.trim() : '';
+      send(o.body ?? { choice: o.choice, ...(note ? { message: note } : {}) });
     });
     controls.push(b);
     stuck.append(b);
@@ -512,7 +681,7 @@ function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft) {
   if (state) {
     const out = el(doc, 'div', state.phase === 'ok' ? 'woke' : state.phase === 'busy' ? 'note' : 'termerr');
     stuck.append(fillLines(doc, out, state.phase === 'busy' ? [t('panel.sending', lang)] : state.lines));
-    if (state.unconfirmed && state.phase === 'notSent') stuck.append(el(doc, 'div', 'note', t('panel.checkRoom', lang)));
+    if (state.unconfirmed && state.phase === 'notSent') stuck.append(el(doc, 'div', 'note', t(block.session ? 'panel.checkSession' : 'panel.checkRoom', lang)));
   }
   return { node: stuck, refocus };
 }

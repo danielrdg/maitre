@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readLoungeInfo } from '../src/lounge-file.js';
+import { runtimeContent, runtimeFile } from '../src/runtime-pointer.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const RUN_SH = join(ROOT, 'plugin', 'hooks', 'run.sh');
@@ -343,6 +344,22 @@ test('run.sh and the hook ignore a relative XDG_CONFIG_HOME', async () => {
     assertQuiet(await runHook(b, stop, { XDG_CONFIG_HOME: xdgValue }));
     assert.equal(real.at('/api/hook').length, 1, name);
     assert.equal(decoy.requests.length, 0, name);
+  }
+});
+
+test('runtimeFile names the path run.sh and the hook read', async () => {
+  for (const name of ['absolute', 'relative', 'empty', 'unset']) {
+    const l = await fakeLounge();
+    const b = box();
+    const xdg: Record<string, string | undefined> = { absolute: join(b.tmp, 'xdg'), relative: 'cfg', empty: '', unset: undefined };
+    const env: NodeJS.ProcessEnv = { HOME: b.tmp };
+    if (xdg[name] !== undefined) env.XDG_CONFIG_HOME = xdg[name];
+    const file = runtimeFile(env);
+    mkdirSync(join(file, '..'), { recursive: true });
+    writeFileSync(file, runtimeContent(process.execPath, b.maitreHome) + '\n');
+    writeLoungeJson(b.maitreHome, l.port);
+    assertQuiet(await runHook(b, stop, { XDG_CONFIG_HOME: xdg[name] }));
+    assert.equal(l.at('/api/hook').length, 1, name);
   }
 });
 

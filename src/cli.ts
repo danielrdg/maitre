@@ -256,7 +256,7 @@ Usage:
   maitre serve [--port <n>]
   maitre open
   maitre prompt
-  maitre setup [--roots <a,b>] [--shortcut <accel>] [--no-shortcut] [--no-service] [--yes] [--dry-run] [--uninstall]
+  maitre setup [--roots <a,b>] [--shortcut <accel>] [--no-shortcut] [--no-service] [--plugin | --no-plugin] [--yes] [--dry-run] [--uninstall]
   maitre room open <name> [--project <p>] --model <m> --task <type> (--brief "<text>" | --brief-file <path>)
   maitre room send <room> "<text>"
   maitre room list
@@ -280,7 +280,7 @@ Commands:
   serve         Run the live lounge without opening a window (for the login service)
   open          Open the lounge window, starting the lounge first if needed
   prompt        Open the small prompt window, starting the lounge first if needed
-  setup         Install the command, the login service, the app icon and the GNOME shortcut (--uninstall undoes it)
+  setup         Install the command, the login service, the app icon and the GNOME shortcut, and offer the Claude Code plugin (--uninstall undoes it)
   room open     Open a room in its own herdr tab (a git worktree with --project, else a scratch dir)
   room send     Send a message to a running room without waiting for its turn
   room list     List rooms with their herdr status and lounge state

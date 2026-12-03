@@ -1,6 +1,6 @@
 #!/bin/sh
 # One-step setup: builds maître when needed, then runs `maitre setup` with these arguments
-# (--roots <a,b>, --shortcut <accel>, --no-shortcut, --no-service, --yes, --dry-run, --uninstall).
+# (--roots <a,b>, --shortcut <accel>, --no-shortcut, --no-service, --plugin, --no-plugin, --yes, --dry-run, --uninstall).
 set -eu
 
 repo=$(cd "$(dirname "$0")" && pwd)

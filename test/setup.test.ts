@@ -1,17 +1,20 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { KEYBINDING_PATH, MARKER, parseSetupArgs, parseStrings, planSetup, type Probe } from '../src/setup.js';
+import { runtimeContent } from '../src/runtime-pointer.js';
 import { fakeBin } from './fake-bin.js';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
 const MAITRE = join(REPO, 'bin', 'maitre');
 const FAKE_GSETTINGS = join(REPO, 'test', 'fixtures', 'fake-gsettings.mjs');
 const FAKE_SYSTEMCTL = join(REPO, 'test', 'fixtures', 'fake-systemctl.mjs');
+const FAKE_BIN = join(REPO, 'test', 'fixtures', 'fake-bin.mjs');
 const MK = 'org.gnome.settings-daemon.plugins.media-keys';
 const OURS = `${MK}.custom-keybinding:${KEYBINDING_PATH}`;
 const TRAY = 'org.gnome.shell.keybindings';
@@ -50,7 +53,9 @@ interface Box {
   env: NodeJS.ProcessEnv;
   run(...args: string[]): { status: number | null; out: string };
   readDb(): Db;
-  calls(name: 'gsettings' | 'systemctl'): string[][];
+  logs: string;
+  claudeConfig: string;
+  calls(name: 'gsettings' | 'systemctl' | 'claude'): string[][];
 }
 
 const SEED: Db = {
@@ -59,9 +64,9 @@ const SEED: Db = {
   'org.gnome.desktop.wm.keybindings': { minimize: "['<Super>h']" },
 };
 
-// Only the fakes are on PATH: the real gsettings and systemctl talk to the session's dconf and user manager,
+// Only the fakes are on PATH: the real gsettings, systemctl and claude talk to the session's dconf and user manager,
 // which no temp HOME isolates.
-function sandbox(opts: { db?: Db; xdg?: boolean } = {}): Box {
+function sandbox(opts: { db?: Db; xdg?: boolean; claude?: boolean } = {}): Box {
   const root = mkdtempSync(join(tmpdir(), 'maitre-setup-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home');
@@ -80,7 +85,9 @@ function sandbox(opts: { db?: Db; xdg?: boolean } = {}): Box {
   };
   fake('gsettings', FAKE_GSETTINGS, [db, join(logs, 'gsettings.log')]);
   fake('systemctl', FAKE_SYSTEMCTL, [join(logs, 'systemctl.log')]);
-  const env: NodeJS.ProcessEnv = { HOME: home, MAITRE_HOME: mh, PATH: fakes, XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', LANG: 'C.UTF-8' };
+  if (opts.claude !== false) fake('claude', FAKE_BIN, [logs, 'claude']);
+  const claudeConfig = join(root, 'claude-config');
+  const env: NodeJS.ProcessEnv = { HOME: home, MAITRE_HOME: mh, PATH: fakes, XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', LANG: 'C.UTF-8', CLAUDE_CONFIG_DIR: claudeConfig, DISABLE_AUTOUPDATER: '1' };
   if (opts.xdg !== false) {
     env.XDG_CONFIG_HOME = config;
     env.XDG_DATA_HOME = data;
@@ -99,6 +106,8 @@ function sandbox(opts: { db?: Db; xdg?: boolean } = {}): Box {
     fakes,
     db,
     env,
+    logs,
+    claudeConfig,
     run: (...args) => {
       const r = spawnSync(process.execPath, [MAITRE, 'setup', ...args], { env, encoding: 'utf8', input: '' });
       return { status: r.status, out: r.stdout + r.stderr };
@@ -136,8 +145,13 @@ const state = (b: Box) => ({ ...snapshot(b.home), ...snapshot(b.config), ...snap
 const mode = (p: string) => statSync(p).mode & 0o777;
 const read = (p: string) => readFileSync(p, 'utf8');
 
+const pluginOf = (argv: string[]) => (parseSetupArgs(argv) as { plugin?: string }).plugin;
+
 test('parseSetupArgs reads every flag and rejects bad input', () => {
-  assert.deepEqual(parseSetupArgs([]), { shortcut: '<Super>m', noShortcut: false, noService: false, yes: false, dryRun: false, uninstall: false });
+  assert.deepEqual(parseSetupArgs([]), { shortcut: '<Super>m', noShortcut: false, noService: false, yes: false, dryRun: false, uninstall: false, plugin: 'ask' });
+  assert.equal(pluginOf(['--plugin']), 'yes');
+  assert.equal(pluginOf(['--no-plugin']), 'no');
+  assert.equal(pluginOf(['--no-plugin', '--plugin']), 'yes');
   assert.deepEqual(parseSetupArgs(['--roots', '/a, /b ,', '--shortcut', '<Super><Alt>k', '--no-service', '--yes', '--dry-run']), {
     roots: ['/a', '/b'],
     shortcut: '<Super><Alt>k',
@@ -146,6 +160,7 @@ test('parseSetupArgs reads every flag and rejects bad input', () => {
     yes: true,
     dryRun: true,
     uninstall: false,
+    plugin: 'ask',
   });
   assert.equal(parseSetupArgs(['--uninstall', '--no-shortcut']).hasOwnProperty('error'), false);
   for (const bad of [['--roots'], ['--roots', ''], ['--shortcut'], ['--shortcut', 'Super+M'], ['--shortcut', "<Super>m' ; x"], ['--bogus'], ['extra']]) {
@@ -406,7 +421,7 @@ test('a foreign file at maître\'s own wrapper stops setup before anything is wr
 });
 
 test('planSetup outside GNOME prints the command to bind by hand and plans no setting', () => {
-  const probe: Probe = { read: () => undefined, sha256: () => 'x', which: (n) => `/fake/${n}`, gsettings: () => undefined };
+  const probe: Probe = { read: () => undefined, sha256: () => 'x', which: (n) => `/fake/${n}`, gsettings: () => undefined, claudePlugins: () => undefined };
   const env = { HOME: '/h', MAITRE_HOME: '/h/.maitre', PATH: '/h/.local/bin:/usr/bin', XDG_CURRENT_DESKTOP: 'KDE' };
   const actions = planSetup({ ...(parseSetupArgs(['--yes']) as Exclude<ReturnType<typeof parseSetupArgs>, { error: string }>), roots: ['/code'] }, env, probe);
   assert.equal(actions.filter((a) => a.kind === 'gset').length, 0);
@@ -432,6 +447,7 @@ test('planSetup quotes paths with blanks and leaves MAITRE_HOME out of the unit 
     sha256: () => 'x',
     which: (n) => `/fake/${n}`,
     gsettings: (args) => (args[0] === 'get' ? '@as []' : undefined),
+    claudePlugins: () => undefined,
   };
   const env = { HOME: '/home/a b', PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'GNOME' };
   const opts = parseSetupArgs(['--yes']) as Exclude<ReturnType<typeof parseSetupArgs>, { error: string }>;
@@ -500,4 +516,249 @@ test('an unreadable message tray is kept in installed.json, not taken as already
   assert.equal(again.status, 0, again.out);
   assert.equal(b.readDb()[TRAY]['toggle-message-tray'], "['<Super>v', '<Super>m']");
   assert.equal(existsSync(join(b.mh, 'installed.json')), false);
+});
+
+const pointerOf = (b: Box) => join(b.config, 'maitre', 'runtime.json');
+const claudeStdout = (b: Box, text: string) => writeFileSync(join(b.logs, 'claude.stdout'), text);
+const PLUGIN_LIST = '  maitre@maitre\n    Version: 0.1.0\n    Scope: user\n';
+const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+// `plugin list` is how setup looks; what it then runs is what the tests below compare.
+const acted = (b: Box) => b.calls('claude').filter((c) => c[1] !== 'list');
+const MARKETPLACE_ADD = ['plugin', 'marketplace', 'add', 'danielrdg/maitre'];
+const INSTALL = ['plugin', 'install', 'maitre@maitre', '--scope', 'user'];
+const LATER = 'install it later with: claude plugin marketplace add danielrdg/maitre && claude plugin install maitre@maitre --scope user';
+
+test('setup writes the runtime pointer with its hash in installed.json', () => {
+  const b = sandbox();
+  const r = b.run('--yes', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  const content = runtimeContent(process.execPath, b.mh);
+  assert.equal(read(pointerOf(b)), content);
+  assert.equal(mode(pointerOf(b)), 0o600);
+  assert.deepEqual(manifestOf(b).files.find((f) => (f as { path: string }).path === pointerOf(b)), { path: pointerOf(b), sha256: sha(content) });
+});
+
+test('a second setup rewrites its own pointer; one changed by hand is left with a note', () => {
+  const b = sandbox();
+  assert.equal(b.run('--yes', '--roots', b.code).status, 0);
+  const content = read(pointerOf(b));
+  chmodSync(pointerOf(b), 0o644);
+  const again = b.run('--yes', '--roots', b.code);
+  assert.equal(again.status, 0, again.out);
+  assert.equal(mode(pointerOf(b)), 0o600);
+  assert.equal(read(pointerOf(b)), content);
+
+  const mine = '{"v":1,"node":"/mine/node","maitreHome":"/mine"}\n';
+  writeFileSync(pointerOf(b), mine);
+  const third = b.run('--yes', '--roots', b.code);
+  assert.equal(third.status, 0, third.out);
+  assert.equal(read(pointerOf(b)), mine);
+  assert.match(third.out, new RegExp(`left ${pointerOf(b).replace(/[.]/g, '\\.')}: it was not written by maitre setup`));
+});
+
+test('a pointer that setup never wrote is left alone, and an identical one is taken as its own', () => {
+  const foreign = sandbox();
+  mkdirSync(dirname(pointerOf(foreign)), { recursive: true });
+  writeFileSync(pointerOf(foreign), '{"v":1,"node":"/mine/node","maitreHome":"/mine"}\n');
+  const r = foreign.run('--yes', '--roots', foreign.code);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(read(pointerOf(foreign)), '{"v":1,"node":"/mine/node","maitreHome":"/mine"}\n');
+  assert.match(r.out, /left .*runtime\.json: it was not written by maitre setup/);
+
+  const same = sandbox();
+  mkdirSync(dirname(pointerOf(same)), { recursive: true });
+  writeFileSync(pointerOf(same), runtimeContent(process.execPath, same.mh), { mode: 0o644 });
+  assert.equal(same.run('--yes', '--roots', same.code).status, 0);
+  assert.equal(mode(pointerOf(same)), 0o600);
+  assert.ok(manifestOf(same).files.some((f) => (f as { path: string }).path === pointerOf(same)));
+});
+
+test('--uninstall removes an unchanged pointer, keeps a changed one, and never runs claude plugin uninstall', () => {
+  const unchanged = sandbox();
+  assert.equal(unchanged.run('--yes', '--roots', unchanged.code).status, 0);
+  claudeStdout(unchanged, PLUGIN_LIST);
+  const r = unchanged.run('--uninstall');
+  assert.equal(r.status, 0, r.out);
+  assert.equal(existsSync(pointerOf(unchanged)), false);
+  assert.ok(r.out.split('\n').includes("kept maître's Claude Code plugin; remove it with: claude plugin uninstall maitre@maitre"), r.out);
+  assert.ok(unchanged.calls('claude').every((c) => c[1] === 'list'), JSON.stringify(unchanged.calls('claude')));
+
+  const changed = sandbox();
+  assert.equal(changed.run('--yes', '--roots', changed.code).status, 0);
+  writeFileSync(pointerOf(changed), '{"v":1}\n');
+  const k = changed.run('--uninstall');
+  assert.equal(k.status, 0, k.out);
+  assert.equal(read(pointerOf(changed)), '{"v":1}\n');
+  assert.match(k.out, /left .*runtime\.json: it changed since setup/);
+  assert.doesNotMatch(k.out, /claude plugin uninstall/);
+});
+
+test('--uninstall says nothing about the plugin when claude does not list it or is not installed', () => {
+  const none = sandbox();
+  assert.equal(none.run('--yes', '--roots', none.code).status, 0);
+  assert.doesNotMatch(none.run('--uninstall').out, /Claude Code plugin|claude plugin/);
+  const noClaude = sandbox({ claude: false });
+  assert.equal(noClaude.run('--yes', '--roots', noClaude.code).status, 0);
+  assert.doesNotMatch(noClaude.run('--uninstall').out, /claude plugin uninstall/);
+});
+
+test('--plugin runs marketplace add, then install at user scope', () => {
+  const b = sandbox();
+  const r = b.run('--yes', '--plugin', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(acted(b), [MARKETPLACE_ADD, INSTALL]);
+  assert.ok(r.out.split('\n').includes('run claude plugin marketplace add danielrdg/maitre'), r.out);
+});
+
+test('--yes alone never installs the plugin', () => {
+  const b = sandbox();
+  const r = b.run('--yes', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(acted(b), []);
+  assert.match(r.out, /maitre setup --plugin/);
+});
+
+test('without a terminal the plugin question is not asked and nothing is installed', () => {
+  const b = sandbox();
+  const r = b.run('--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(acted(b), []);
+  assert.doesNotMatch(r.out, /Install maître's Claude Code plugin/);
+});
+
+test('--no-plugin never asks and never installs', () => {
+  const b = sandbox();
+  const r = b.run('--no-plugin', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(acted(b), []);
+  assert.doesNotMatch(r.out, /Claude Code plugin|claude plugin/);
+});
+
+test('an installed plugin is updated on every setup', () => {
+  for (const flags of [[], ['--plugin'], ['--no-plugin']]) {
+    const b = sandbox();
+    claudeStdout(b, PLUGIN_LIST);
+    const r = b.run('--yes', '--roots', b.code, ...flags);
+    assert.equal(r.status, 0, r.out);
+    assert.deepEqual(acted(b), [['plugin', 'update', 'maitre@maitre']], flags.join(' '));
+  }
+});
+
+test('a plugin of a similar name is not the installed one', () => {
+  const b = sandbox();
+  claudeStdout(b, '  maitre@maitre-extras\n  other-maitre@maitre\n');
+  assert.equal(b.run('--yes', '--plugin', '--roots', b.code).status, 0);
+  assert.deepEqual(acted(b), [MARKETPLACE_ADD, INSTALL]);
+});
+
+test('no claude on PATH: a note with the two commands, setup still succeeds', () => {
+  const b = sandbox({ claude: false });
+  const r = b.run('--yes', '--plugin', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /claude was not found/);
+  assert.ok(r.out.includes('claude plugin marketplace add danielrdg/maitre'), r.out);
+  assert.ok(r.out.includes('claude plugin install maitre@maitre --scope user'), r.out);
+  assert.ok(existsSync(pointerOf(b)));
+  assert.equal(b.calls('claude').length, 0);
+  const none = b.run('--yes', '--no-plugin', '--roots', b.code);
+  assert.doesNotMatch(none.out, /claude/);
+});
+
+test('a failing plugin command does not fail setup', () => {
+  const b = sandbox();
+  writeFileSync(join(b.logs, 'claude.exit'), '1');
+  const r = b.run('--yes', '--plugin', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.ok(r.out.includes(`maitre: claude plugin marketplace add danielrdg/maitre failed; ${LATER}`), r.out);
+  assert.ok(r.out.includes(`maitre: claude plugin install maitre@maitre --scope user failed; ${LATER}`), r.out);
+  assert.match(r.out, /maitre: set up/);
+  assert.ok(existsSync(pointerOf(b)));
+  assert.ok(existsSync(paths(b).desktop));
+});
+
+test('a failing update does not fail setup either', () => {
+  const b = sandbox();
+  writeFileSync(join(b.fakes, 'claude'), `#!/bin/sh\n[ "$2" = update ] && exit 1\nprintf '%s' '${PLUGIN_LIST}'\n`, { mode: 0o755 });
+  const r = b.run('--yes', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /maitre: claude plugin update maitre@maitre failed; update it later with: claude plugin update maitre@maitre/);
+});
+
+test('--dry-run lists the plugin commands and writes nothing', () => {
+  const b = sandbox();
+  const before = state(b);
+  const r = b.run('--yes', '--plugin', '--roots', b.code, '--dry-run');
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(state(b), before);
+  assert.deepEqual(acted(b), []);
+  const lines = r.out.split('\n');
+  assert.ok(lines.includes(`write ${pointerOf(b)} (0600)`), r.out);
+  assert.ok(lines.includes('run claude plugin marketplace add danielrdg/maitre'), r.out);
+  assert.ok(lines.includes('run claude plugin install maitre@maitre --scope user'), r.out);
+  assert.equal(existsSync(b.claudeConfig), false);
+});
+
+test('nothing under ~/.claude or ~/.claude.json is written', () => {
+  const b = sandbox({ xdg: false });
+  const before = snapshot(b.home);
+  const r = b.run('--yes', '--plugin', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  const after = snapshot(b.home);
+  const changed = Object.keys(after).filter((k) => before[k] !== after[k]).map((k) => k.slice(b.home.length + 1));
+  assert.ok(changed.includes(join('.config', 'maitre', 'runtime.json')), changed.join('\n'));
+  for (const c of changed) {
+    assert.ok(/^(\.maitre|\.config|\.local)(\/|$)/.test(c), `unexpected write: ${c}`);
+    assert.ok(!/(^|\/)\.claude/.test(c), c);
+  }
+  assert.equal(existsSync(join(b.home, '.claude')), false);
+  assert.equal(existsSync(join(b.home, '.claude.json')), false);
+  assert.equal(existsSync(b.claudeConfig), false);
+  assert.equal(mode(join(b.home, '.config', 'maitre', 'runtime.json')), 0o600);
+});
+
+function planFor(answer: boolean | undefined, plugin: 'ask' | 'yes' | 'no', claudePlugins: string | undefined = undefined, claude = true) {
+  const probe: Probe = {
+    read: () => undefined,
+    sha256: () => undefined,
+    which: (n) => (n === 'claude' && !claude ? undefined : `/fake/${n}`),
+    gsettings: () => undefined,
+    claudePlugins: () => claudePlugins,
+  };
+  const env = { HOME: '/h', MAITRE_HOME: '/h/.maitre', PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'KDE' };
+  const opts = { ...(parseSetupArgs(['--yes']) as Exclude<ReturnType<typeof parseSetupArgs>, { error: string }>), roots: ['/code'], plugin };
+  return planSetup(opts, env, probe, answer);
+}
+
+test('planSetup installs the plugin on --plugin or a yes to the question, and on nothing else', () => {
+  const installs = (a: ReturnType<typeof planFor>) => a.filter((x) => x.kind === 'run' && x.argv[0] === 'claude');
+  const yes = installs(planFor(true, 'ask'));
+  assert.deepEqual(yes.map((a) => a.kind === 'run' && a.argv), [['claude', ...MARKETPLACE_ADD], ['claude', ...INSTALL]]);
+  for (const a of yes) assert.equal(a.kind === 'run' && a.optional, LATER);
+  assert.equal(installs(planFor(undefined, 'yes')).length, 2);
+  assert.equal(installs(planFor(true, 'yes')).length, 2);
+  assert.equal(installs(planFor(false, 'ask')).length, 0);
+  assert.equal(installs(planFor(undefined, 'ask')).length, 0);
+  assert.equal(installs(planFor(true, 'no')).length, 0);
+  assert.equal(installs(planFor(true, 'ask', PLUGIN_LIST)).length, 1);
+  const update = installs(planFor(undefined, 'no', PLUGIN_LIST));
+  assert.deepEqual(update.map((a) => a.kind === 'run' && a.argv), [['claude', 'plugin', 'update', 'maitre@maitre']]);
+  assert.equal(installs(planFor(true, 'yes', undefined, false)).length, 0);
+});
+
+const SCRIPT = ['/usr/bin/script', '/bin/script'].find((f) => existsSync(f));
+
+test('the plugin question is asked on a terminal, with the commands it runs, and only a yes installs', { skip: SCRIPT === undefined && 'script(1) is not installed' }, () => {
+  const asked = (reply: string) => {
+    const b = sandbox();
+    const command = [process.execPath, MAITRE, 'setup', '--roots', b.code, '--no-service', '--no-shortcut'].map((a) => `'${a}'`).join(' ');
+    const r = spawnSync(SCRIPT!, ['-qec', command, '/dev/null'], { env: b.env, encoding: 'utf8', input: reply });
+    return { b, out: r.stdout.replace(/\r/g, '') };
+  };
+  const q = "Install maître's Claude Code plugin? It shows every Claude Code session you start from now on in the lounge, and lets you answer its prompts there. It runs: claude plugin marketplace add danielrdg/maitre, claude plugin install maitre@maitre --scope user [y/N] ";
+  const yes = asked('y\n');
+  assert.ok(yes.out.includes(q), yes.out);
+  assert.deepEqual(acted(yes.b), [MARKETPLACE_ADD, INSTALL], yes.out);
+  const no = asked('\n');
+  assert.ok(no.out.includes(q), no.out);
+  assert.deepEqual(acted(no.b), [], no.out);
 });

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Block } from '../src/room-state.js';
-import { DecisionBoard, HOLD_MS, MAX_OPEN, STALE_MS, answerOptions, type AnswerOptions, type PollReply } from '../src/session-decisions.js';
+import { DecisionBoard, HOLD_MS, MAX_OPEN, STALE_MS, answerOptions, type AnswerOptions } from '../src/session-decisions.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const S = '0a1b2c3d-0000-4000-8000-000000000001';
@@ -237,5 +237,3 @@ test('the hook holds a poll as long as the lounge does', () => {
   assert.ok(pollMs, 'the hook declares POLL_MS as HOLD_MS plus a margin');
   assert.ok(Number(pollMs[1]!.replace(/_/g, '')) > 0, 'the hook waits longer than the lounge holds');
 });
-
-export type { PollReply };

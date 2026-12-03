@@ -604,6 +604,12 @@ const sleep = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, 
 const view = (r: Rig, session = SESSION) => r.sessions.view(session);
 const decision = (d: unknown) => ({ status: 200, json: { kind: 'decision', decision: d } });
 const GONE = { status: 200, json: { kind: 'gone' } };
+async function until(cond: () => boolean, ms = 5_000): Promise<void> {
+  for (const end = Date.now() + ms; !cond(); ) {
+    assert.ok(Date.now() < end, 'timed out');
+    await sleep(10);
+  }
+}
 const NOT_SENT = (status: number, message: string) => ({ status, json: { kind: 'error', message } });
 
 async function pending(p: Promise<unknown>, ms = 80): Promise<boolean> {
@@ -681,7 +687,7 @@ test('a prompt nobody has polled or opened for 35 s is refused, even while it is
   assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), NOT_SENT(409, MOVED));
   // the hook is alive after all: its poll opens it again
   const poll = r.poll(SESSION, prompt);
-  await sleep(30);
+  await until(() => r.board.isOpen(SESSION, prompt));
   assert.equal((await r.answer(SESSION, { prompt, choice: 'yes-once' })).status, 200);
   assert.deepEqual(await poll.done, decision({ behavior: 'allow' }));
 });
@@ -879,7 +885,7 @@ test('a poll holds for the lounge’s hold, ends with wait, and a client that le
   dying.done.catch(() => undefined);
   await sleep(60);
   dying.abort();
-  await sleep(60);
+  await sleep(250);
   const click = r.answer(SESSION, { prompt, choice: 'yes-once' });
   await sleep(50);
   assert.deepEqual(await r.poll(SESSION, prompt).done, decision({ behavior: 'allow' }), 'the decision was not spent on the connection that left');

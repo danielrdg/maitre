@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:net';
@@ -24,6 +24,7 @@ import { LiveSessions, MAX_SESSIONS, SHOW_GRACE_MS, sessionKey, type SessionsDep
 import { fakeBin } from './fake-bin.js';
 import { herdrSandbox } from './herdr-sandbox.js';
 import { CLAUDE_EXE, fakeProc, writeEntry } from './outside-fixtures.js';
+import { writeTranscript } from './transcript-fixtures.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const TOKEN = 'ab'.repeat(32);
@@ -79,7 +80,7 @@ interface Http {
   contentType?: string | null;
 }
 
-async function rig(deps: SessionsDeps = {}, holdMs = 1_000, routes: { env?: NodeJS.ProcessEnv; spawnTerminal?: SpawnTerminal } = {}): Promise<Rig> {
+async function rig(deps: SessionsDeps = {}, holdMs = 1_000, routes: { env?: NodeJS.ProcessEnv; spawnTerminal?: SpawnTerminal; transcript?: (session: string) => string | undefined } = {}): Promise<Rig> {
   const home = tmp('maitre-hook-api-');
   const registry = join(home, 'claude-sessions');
   const env = { HOME: home, MAITRE_HOME: join(home, '.maitre'), XDG_CONFIG_HOME: join(home, '.config'), CLAUDE_CONFIG_DIR: join(home, '.claude') };
@@ -107,7 +108,7 @@ async function rig(deps: SessionsDeps = {}, holdMs = 1_000, routes: { env?: Node
   });
   board.onDelivered((s, p, d) => sessions.answered(s, p, d.behavior === 'deny'));
   rooms.attach(sessions);
-  const hook = sessionRoutes({ sessions, env: { ...env, ...routes.env }, now: () => clock.t, scan: scanDeps, board, ...(routes.spawnTerminal !== undefined ? { spawnTerminal: routes.spawnTerminal } : {}) });
+  const hook = sessionRoutes({ sessions, env: { ...env, ...routes.env }, now: () => clock.t, scan: scanDeps, board, ...(routes.spawnTerminal !== undefined ? { spawnTerminal: routes.spawnTerminal } : {}), ...(routes.transcript !== undefined ? { transcript: routes.transcript } : {}) });
   const live = liveRoutes(rooms);
   const root = tmp('maitre-hook-root-');
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>x</title>');
@@ -1143,4 +1144,122 @@ test('the message and open routes validate their input and keep the server’s b
     assert.equal(await call({ origin: `http://127.0.0.1:${r.port}` }), 403, `${kind}: no x-maitre-request`);
   }
   assert.equal(p.got.join('').split('\n').filter((l) => l !== '').length, 1, 'only the one valid message reached the socket');
+});
+
+// --- GET /api/sessions/<id>/conversation
+
+const said = (who: 'user' | 'assistant', content: unknown, extra: Record<string, unknown> = {}) => ({ type: who, message: { role: who, content }, ...extra });
+const convoGet = (r: Rig, session: string, o: Http = { browser: true }) => r.http('GET', `/api/sessions/${session}/conversation`, o).done;
+const projectsOf = (r: Rig) => join(r.home, '.claude', 'projects');
+
+// A session the store knows and the registry lists live.
+async function liveSession(r: Rig, session = SESSION, pid = 301): Promise<void> {
+  r.live(session, pid);
+  assert.equal((await r.post(body({}, session))).status, 200);
+  r.scan();
+}
+
+test('conversation: a bad, unknown or not-live session id reads no transcript', async () => {
+  const reads: string[] = [];
+  const r = await rig({}, 1_000, { transcript: (s) => (reads.push(s), undefined) });
+  await liveSession(r);
+  for (const bad of ['..%2F..%2Fetc', '-rf', '%E0%A4%A', 'a%20b']) assert.equal((await convoGet(r, bad)).status, 400, bad);
+  const unknown = await convoGet(r, 'unknown-session');
+  assert.equal(unknown.status, 404);
+  assert.deepEqual(Object.keys(unknown.json as object), ['kind', 'message']);
+  assert.deepEqual(reads, [], 'nothing was looked for yet');
+  // Known to the store, but the registry no longer lists it live.
+  const gone = '0a1b2c3d-0000-4000-8000-000000000002';
+  r.live(gone, 302);
+  assert.equal((await r.post(body({}, gone))).status, 200);
+  r.procs[302] = info({ start: '999' });
+  const notLive = await convoGet(r, gone);
+  assert.equal(notLive.status, 409);
+  assert.deepEqual(notLive.json, { kind: 'error', message: 'not running' });
+  assert.deepEqual(reads, [], 'a session the registry does not list live reads nothing');
+  await convoGet(r, SESSION);
+  assert.deepEqual(reads, [SESSION], 'only a live session is looked up, by its id');
+});
+
+test('conversation: a live session answers its own transcript, with a tool line between the turns', async () => {
+  const r = await rig();
+  await liveSession(r);
+  const empty = await convoGet(r, SESSION);
+  assert.deepEqual(empty, { status: 200, json: { turns: [] } }, 'no transcript yet');
+  writeTranscript(projectsOf(r), '-w-api', SESSION, [
+    said('user', 'fix the bug'),
+    said('assistant', [{ type: 'text', text: 'reading it' }, { type: 'tool_use', name: 'Read', input: { file_path: '/w/api/a.ts' } }]),
+    said('user', [{ type: 'tool_result', content: 'secret file contents' }]),
+    said('assistant', [{ type: 'tool_use', name: 'Bash', input: { command: `echo ${'x'.repeat(200)}` } }]),
+    said('assistant', [{ type: 'text', text: 'fixed' }]),
+  ]);
+  writeTranscript(projectsOf(r), '-w-api', 'another-session', [said('user', 'not mine')]);
+  const res = await convoGet(r, SESSION);
+  assert.equal(res.status, 200);
+  const turns = (res.json as { turns: { who: string; text: string }[] }).turns;
+  assert.deepEqual(turns.map((t) => t.who), ['user', 'assistant', 'tool', 'tool', 'assistant']);
+  assert.deepEqual(turns[2], { who: 'tool', text: 'Read /w/api/a.ts' });
+  assert.ok(turns[3]!.text.startsWith('Bash echo x') && Array.from(turns[3]!.text).length <= 85);
+  assert.ok(!JSON.stringify(res.json).includes('secret file contents') && !JSON.stringify(res.json).includes('not mine'));
+});
+
+test('conversation: the same caps and filtering as a room\'s', async () => {
+  const r = await rig();
+  await liveSession(r);
+  const many = Array.from({ length: 40 }, (_, i) => said(i % 2 ? 'assistant' : 'user', `turn ${i} ${'é'.repeat(300)}`));
+  writeTranscript(projectsOf(r), '-w-api', SESSION, [
+    said('user', 'the very first ask'),
+    ...many,
+    said('user', 'a command caveat', { isMeta: true }),
+    said('assistant', 'a subagent turn', { isSidechain: true }),
+    said('assistant', [{ type: 'text', text: 'all <b>done</b>‮ here\u0007' }]),
+    said('user', `${'x'.repeat(5000)} the end`),
+  ]);
+  const res = await convoGet(r, SESSION);
+  assert.equal(res.status, 200);
+  const turns = (res.json as { turns: { who: string; text: string }[] }).turns;
+  const last = turns.at(-1)!;
+  assert.ok(last.text.startsWith('…') && last.text.endsWith(' the end') && Buffer.byteLength(last.text) <= 2048);
+  assert.deepEqual(turns.at(-2), { who: 'assistant', text: 'all <b>done</b>? here?' });
+  const total = turns.reduce((n, t) => n + Buffer.byteLength(t.text), 0);
+  assert.ok(total <= 8192 && total > 6000, `${total} bytes`);
+  assert.ok(!turns.some((t) => /first ask|caveat|subagent/.test(t.text)));
+});
+
+test('conversation: a path, a pane or a transcript sent by the client is ignored', async () => {
+  const r = await rig();
+  await liveSession(r);
+  const elsewhere = join(tmp('maitre-elsewhere-'), `${SESSION}.jsonl`);
+  writeFileSync(elsewhere, JSON.stringify(said('user', 'FROM ELSEWHERE')) + '\n');
+  writeTranscript(projectsOf(r), '-w-api', SESSION, [said('user', 'the real one')]);
+  for (const q of [`?path=${encodeURIComponent(elsewhere)}`, `?transcript=${encodeURIComponent(elsewhere)}&session=other&cwd=/etc`]) {
+    const res = await r.http('GET', `/api/sessions/${SESSION}/conversation${q}`, { browser: true }).done;
+    assert.deepEqual(res.json, { turns: [{ who: 'user', text: 'the real one' }] }, q);
+  }
+  // A transcript line cannot point the lounge at another file either: a link out of the projects folder is not read.
+  rmSync(join(projectsOf(r), '-w-api', `${SESSION}.jsonl`));
+  symlinkSync(elsewhere, join(projectsOf(r), '-w-api', `${SESSION}.jsonl`));
+  assert.deepEqual((await convoGet(r, SESSION)).json, { turns: [] });
+});
+
+test('conversation: GET only, and read like the other lounge reads (token header, or the cookie with x-maitre-request)', async () => {
+  const r = await rig();
+  await liveSession(r);
+  writeTranscript(projectsOf(r), '-w-api', SESSION, [said('user', 'hello')]);
+  const want = { turns: [{ who: 'user', text: 'hello' }] };
+  assert.deepEqual((await convoGet(r, SESSION)).json, want, 'browser');
+  assert.deepEqual((await convoGet(r, SESSION, {})).json, want, 'the token header');
+  assert.equal((await r.http('POST', `/api/sessions/${SESSION}/conversation`, { browser: true, body: {} }).done).status, 405);
+  const call = (headers: Record<string, string>) =>
+    new Promise<number>((resolve, reject) => {
+      const req = request({ host: '127.0.0.1', port: r.port, path: `/api/sessions/${SESSION}/conversation`, method: 'GET', headers: { cookie: `maitre_key_${r.port}=${TOKEN}`, ...headers } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject);
+      req.end();
+    });
+  assert.equal(await call({}), 403, 'a cookie alone');
+  assert.equal(await call({ 'x-maitre-request': '1' }), 200, 'the cookie with x-maitre-request');
+  assert.equal(await call({ origin: 'http://evil.example', 'x-maitre-request': '1' }), 403, 'another origin');
 });

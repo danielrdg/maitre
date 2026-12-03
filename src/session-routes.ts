@@ -1,10 +1,11 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { conversationTurns } from './conversation.js';
 import { HOOK_EVENTS, type HookLine } from './events.js';
 import { warnOnce } from './floors.js';
 import { checkMessage, type SpawnTerminal } from './lounge-reception.js';
 import type { LoungeAuth } from './lounge-server.js';
-import { defaultScanDeps, hostOf, liveFor, type ScanDeps } from './outside.js';
+import { defaultScanDeps, findTranscript, hostOf, liveFor, type ScanDeps } from './outside.js';
 import { message } from './pending.js';
 import { CANNOT_MESSAGE, CANNOT_OPEN, NOT_DELIVERED, NOT_RUNNING, PEER_MAY_HOLD, PEER_SENT, actionsFor, openOutside, sendPeerMessage } from './session-actions.js';
 import { PROMPT_ID, answerSession, type DecisionBoard } from './session-decisions.js';
@@ -12,6 +13,7 @@ import { HOOK_PROTOCOL } from './session-protocol.js';
 import { appendSessionLine } from './session-files.js';
 import { sessionKey, type LiveSessions } from './sessions.js';
 import { isSessionId } from './text.js';
+import { claudeProjectsDir } from './transcripts.js';
 
 export { HOOK_PROTOCOL };
 export const HOOK_BODY_MAX = 32 * 1024;
@@ -40,13 +42,15 @@ export interface SessionRouteDeps {
   scan?: Pick<ScanDeps, 'sessionsDir' | 'proc' | 'uid' | 'onlyFiles'>;
   board?: DecisionBoard;
   spawnTerminal?: SpawnTerminal;
+  // Where a session's transcript is: the registry's session id is all it is given (a test sees what is asked for).
+  transcript?: (session: string) => string | undefined;
 }
 
 const PR_URL = /https:\/\/github\.com\/[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}\/pull\/\d{1,10}(?!\d)/;
 const ELLIPSIS = '…';
 const MAX_COUNT = 100_000;
 const ASKED = new Set(['PreToolUse', 'PermissionRequest']);
-const SESSION_PATH = /^\/api\/sessions\/([^/]+)\/(answer|open|message)$/;
+const SESSION_PATH = /^\/api\/sessions\/([^/]+)\/(answer|open|message|conversation)$/;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const size = (v: unknown): number => Buffer.byteLength(JSON.stringify(v));
@@ -324,6 +328,16 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     send(res, 200, { kind: 'ok', lines: [PEER_SENT + (mayHold ? PEER_MAY_HOLD : '')] });
   }
 
+  const transcriptOf = deps.transcript ?? ((session: string) => findTranscript(claudeProjectsDir(deps.env), session));
+
+  // The session's last turns, from its own transcript: known to the store and listed live by the registry, and found
+  // from the id alone, never from a path a client sends.
+  function conversation(res: ServerResponse, session: string): void {
+    if (!deps.sessions.live(session)) return void fail(res, 404, `no session ${session}`);
+    if (liveFor(session, scan).length === 0) return void fail(res, 409, NOT_RUNNING);
+    send(res, 200, { turns: conversationTurns(sessionKey(session), transcriptOf(session), session, deps.env) });
+  }
+
   const guard = (res: ServerResponse, work: Promise<void>, what: string): void => {
     work.catch((err: unknown) => {
       warnOnce(`${what}: ${message(err)}`);
@@ -356,7 +370,11 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     }
     const sessionFor = SESSION_PATH.exec(url.pathname);
     if (sessionFor !== null && (sessionFor[2] !== 'answer' || board !== undefined)) {
-      if (req.method !== 'POST') return notAllowed(req, res, 'POST');
+      const what = sessionFor[2]!;
+      const read = what === 'conversation';
+      if (req.method !== (read ? 'GET' : 'POST')) return notAllowed(req, res, read ? 'GET' : 'POST');
+      // A session's own words: a page of the lounge asks for them, never a link or an image tag.
+      if (read && auth !== 'header' && req.headers['x-maitre-request'] !== '1') return forbidden(req, res);
       let session: string;
       try {
         session = decodeURIComponent(sessionFor[1]!);
@@ -368,7 +386,11 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
         req.resume();
         return fail(res, 400, 'invalid session id');
       }
-      const what = sessionFor[2]!;
+      if (read) {
+        req.resume();
+        guard(res, Promise.resolve().then(() => conversation(res, session)), `/api/sessions/${what}`);
+        return true;
+      }
       guard(res, what === 'answer' ? answer(req, res, board!, session) : what === 'open' ? open(req, res, session) : messageTo(req, res, session), `/api/sessions/${what}`);
       return true;
     }

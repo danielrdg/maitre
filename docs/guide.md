@@ -274,10 +274,18 @@ Rooms are sessions maître started. The sessions you start yourself, in the Clau
 - **The Claude desktop app has no button either.** The lounge cannot take you to the exact conversation in the desktop app on Linux, so its panel says to switch to the app. There is no "Open in app" button.
 - **Two live processes under one session id** (a copy resumed twice, say) make the target ambiguous, so neither the open button nor the message field is offered.
 
-**Write to the session.** A session that shows a message field (the registry names it a messaging socket of yours) takes a follow-up from the lounge. It reaches the session as a message from another session, not as you typing, and the lounge says so; it adds "it may be held for approval" for the desktop app and for a session in bypass mode.
+**Write to the session.** A session in a herdr or tmux pane, with exactly one verified pane (the one **Open in terminal** takes), shows a message field at the foot of the Conversation tab. The text is typed into that pane, so it reaches the session as your own words and can count as your answer or approval. The panel says it "arrives as if you typed it in the terminal".
 
-- **"Sent" means the line was written to the session's socket.** It does not mean the session acted on it. A message is refused while the session waits on a prompt the lounge can answer ("answer the prompt first"), and "not delivered" appears only when nothing was written.
-- **Not verified:** a second follow-up written to the same session started no turn in the one real test. It is unknown whether Claude Code dropped it as a duplicate or held it, so if two follow-ups in a row seem to do nothing, check the session.
+- **Why not the messaging socket.** Claude Code labels every line written to a session's messaging socket as a message from another session, and a session rightly refuses to take that as the user's own words (an approval, say). The lounge no longer writes to that socket.
+- **Not for the desktop app, nor a plain terminal.** They have no pane the lounge can type into: the desktop app's panel keeps the note to switch to the app, and shows no field.
+- **What is typed, and how.** In tmux the text goes to tmux's stdin (`load-buffer`), is pasted into the pane (`paste-buffer -r`), and `Enter` is pressed once. In herdr it is `herdr agent prompt`, which refuses a blocked agent itself. The text is never in a command line of tmux, and a text that starts with `-` or ends with `;` arrives intact.
+- **When it refuses, and types nothing.** Every check runs right before typing:
+  - the registry says the session is `idle` and waits for nothing, and the lounge shows no prompt for it ("the session is busy" or "waiting for an answer");
+  - tmux only: the pane is not in scroll or copy mode, and its prompt line is empty (a grey suggestion does not count, a half-typed draft does; the lounge refuses when it cannot tell, and when it sees Claude Code's vim-mode indicator);
+  - the text has no carriage return, does not start with `!` (it would run a shell command with no permission prompt), does not end with a backslash (Enter would add a line instead of sending), and does not start with `/` (a command; not offered yet, type it in the terminal), and passes the same length and hidden-character limits as a room's message;
+  - one message at a time per session: a second one is refused while the first is being confirmed.
+- **"Typed" is checked.** The lounge waits up to 6 seconds for a new user line with exactly that text in the session's transcript (typed by a person, not a message from another session) or in the plugin's `UserPromptSubmit`. It then says the session received it. If neither shows up it says "typed into the terminal, but the session has not shown it yet; check the session", and it never presses `Enter` again.
+- **Not verified.** The keystrokes were measured in a spike on throwaway sessions (see `docs/spikes/2026-12-03-follow-up-as-user.md`); this build's own tests use a fake `tmux` and a fake `herdr`, and nothing here ran against a real Claude Code pane. A draft in a herdr pane is not detected (only tmux's pane is read), and neither are custom keybindings. Between the last check and the keystrokes a prompt can still open; the confirmation catches it after the fact.
 
 **Which sessions appear.**
 
@@ -288,7 +296,7 @@ Rooms are sessions maître started. The sessions you start yourself, in the Clau
 
 **What it keeps.** The lounge writes each session's events to `$MAITRE_HOME/state/sessions/<session id>/events.jsonl` (readable only by you): the tool inputs (shell commands, file paths, snippets), questions and answers and the last assistant message, trimmed, and never your prompts. At 1 MB the file rotates to `events.jsonl.1`, and the folder of a session that is not live is removed after 24 hours with no event. Delete it by hand at any time.
 
-**The real test.** An opt-in test drives a real throwaway `claude` through all of this: an allow from the lounge, a deny with a reason, a follow-up through the messaging socket, and the two entrypoint cases (`claude -p` never reaching the lounge, a terminal session reporting `cli`). It runs on your machine only with `MAITRE_E2E_CLAUDE=1`, spends real model calls (haiku) and uses your real login, so:
+**The real test.** An opt-in test drives a real throwaway `claude` through all of this: an allow from the lounge, a deny with a reason, a follow-up refused for a session with no pane, and the two entrypoint cases (`claude -p` never reaching the lounge, a terminal session reporting `cli`). It runs on your machine only with `MAITRE_E2E_CLAUDE=1`, spends real model calls (haiku) and uses your real login, so:
 
 ```sh
 npm run build && MAITRE_E2E_CLAUDE=1 node --test dist/test/session-e2e.test.js

@@ -332,8 +332,11 @@ async function tmuxFollowRig(): Promise<{ fx: FakeTmux; r: Rig; f: OutsideSessio
   return { fx, r: rig({ PATH: fx.bin }, env), f, sock };
 }
 
+// The checks right before the paste: the buffer is loaded first (it is not the pane), then the binding and the box.
 const READ_ONLY = ['display-message', 'capture-pane'];
-const TYPING = ['display-message', 'capture-pane', 'load-buffer', 'paste-buffer', 'capture-pane'];
+const TYPING = ['load-buffer', 'display-message', 'capture-pane', 'paste-buffer', 'capture-pane', 'display-message'];
+// What reached the pane: loading a buffer, and deleting it again, do not.
+const paneSubs = (fx: FakeTmux): string[] => fx.subs().filter((x) => x !== 'load-buffer' && x !== 'delete-buffer');
 
 test('typeFollowUp on tmux: the text goes to a buffer on stdin, is pasted raw into the pane, read back, then Enter; nothing but stdin holds the text', async () => {
   const { fx, r, f, sock } = await tmuxFollowRig();
@@ -343,16 +346,17 @@ test('typeFollowUp on tmux: the text goes to a buffer on stdin, is pasted raw in
     assert.deepEqual(await typeFollowUp(f, text, r.deps), { kind: 'ok', lines: [TYPED] });
     const calls = fx.calls();
     assert.deepEqual(calls.map((c) => c.argv.slice(0, 3)), [...TYPING, 'send-keys'].map((sub) => ['-S', sock, sub]));
-    assert.deepEqual(calls[0]!.argv.slice(3), ['-p', '-t', '%3', '#{pane_in_mode} #{pane_tty} #{pane_pid}'], 'one display-message for the mode and the binding');
-    assert.deepEqual(calls[1]!.argv.slice(3), ['-p', '-e', '-t', '%3']);
-    const load = calls[2]!;
+    const load = calls[0]!;
     const buffer = load.argv[load.argv.indexOf('-b') + 1]!;
     assert.match(buffer, /^maitre-[0-9a-f]{8,}$/);
     assert.deepEqual(load.argv.slice(3), ['-b', buffer, '-']);
     assert.equal(load.stdin, text, 'the text arrives on stdin, byte for byte');
+    assert.deepEqual(calls[1]!.argv.slice(3), ['-p', '-t', '%3', '#{pane_in_mode} #{pane_tty} #{pane_pid}'], 'one display-message for the mode and the binding');
+    assert.deepEqual(calls[2]!.argv.slice(3), ['-p', '-e', '-t', '%3']);
     assert.deepEqual(calls[3]!.argv.slice(3), ['-r', '-d', '-b', buffer, '-t', '%3']);
     assert.deepEqual(calls[4]!.argv.slice(3), ['-p', '-e', '-t', '%3'], 'the box is read back before Enter');
-    assert.deepEqual(calls[5]!.argv.slice(3), ['-t', '%3', 'Enter']);
+    assert.deepEqual(calls[5]!.argv.slice(3), calls[1]!.argv.slice(3), 'the binding again, right before Enter');
+    assert.deepEqual(calls[6]!.argv.slice(3), ['-t', '%3', 'Enter']);
     for (const c of calls) assert.ok(!c.argv.some((a) => a.includes('first line') || a.includes('second line')), `no argv holds the text: ${c.argv.join(' ')}`);
     assert.ok(r.clock.t - NOW < 4_000, 'confirmed before the window ended');
   } finally {
@@ -414,6 +418,7 @@ test('typeFollowUp on tmux refuses, and sends nothing, for each check that fails
     ['claude is traced', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 't' })), TEXT, REFUSE_FOREGROUND, READ_ONLY.slice(0, 1)],
     ['another group holds the terminal', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ tpgid: 5000 })), TEXT, REFUSE_FOREGROUND, READ_ONLY.slice(0, 1)],
     ['claude unreadable', (r) => void delete r.procs[CLAUDE_PID], TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
+    ['another process under claude’s pid', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ start: '999' })), TEXT, NOT_RUNNING, READ_ONLY.slice(0, 1)],
     ['no stat fields', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: undefined })), TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
     ['a half-typed draft', (_r, fx) => fx.setScreen(box('my own half-typed')), TEXT, REFUSE_DRAFT, READ_ONLY],
     ['no input box on screen', (_r, fx) => fx.setScreen(' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n'), TEXT, REFUSE_PROMPT_UNKNOWN, READ_ONLY],
@@ -433,7 +438,8 @@ test('typeFollowUp on tmux refuses, and sends nothing, for each check that fails
     try {
       setup(r, fx, sock);
       assert.deepEqual(await typeFollowUp(f, text, r.deps), refused(message, [REFUSE_BANG, REFUSE_CR, REFUSE_BACKSLASH, REFUSE_SLASH, REFUSE_MODE_KEY, REFUSE_HIDDEN].includes(message) ? 400 : 409), name);
-      assert.deepEqual(fx.subs(), expected, `${name}: only reads, never a keystroke`);
+      assert.deepEqual(paneSubs(fx), expected, `${name}: only reads, never a keystroke`);
+      assert.equal(fx.subs().includes('load-buffer'), fx.subs().includes('delete-buffer'), `${name}: a loaded buffer is deleted`);
     } finally {
       fx.cleanup();
     }
@@ -458,7 +464,7 @@ test('typeFollowUp on tmux: the pane may run a shell that runs claude, and the w
     loop.r.procs[4000] = claudeProc({ ppid: CLAUDE_PID });
     loop.fx.setPane(PTS, 77);
     assert.deepEqual(await typeFollowUp(loop.f, TEXT, loop.r.deps), refused(REFUSE_PANE));
-    assert.deepEqual(loop.fx.subs(), ['display-message']);
+    assert.deepEqual(paneSubs(loop.fx), ['display-message']);
   } finally {
     loop.fx.cleanup();
   }
@@ -484,9 +490,9 @@ test('typeFollowUp on tmux: Enter only when the box holds exactly the text and t
     ['the box holds other text', (_r, fx) => fx.setAfterPaste(box('ok, go ahead with the second'))],
     ['a dialog replaced the box', (_r, fx) => fx.setAfterPaste(' Do you want to proceed?\n   1. Yes\n   2. No\n')],
     ['no ❯ on screen', (_r, fx) => fx.setAfterPaste(box(TEXT).replace('❯', '>'))],
-    ['the registry says waiting by now', (r, _fx, s) => void (r.registry = (n) => idleNow({ TMUX: `${s},77,0`, TMUX_PANE: '%3' }, n === 0 ? {} : { status: 'waiting', waitingFor: 'permission prompt' }))],
-    ['the registry says busy by now', (r, _fx, s) => void (r.registry = (n) => idleNow({ TMUX: `${s},77,0`, TMUX_PANE: '%3' }, n === 0 ? {} : { status: 'busy' }))],
-    ['the registry lost it by now', (r, _fx, s) => void (r.registry = (n) => (n === 0 ? idleNow({ TMUX: `${s},77,0`, TMUX_PANE: '%3' }) : undefined))],
+    ['the registry says waiting by now', (r, fx, s) => void (r.registry = () => idleNow({ TMUX: `${s},77,0`, TMUX_PANE: '%3' }, fx.subs().includes('paste-buffer') ? { status: 'waiting', waitingFor: 'permission prompt' } : {}))],
+    ['the registry says busy by now', (r, fx, s) => void (r.registry = () => idleNow({ TMUX: `${s},77,0`, TMUX_PANE: '%3' }, fx.subs().includes('paste-buffer') ? { status: 'busy' } : {}))],
+    ['the registry lost it by now', (r, fx, s) => void (r.registry = () => (fx.subs().includes('paste-buffer') ? undefined : idleNow({ TMUX: `${s},77,0`, TMUX_PANE: '%3' })))],
     ['a block arrived meanwhile', (r, fx) => void (fx.setAfterPaste(box(TEXT)), (r.deps.blocked = () => fx.subs().includes('paste-buffer')))],
   ];
   for (const [name, setup] of cases) {
@@ -494,7 +500,7 @@ test('typeFollowUp on tmux: Enter only when the box holds exactly the text and t
     try {
       setup(r, fx, sock);
       assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] }, name);
-      assert.deepEqual(fx.subs(), TYPING, `${name}: no Enter`);
+      assert.deepEqual(fx.subs(), TYPING.slice(0, -1), `${name}: no Enter`);
     } finally {
       fx.cleanup();
     }
@@ -506,6 +512,41 @@ test('typeFollowUp on tmux: Enter only when the box holds exactly the text and t
     assert.deepEqual(await typeFollowUp(wrapped.f, TEXT, wrapped.r.deps), { kind: 'ok', lines: [TYPED] }, 'a text wrapped over two lines is the same text');
   } finally {
     wrapped.fx.cleanup();
+  }
+});
+
+test('typeFollowUp on tmux: the binding is checked right before the paste and again right before Enter', async () => {
+  const stopped = claudeProc({ state: 'T' });
+  const before = await tmuxFollowRig();
+  try {
+    // Claude is suspended once the buffer is loaded: the check before the paste sees it.
+    before.r.deps.proc = { read: (pid) => (before.fx.subs().includes('load-buffer') && pid === CLAUDE_PID ? stopped : before.r.procs[pid]) };
+    assert.deepEqual(await typeFollowUp(before.f, TEXT, before.r.deps), refused(REFUSE_FOREGROUND));
+    assert.ok(!before.fx.subs().includes('paste-buffer'), 'no paste');
+    assert.ok(before.fx.subs().includes('delete-buffer'), 'the loaded buffer is deleted');
+  } finally {
+    before.fx.cleanup();
+  }
+  const after = await tmuxFollowRig();
+  try {
+    // Claude is suspended once the text is pasted: the check before Enter sees it.
+    after.r.deps.proc = { read: (pid) => (after.fx.subs().includes('paste-buffer') && pid === CLAUDE_PID ? stopped : after.r.procs[pid]) };
+    assert.deepEqual(await typeFollowUp(after.f, TEXT, after.r.deps), { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] });
+    assert.deepEqual(after.fx.subs(), TYPING, 'no Enter');
+  } finally {
+    after.fx.cleanup();
+  }
+  const moved = await tmuxFollowRig();
+  try {
+    // The pane runs something else by the time of the paste.
+    moved.r.deps.proc = { read: (pid) => moved.r.procs[pid] };
+    const pane = moved.fx;
+    const read = moved.r.deps.registry;
+    moved.r.deps.registry = () => (pane.subs().includes('capture-pane') ? undefined : read());
+    assert.deepEqual(await typeFollowUp(moved.f, TEXT, moved.r.deps), refused(NOT_RUNNING), 'the registry is read again right before the paste');
+    assert.ok(!pane.subs().includes('paste-buffer'), 'no paste');
+  } finally {
+    moved.fx.cleanup();
   }
 });
 
@@ -665,7 +706,7 @@ test('typeFollowUp on tmux: a failed load or paste types nothing; a failed Enter
   try {
     gone.fx.failOn('display-message');
     assert.deepEqual(await typeFollowUp(gone.f, TEXT, gone.r.deps), refused(NOT_RUNNING));
-    assert.deepEqual(gone.fx.subs(), ['display-message']);
+    assert.deepEqual(paneSubs(gone.fx), ['display-message']);
   } finally {
     gone.fx.cleanup();
   }
@@ -678,7 +719,7 @@ type HerdrPane = { ws: string; agent: string; echo?: boolean; afterText?: string
 const herdrState = (pane: Partial<HerdrPane> = {}) => ({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle', echo: true, ...pane } } });
 const herdrLog = (sb: { log: string }): string[][] => readFileSync(sb.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
 const herdrSubs = (sb: { log: string }): string[] => herdrLog(sb).map((a) => `${a[2]} ${a[3]}`);
-const HERDR_TYPING = ['agent get', 'pane process-info', 'pane read', 'pane send-text', 'pane read'];
+const HERDR_TYPING = ['agent get', 'pane read', 'pane process-info', 'pane send-text', 'pane read'];
 
 test('typeFollowUp on herdr: checked, typed with send-text, read back, then Enter, all in the session the socket names', async () => {
   const sb = herdrSandbox();
@@ -692,10 +733,11 @@ test('typeFollowUp on herdr: checked, typed with send-text, read back, then Ente
     assert.ok(log.every((a) => a[0] === '--session' && a[1] === 'maitre-other'), 'every call in the pane’s own session');
     assert.deepEqual(log.map((a) => a.slice(2)), [
       ['agent', 'get', 'w2:p1'],
-      ['pane', 'process-info', '--pane', 'w2:p1'],
       ['pane', 'read', 'w2:p1', '--source', 'visible', '--format', 'ansi'],
+      ['pane', 'process-info', '--pane', 'w2:p1'],
       ['pane', 'send-text', 'w2:p1', text],
       ['pane', 'read', 'w2:p1', '--source', 'visible', '--format', 'ansi'],
+      ['pane', 'process-info', '--pane', 'w2:p1'],
       ['pane', 'send-keys', 'w2:p1', 'enter'],
     ]);
   } finally {
@@ -710,12 +752,12 @@ test('typeFollowUp on herdr refuses, and types nothing, for each check that fail
       ['blocked', { agent: 'blocked' }, () => {}, REFUSE_WAITING, ['agent get']],
       ['working', { agent: 'working' }, () => {}, REFUSE_BUSY, ['agent get']],
       ['no agent', { agent: 'shell' }, () => {}, NOT_RUNNING, ['agent get', 'pane get']],
-      ['the pane runs another process', { shellPid: 999 }, (r) => void (r.procs[999] = claudeProc({ ppid: 1 })), REFUSE_PANE, ['agent get', 'pane process-info']],
-      ['the pane is on another terminal', { shellPid: 4000 }, (r) => void ((r.procs[CLAUDE_PID] = claudeProc({ ppid: 4000 })), (r.procs[4000] = claudeProc({ stdin: '/dev/pts/8' }))), REFUSE_PANE, ['agent get', 'pane process-info']],
-      ['another group in front, as herdr says', { fg: 5000 }, () => {}, REFUSE_FOREGROUND, ['agent get', 'pane process-info']],
-      ['claude stopped', undefined, (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 'T' })), REFUSE_FOREGROUND, ['agent get', 'pane process-info']],
-      ['a draft', { screen: box('half typed') }, () => {}, REFUSE_DRAFT, ['agent get', 'pane process-info', 'pane read']],
-      ['no input box', { screen: '$ \n' }, () => {}, REFUSE_PROMPT_UNKNOWN, ['agent get', 'pane process-info', 'pane read']],
+      ['the pane runs another process', { shellPid: 999 }, (r) => void (r.procs[999] = claudeProc({ ppid: 1 })), REFUSE_PANE, ['agent get', 'pane read', 'pane process-info']],
+      ['the pane is on another terminal', { shellPid: 4000 }, (r) => void ((r.procs[CLAUDE_PID] = claudeProc({ ppid: 4000 })), (r.procs[4000] = claudeProc({ stdin: '/dev/pts/8' }))), REFUSE_PANE, ['agent get', 'pane read', 'pane process-info']],
+      ['another group in front, as herdr says', { fg: 5000 }, () => {}, REFUSE_FOREGROUND, ['agent get', 'pane read', 'pane process-info']],
+      ['claude stopped', undefined, (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 'T' })), REFUSE_FOREGROUND, ['agent get', 'pane read', 'pane process-info']],
+      ['a draft', { screen: box('half typed') }, () => {}, REFUSE_DRAFT, ['agent get', 'pane read']],
+      ['no input box', { screen: '$ \n' }, () => {}, REFUSE_PROMPT_UNKNOWN, ['agent get', 'pane read']],
       ['the registry says busy', undefined, (r) => void (r.registry = idleNow(HERDR_ENV, { status: 'busy' })), REFUSE_BUSY, []],
       ['a block in the store', undefined, (r) => void (r.blocked = true), REFUSE_WAITING, []],
     ];
@@ -727,6 +769,28 @@ test('typeFollowUp on herdr refuses, and types nothing, for each check that fail
       assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), refused(message), name);
       assert.deepEqual(existsSync(sb.log) ? herdrSubs(sb) : [], expected, `${name}: reads only`);
     }
+  } finally {
+    sb.restore();
+  }
+});
+
+test('typeFollowUp on herdr: the binding is checked right before send-text and again right before Enter', async () => {
+  const sb = herdrSandbox();
+  try {
+    const stopped = claudeProc({ state: 'T' });
+    sb.setState(herdrState());
+    const r = herdrRig();
+    // Claude is suspended once the box was read: the check right before send-text sees it.
+    r.deps.proc = { read: (pid) => (existsSync(sb.log) && herdrSubs(sb).includes('pane read') && pid === CLAUDE_PID ? stopped : r.procs[pid]) };
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), refused(REFUSE_FOREGROUND));
+    assert.ok(!herdrSubs(sb).includes('pane send-text'), 'nothing typed');
+
+    sb.setState(herdrState());
+    rmSync(sb.log, { force: true });
+    const r2 = herdrRig();
+    r2.deps.proc = { read: (pid) => (existsSync(sb.log) && herdrSubs(sb).includes('pane send-text') && pid === CLAUDE_PID ? stopped : r2.procs[pid]) };
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r2.deps), { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] });
+    assert.deepEqual(herdrSubs(sb), [...HERDR_TYPING, 'pane process-info'], 'no Enter');
   } finally {
     sb.restore();
   }
@@ -792,6 +856,7 @@ test('typeFollowUp on herdr: what each error means for what was sent', async () 
     process.env.FAKE_HERDR_HANG_pane_send_keys = '1';
     assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, herdrRig().deps), { kind: 'ok', lines: [TYPED_UNCONFIRMED] }, 'an Enter killed at the timeout may have gone: it is checked');
     delete process.env.FAKE_HERDR_HANG_pane_send_keys;
+    sb.setState(herdrState());
     undo = herdrKilledOn(sb, 'process-info');
     assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, herdrRig().deps), refused(REFUSE_PROMPT_UNKNOWN), 'a check that fails types nothing');
     undo();

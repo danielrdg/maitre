@@ -315,8 +315,11 @@ async function confirmed(text: string, deps: FollowUpDeps, begin: { path: string
 // The pane holds this very Claude: its terminal is the one Claude reads from, the pane's own process is Claude or
 // one of its ancestors, and Claude is in front on that terminal, not stopped. `foreground` is the pane's foreground
 // process group as the multiplexer reports it (herdr), when it does. undefined: bound; else the refusal.
-function bindingRefusal(claude: number, pane: { tty: string | undefined; pid: number; foreground?: number }, proc: ProcReader): string | undefined {
+function bindingRefusal(f: OutsideSession, pane: { tty: string | undefined; pid: number; foreground?: number }, proc: ProcReader): string | undefined {
+  const claude = f.pid;
   const c = proc.read(claude);
+  // The pid may have been taken by another process since the registry was read.
+  if (c !== undefined && c.start !== f.procStart) return NOT_RUNNING;
   if (c?.stdin === undefined || pane.tty === undefined || !TTY.test(pane.tty) || c.stdin !== pane.tty) return REFUSE_PANE;
   let pid = claude;
   let info: ProcInfo | undefined = c;
@@ -387,32 +390,51 @@ export async function typeFollowUp(f: OutsideSession, text: string, deps: Follow
 
   const env = terminalEnv(deps.env ?? process.env);
   const { socket, pane } = target;
-  const facts = await tmuxRun(socket, ['display-message', '-p', '-t', pane, '#{pane_in_mode} #{pane_tty} #{pane_pid}'], env);
-  if (!facts.ok) return refuse(409, NOT_RUNNING);
-  const [mode, tty, panePid, ...more] = facts.stdout.trim().split(' ');
-  if (more.length > 0 || panePid === undefined || !DIGITS.test(panePid)) return refuse(409, REFUSE_PANE);
-  if (mode !== '0') return refuse(409, REFUSE_IN_MODE);
-  const unbound = bindingRefusal(f.pid, { tty, pid: Number(panePid) }, deps.proc);
-  if (unbound !== undefined) return refuse(409, unbound);
-  const screen = await tmuxRun(socket, ['capture-pane', '-p', '-e', '-t', pane], env);
-  if (!screen.ok) return refuse(409, NOT_RUNNING);
-  const notEmpty = promptRefusal(screen.stdout);
-  if (notEmpty !== undefined) return notEmpty;
+  // The pane's mode and binding, as tmux reports them now: undefined when it is this claude's, in front.
+  const tmuxRefusal = async (): Promise<string | undefined> => {
+    const facts = await tmuxRun(socket, ['display-message', '-p', '-t', pane, '#{pane_in_mode} #{pane_tty} #{pane_pid}'], env);
+    if (!facts.ok) return NOT_RUNNING;
+    const [mode, tty, panePid, ...more] = facts.stdout.trim().split(' ');
+    if (more.length > 0 || panePid === undefined || !DIGITS.test(panePid)) return REFUSE_PANE;
+    if (mode !== '0') return REFUSE_IN_MODE;
+    return bindingRefusal(f, { tty, pid: Number(panePid) }, deps.proc);
+  };
 
+  // The buffer is loaded first, so the checks that matter sit right before the paste.
   const buffer = `maitre-${randomBytes(6).toString('hex')}`;
-  const loaded = (await tmuxRun(socket, ['load-buffer', '-b', buffer, '-'], env, text)).ok;
-  const pasted = loaded ? await tmuxRun(socket, ['paste-buffer', '-r', '-d', '-b', buffer, '-t', pane], env) : undefined;
-  if (pasted?.ok !== true) {
+  if (!(await tmuxRun(socket, ['load-buffer', '-b', buffer, '-'], env, text)).ok) {
+    await tmuxRun(socket, ['delete-buffer', '-b', buffer], env);
+    return refuse(502, NOT_TYPED);
+  }
+  const notPasted = async (out: FollowUp): Promise<FollowUp> => {
+    await tmuxRun(socket, ['delete-buffer', '-b', buffer], env);
+    return out;
+  };
+  const unbound = await tmuxRefusal();
+  if (unbound !== undefined) return notPasted(refuse(409, unbound));
+  const screen = await tmuxRun(socket, ['capture-pane', '-p', '-e', '-t', pane], env);
+  if (!screen.ok) return notPasted(refuse(409, NOT_RUNNING));
+  const notEmpty = promptRefusal(screen.stdout) ?? registryRefusal(deps.registry(), f, deps.blocked());
+  if (notEmpty !== undefined) return notPasted(notEmpty);
+
+  const pasted = await tmuxRun(socket, ['paste-buffer', '-r', '-d', '-b', buffer, '-t', pane], env);
+  if (!pasted.ok) {
     await tmuxRun(socket, ['delete-buffer', '-b', buffer], env);
     // A paste killed at the timeout may have reached the pane; one that failed did not.
-    return pasted?.timedOut === true ? { kind: 'notSent', lines: [MAYBE_TYPED] } : refuse(502, NOT_TYPED);
+    return pasted.timedOut ? { kind: 'notSent', lines: [MAYBE_TYPED] } : refuse(502, NOT_TYPED);
   }
   const after = await tmuxRun(socket, ['capture-pane', '-p', '-e', '-t', pane], env);
-  if (!after.ok || !readyForEnter(after.stdout, text, deps, f)) return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
+  if (!after.ok || !readyForEnter(after.stdout, text, deps, f) || (await tmuxRefusal()) !== undefined) return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
   const enter = await tmuxRun(socket, ['send-keys', '-t', pane, 'Enter'], env);
   // Only an Enter killed at the timeout may have gone through.
   if (!enter.ok && !enter.timedOut) return { kind: 'notSent', lines: [NOT_SUBMITTED] };
   return confirm();
+}
+
+// The herdr pane's binding, as `pane process-info` reports it now (its tty read from the pane process's stdin).
+async function herdrBinding(f: OutsideSession, pane: string, env: NodeJS.ProcessEnv, proc: ProcReader): Promise<string | undefined> {
+  const p = await paneProcess(pane, env);
+  return bindingRefusal(f, { tty: proc.read(p.shellPid)?.stdin, pid: p.shellPid, foreground: p.foreground }, proc);
 }
 
 // herdr: the same steps as tmux, through the session the pane lives in. `pane process-info` gives the pane's
@@ -426,11 +448,11 @@ async function herdrFollowUp(f: OutsideSession, target: { pane: string; session:
     if (agent.status === 'blocked') return refuse(409, REFUSE_WAITING);
     if (agent.status === 'working') return refuse(409, REFUSE_BUSY);
     if (agent.status !== 'idle') return refuse(409, NOT_RUNNING);
-    const proc = await paneProcess(pane, env);
-    const unbound = bindingRefusal(f.pid, { tty: deps.proc.read(proc.shellPid)?.stdin, pid: proc.shellPid, foreground: proc.foreground }, deps.proc);
-    if (unbound !== undefined) return refuse(409, unbound);
-    const notEmpty = promptRefusal(await readPane(pane, undefined, { ansi: true, env }));
+    const notEmpty = promptRefusal(await readPane(pane, undefined, { ansi: true, env })) ?? registryRefusal(deps.registry(), f, deps.blocked());
     if (notEmpty !== undefined) return notEmpty;
+    // Right before send-text: the pane still runs this claude, in front.
+    const unbound = await herdrBinding(f, pane, env, deps.proc);
+    if (unbound !== undefined) return refuse(409, unbound);
   } catch (err) {
     if (!(err instanceof HerdrError)) throw err;
     return refuse(409, err.code === 'pane_not_found' || err.code === 'agent_not_found' ? NOT_RUNNING : REFUSE_PROMPT_UNKNOWN);
@@ -451,6 +473,11 @@ async function herdrFollowUp(f: OutsideSession, target: { pane: string; session:
     return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
   }
   if (!readyForEnter(screen, text, deps, f)) return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
+  try {
+    if ((await herdrBinding(f, pane, env, deps.proc)) !== undefined) return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
+  } catch {
+    return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
+  }
   try {
     await paneEnter(pane, env);
   } catch (err) {

@@ -1076,7 +1076,8 @@ after(() => {
 });
 
 const humanLine = (text: string): string => JSON.stringify({ type: 'user', origin: { kind: 'human' }, promptSource: 'typed', message: { role: 'user', content: text } }) + '\n';
-const keystrokes = (fx: FakeTmux): string[] => fx.subs().filter((s) => ['load-buffer', 'paste-buffer', 'send-keys'].includes(s));
+// What reached the pane: a loaded buffer (deleted again on a refusal) is not.
+const keystrokes = (fx: FakeTmux): string[] => fx.subs().filter((s) => ['paste-buffer', 'send-keys'].includes(s));
 
 test('message types the text into the session’s own tmux pane and says the session received it', async () => {
   const t = await typing();
@@ -1084,15 +1085,16 @@ test('message types the text into the session’s own tmux pane and says the ses
   assert.deepEqual(await messagePost(t.r, SESSION, { text: SIGN_OFF }), { status: 200, json: { kind: 'ok', lines: [TYPED] } });
   const calls = t.fx.calls();
   assert.deepEqual(calls.map((c) => c.argv.slice(0, 3)), [
+    ['-S', t.sock, 'load-buffer'],
     ['-S', t.sock, 'display-message'],
     ['-S', t.sock, 'capture-pane'],
-    ['-S', t.sock, 'load-buffer'],
     ['-S', t.sock, 'paste-buffer'],
     ['-S', t.sock, 'capture-pane'],
+    ['-S', t.sock, 'display-message'],
     ['-S', t.sock, 'send-keys'],
   ]);
-  assert.equal(calls[2]!.stdin, SIGN_OFF);
-  assert.deepEqual(calls[5]!.argv.slice(3), ['-t', '%3', 'Enter']);
+  assert.equal(calls[0]!.stdin, SIGN_OFF);
+  assert.deepEqual(calls[6]!.argv.slice(3), ['-t', '%3', 'Enter']);
   assert.ok(!calls.some((c) => c.argv.some((a) => a.includes('go ahead'))), 'the text is in no argv');
 });
 
@@ -1103,7 +1105,7 @@ test('message is confirmed by the transcript alone: a UserPromptSubmit (which ca
 
   const quiet = await typing({ session: '0a1b2c3d-0000-4000-8000-000000000002', pid: 502 });
   assert.deepEqual(await messagePost(quiet.r, '0a1b2c3d-0000-4000-8000-000000000002', { text: SIGN_OFF }), { status: 200, json: { kind: 'ok', lines: [TYPED_UNCONFIRMED] } });
-  assert.deepEqual(keystrokes(quiet.fx), ['load-buffer', 'paste-buffer', 'send-keys'], 'Enter was pressed once');
+  assert.deepEqual(keystrokes(quiet.fx), ['paste-buffer', 'send-keys'], 'Enter was pressed once');
 });
 
 test('message refuses with 409 and types nothing while the session is busy, waits on you, or shows a block', async () => {

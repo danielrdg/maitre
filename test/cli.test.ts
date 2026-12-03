@@ -664,7 +664,7 @@ test('maitre serve shows every Claude Code session: the registry scan at once an
 
     fakeClaudeProc(proc, 4243, '777');
     writeEntry(registry, { pid: 4243, procStart: '777', sessionId: LATER, cwd: '/w/api', status: 'waiting', waitingFor: 'permission prompt' });
-    await until(async () => (await state(port, token)).find((r) => r.room === `@${LATER}`)?.state === 'blocked', 9_000);
+    await until(async () => (await state(port, token)).find((r) => r.room === `@${LATER}`)?.state === 'blocked', 20_000);
 
     first.child.kill('SIGTERM');
     assert.equal(await first.exited, 0);

@@ -380,7 +380,9 @@ test('a session never seen in the registry leaves after 30 quiet minutes, never 
   r.store.scanned(scan([]));
   assert.equal(r.store.view('s-a'), undefined, '30 min: leaves');
   assert.equal(exits(r).filter((s) => s.session === 's-a').length, 1);
-  assert.equal(r.store.view('s-b')?.state, 'blocked', 'blocked: stays');
+  r.clock.t = t0 + NO_REGISTRY_MS + 1_000;
+  r.store.scanned(scan([]));
+  assert.equal(r.store.view('s-b')?.state, 'blocked', 'blocked: stays, though quiet for over 30 minutes');
   assert.ok(r.store.view('s-c'), 'a line since keeps it');
   r.feed('s-b', 'PostToolUse', { tool: 'Bash', tool_use_id: 'nope' });
   r.clock.t += NO_REGISTRY_MS;

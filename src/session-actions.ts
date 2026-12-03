@@ -203,8 +203,9 @@ const CONFIRM_MS = 6_000;
 const POLL_MS = 250;
 const TRANSCRIPT_READ_MAX = 4 * 1024 * 1024;
 const VIM_MODE = /-- (INSERT|NORMAL|VISUAL)/;
-// herdr errors after which the text may have been typed all the same: it is looked for in the transcript.
-const MAY_HAVE_TYPED = new Set(['timeout', 'agent_prompt_stalled', 'bad_response', 'exec_failed']);
+// herdr errors that come before anything is sent. Any other (its --timeout fires on a long turn, and its code was
+// not measured) may come after the typing: the text is looked for in the transcript, never called "not typed".
+const NOTHING_SENT = new Set(['bad_target']);
 
 const refuse = (status: number, message: string): FollowUp => ({ kind: 'refused', status, message });
 
@@ -309,7 +310,7 @@ export async function typeFollowUp(f: OutsideSession, text: string, deps: Follow
       if (!(err instanceof HerdrError)) throw err;
       if (err.code === 'agent_blocked') return refuse(409, REFUSE_WAITING);
       if (err.code === 'agent_not_found' || err.code === 'pane_not_found') return refuse(409, NOT_RUNNING);
-      if (!MAY_HAVE_TYPED.has(err.code) || err.message.endsWith('not found on PATH')) return refuse(502, NOT_TYPED);
+      if (NOTHING_SENT.has(err.code) || err.message.endsWith('not found on PATH')) return refuse(502, NOT_TYPED);
     }
     return { kind: 'ok', lines: [(await confirmed(text, deps, begin)) ? TYPED : TYPED_UNCONFIRMED] };
   }

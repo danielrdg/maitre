@@ -586,7 +586,7 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
     - A question answered through maître's own hook on a real Claude: the end-to-end test answers permissions only, and questions were answered only in the spike, with a throwaway hook.
     - An "Open in app" for the desktop app (none ships).
     - IDE sessions, and macOS.
-    - **The owner's check with real desktop-app sessions and a herdr room at once**, which is the last step of M6: the install through `./setup --plugin`, the figures per session (including a plain terminal `claude`, outside herdr and tmux), an allow, a deny and a question, the card closing when the session is answered in the app, two follow-ups in a row with different texts to one session, a try of the candidate "Open in app" URL by hand (Ruling 17; no button ships), and the lounge stopped with the sessions unaffected.
+    - **The owner's check with real desktop-app sessions and a herdr room at once**, which is the last step of M6: the install through `./setup --plugin`, the figures per session (including a plain terminal `claude`, outside herdr and tmux), an allow, a deny and a question, the card closing when the session is answered in the app, a follow-up typed into a real tmux pane and a real herdr pane (it arrives with `origin.kind: "human"`, and the refusals hold), a try of the candidate "Open in app" URL by hand (Ruling 17; no button ships), and the lounge stopped with the sessions unaffected.
 
 ## 7. Milestones
 

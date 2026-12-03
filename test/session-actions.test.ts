@@ -597,6 +597,18 @@ test('typeFollowUp on herdr: a timeout may have typed it, so it is checked; a mi
   } finally {
     late.restore();
   }
+  const odd = herdrThatAnswers('a_code_nobody_measured');
+  try {
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, rig({}).deps), { kind: 'ok', lines: [TYPED_UNCONFIRMED] }, 'an unknown error may have come after the typing: it is checked, never called "not typed"');
+  } finally {
+    odd.restore();
+  }
+  const gone = herdrThatAnswers('pane_not_found');
+  try {
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, rig({}).deps), refused(NOT_RUNNING));
+  } finally {
+    gone.restore();
+  }
   const none = herdrThatAnswers('agent_not_found');
   try {
     assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, rig({}).deps), refused(NOT_RUNNING));

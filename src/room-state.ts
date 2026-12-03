@@ -33,6 +33,10 @@ export interface Block {
   hidden?: true;
   // A session's prompt: the id the lounge issued for it, copied from the PermissionRequest line.
   promptId?: string;
+  // A session's Bash prompt whose input holds only command, description and timeout, whole: its command.
+  command?: string;
+  // A session's Bash prompt that asks to run outside the sandbox.
+  sandboxOff?: true;
 }
 
 // Joiners and variation selectors: kept between emoji, yet a joiner that forms no known emoji draws as the two alone.
@@ -234,13 +238,62 @@ function inputText(tool: string, input: unknown): string | undefined {
 // What a permission would run, in full up to INPUT_MAX. The hook sends an input it could not keep whole
 // as a plain string, or with input_truncated.
 function blockInput(tool: string, ev: HookLine): { input: string; truncated: boolean } {
-  const raw = safeBody(inputText(tool, ev.input) ?? json(ev.input));
+  return cappedInput(inputText(tool, ev.input) ?? json(ev.input), ev);
+}
+
+function cappedInput(text: string, ev: HookLine): { input: string; truncated: boolean } {
+  const raw = safeBody(text);
   let input = raw;
   if (raw.length > INPUT_MAX) {
     input = raw.slice(0, INPUT_MAX);
     if (/[\ud800-\udbff]$/.test(input)) input = input.slice(0, -1);
   }
   return { input, truncated: input !== raw || ev.input_truncated === true || typeof ev.input === 'string' };
+}
+
+const valueText = (v: unknown): string => (typeof v === 'string' ? v : json(v));
+
+// Every key of the input: the ones inputText draws, then each other one as its own labelled part.
+function fullInputText(tool: string, input: unknown): string | undefined {
+  if (!isObject(input)) return undefined;
+  let parts: Part[];
+  let drawn: string[];
+  if (tool === 'Bash') {
+    parts = [['command', field(input, 'command')]];
+    drawn = ['command'];
+  } else if (tool === 'Edit') {
+    parts = [['file_path', field(input, 'file_path')], ...editParts(input, '')];
+    drawn = ['file_path', 'old_string', 'new_string', ...(input.replace_all === true ? ['replace_all'] : [])];
+  } else if (tool === 'MultiEdit') {
+    const edits = Array.isArray(input.edits) ? input.edits : [];
+    if (edits.length === 0) return undefined;
+    parts = [['file_path', field(input, 'file_path')], ...edits.flatMap((e, i) => editParts(e, `edit ${i + 1} `))];
+    drawn = ['file_path', 'edits'];
+  } else if (tool === 'Write') {
+    parts = [['file_path', field(input, 'file_path')], ['content', field(input, 'content')]];
+    drawn = ['file_path', 'content'];
+  } else return undefined;
+  const rest = Object.keys(input).filter((k) => !drawn.includes(k));
+  if (tool === 'Bash' && rest.length === 0) return field(input, 'command');
+  return labelled([...parts, ...rest.map((k): Part => [k, valueText(input[k])])]);
+}
+
+const PLAIN_BASH = new Set(['command', 'description', 'timeout']);
+
+// A session's permission is answered from what its card shows, so the card shows every key of the input, and the
+// facts the answer rules read are taken from the raw input here. Rooms keep blockInput: their answer is matched on screen.
+export function sessionPrompt(block: Block, ev: HookLine): Block {
+  if (block.kind !== 'permission') return block;
+  const out: Block = { ...block };
+  const text = fullInputText(block.tool, ev.input);
+  if (text !== undefined) Object.assign(out, cappedInput(text, ev));
+  const input = ev.input;
+  if (block.tool === 'Bash' && isObject(input)) {
+    if (input.dangerouslyDisableSandbox === true) out.sandboxOff = true;
+    const command = field(input, 'command');
+    if (out.truncated !== true && command !== undefined && Object.keys(input).every((k) => PLAIN_BASH.has(k))) out.command = command;
+  }
+  return out;
 }
 
 function shortInput(input: unknown): string {

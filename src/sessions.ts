@@ -6,7 +6,7 @@ import { findTranscript, type OutsideScan, type OutsideSession } from './outside
 import { transcriptStamp, transcriptTurns } from './minutes.js';
 import { message, shownText } from './pending.js';
 import { readIndex } from './projects.js';
-import { dropBlock, modelKey, reduce, shownBlock, type Block, type LiveState, type OutsideInfo, type RoomState } from './room-state.js';
+import { dropBlock, modelKey, reduce, sessionPrompt, shownBlock, type Block, type LiveState, type OutsideInfo, type RoomState } from './room-state.js';
 import { placeFor, type Place } from './session-place.js';
 import { isSessionId, safeBody } from './text.js';
 import { claudeProjectsDir } from './transcripts.js';
@@ -157,6 +157,7 @@ export class LiveSessions {
     const prev = e.reduced;
     // Only a maître line leaves a state undefined, and those were refused above.
     const next = reduce(prev, { ...line, room: sessionKey(session) })!;
+    if (line.event === 'PermissionRequest' && next.block !== undefined && next.block !== prev?.block) next.block = sessionPrompt(next.block, line);
     e.reduced = next;
     this.blockMoved(e, prev?.block, next.block);
     if (next.state === 'exit') {

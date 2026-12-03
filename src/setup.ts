@@ -57,6 +57,8 @@ export interface Probe {
   which(name: string): string | undefined;
   gsettings(args: string[]): string | undefined;
   claudePlugins(): string | undefined;
+  // Owner and mode, following links as the hook does; undefined when there is no file.
+  stat?(path: string): { uid: number; mode: number } | undefined;
 }
 
 interface FileEntry {
@@ -378,7 +380,11 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
   const pointer = runtimeContent(process.execPath, p.mh);
   const current = probe.sha256(p.pointer);
   const mine = current === undefined || current === sha256Of(pointer) || manifest.files.some((f) => f.path === p.pointer && f.sha256 === current);
-  actions.push(mine ? { kind: 'write', path: p.pointer, mode: 0o600, content: pointer, hash: true } : left(p.pointer, 'remove it and run setup again to refresh it'));
+  const st = probe.stat?.(p.pointer);
+  const uid = process.getuid?.();
+  if (st !== undefined && uid !== undefined && (st.uid !== uid || (st.mode & 0o022) !== 0)) {
+    actions.push({ kind: 'note', text: `left ${p.pointer}: another user owns it or may write it, so the plugin's hook refuses it; remove it and run setup again` });
+  } else actions.push(mine ? { kind: 'write', path: p.pointer, mode: 0o600, content: pointer, hash: true } : left(p.pointer, 'remove it and run setup again to refresh it'));
   actions.push(...planPlugin(opts, probe, answer));
   return actions;
 }
@@ -508,6 +514,15 @@ export function systemProbe(env: NodeJS.ProcessEnv): Probe {
       return b === undefined ? undefined : createHash('sha256').update(b).digest('hex');
     },
     which: (name) => findBinary(name, env),
+    stat: (path) => {
+      try {
+        const st = statSync(path);
+        return { uid: st.uid, mode: st.mode };
+      } catch (err) {
+        if (errCode(err) === 'ENOENT' || errCode(err) === 'ENOTDIR') return undefined;
+        throw err;
+      }
+    },
     claudePlugins: () => {
       if (listed === undefined) {
         const bin = findBinary('claude', env);

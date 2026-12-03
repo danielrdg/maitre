@@ -572,7 +572,7 @@ test('a pointer setup wrote for another home is refreshed by its manifest hash, 
 test('a pointer that setup never wrote is left alone, and an identical one is taken as its own', () => {
   const foreign = sandbox();
   mkdirSync(dirname(pointerOf(foreign)), { recursive: true });
-  writeFileSync(pointerOf(foreign), '{"v":1,"node":"/mine/node","maitreHome":"/mine"}\n');
+  writeFileSync(pointerOf(foreign), '{"v":1,"node":"/mine/node","maitreHome":"/mine"}\n', { mode: 0o600 });
   const r = foreign.run('--yes', '--roots', foreign.code);
   assert.equal(r.status, 0, r.out);
   assert.equal(read(pointerOf(foreign)), '{"v":1,"node":"/mine/node","maitreHome":"/mine"}\n');
@@ -584,6 +584,33 @@ test('a pointer that setup never wrote is left alone, and an identical one is ta
   assert.equal(same.run('--yes', '--roots', same.code).status, 0);
   assert.equal(mode(pointerOf(same)), 0o600);
   assert.ok(manifestOf(same).files.some((f) => (f as { path: string }).path === pointerOf(same)));
+});
+
+test('a pointer that group or others may write is left with a note, never rewritten', () => {
+  const b = sandbox();
+  mkdirSync(dirname(pointerOf(b)), { recursive: true });
+  writeFileSync(pointerOf(b), runtimeContent(process.execPath, b.mh));
+  chmodSync(pointerOf(b), 0o664);
+  const r = b.run('--yes', '--no-plugin', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.equal(mode(pointerOf(b)), 0o664, 'untouched');
+  assert.match(r.out, /left .*runtime\.json: another user owns it or may write it/);
+});
+
+test("a pointer another user owns is left with a note (the probe's owner)", () => {
+  const probe: Probe = {
+    read: () => undefined,
+    sha256: () => undefined,
+    which: (n) => `/fake/${n}`,
+    gsettings: () => undefined,
+    claudePlugins: () => undefined,
+    stat: (path) => (path.endsWith('runtime.json') ? { uid: (process.getuid?.() ?? 0) + 1, mode: 0o100600 } : undefined),
+  };
+  const env = { HOME: '/h', MAITRE_HOME: '/h/.maitre', PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'KDE' };
+  const opts = { ...(parseSetupArgs(['--yes']) as Exclude<ReturnType<typeof parseSetupArgs>, { error: string }>), plugin: 'no' as const };
+  const actions = planSetup(opts, env, probe);
+  assert.ok(!actions.some((a) => a.kind === 'write' && a.path.endsWith('runtime.json')));
+  assert.ok(actions.some((a) => a.kind === 'note' && /runtime\.json: another user owns it or may write it/.test(a.text)));
 });
 
 test('--uninstall removes an unchanged pointer, keeps a changed one, and never runs claude plugin uninstall', () => {

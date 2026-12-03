@@ -665,6 +665,8 @@ export async function main(argv: string[]): Promise<void> {
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  // A closed terminal sends SIGHUP: without a handler the lounge dies holding lounge.json's pid.
+  process.on('SIGHUP', stop);
   if (args.cmd === 'serve') {
     console.log(`maitre serve: http://127.0.0.1:${server.port}/`);
   } else {

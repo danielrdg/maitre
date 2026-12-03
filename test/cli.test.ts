@@ -341,6 +341,23 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
   }
 });
 
+test('maitre serve releases lounge.json on SIGHUP', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-serve-'));
+  const s = run(home, ['serve', '--port', '0'], { HOME: home, XDG_CONFIG_HOME: join(home, 'cfg') });
+  try {
+    await s.line(/maitre serve: \S+:(\d+)\S*\n/);
+    const info = readInfo(home);
+    assert.equal(info.pid, s.child.pid);
+    s.child.kill('SIGHUP');
+    assert.equal(await s.exited, 0);
+    assert.deepEqual(readInfo(home), { ...info, pid: 0 });
+  } finally {
+    s.child.kill('SIGTERM');
+    await s.exited;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('maitre serve takes over after a crashed owner and keeps its token', async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-serve-'));
   const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);

@@ -2,9 +2,11 @@
 // and on a PermissionRequest waits for the answer the user gives there. It must never break or slow the session:
 // every failure is a silent exit 0, and nothing leaves the machine except to a lounge that proved itself.
 // Plain ESM; imports only files inside plugin/.
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { isAbsolute, join } from 'node:path';
+import { readPrivateJson } from './files.mjs';
 import { CAP, isObject, str, trimEvent } from './trim.mjs';
 
 const PROTOCOL = 1;
@@ -26,13 +28,9 @@ export function pointerPath(env) {
   return join(cfg, 'maitre', 'runtime.json');
 }
 
-function readJson(file) {
-  return JSON.parse(readFileSync(file, 'utf8'));
-}
-
 // The same checks as readLoungeInfo in src/lounge-file.ts (a test pins them), and a port, pid and process that can answer.
 function loungeInfo(maitreHome) {
-  const raw = readJson(join(maitreHome, 'lounge.json'));
+  const raw = readPrivateJson(join(maitreHome, 'lounge.json'));
   if (!isObject(raw)) return undefined;
   const { port, token, pid } = raw;
   if (!Number.isInteger(port) || port < 0 || port > 65535) return undefined;
@@ -93,6 +91,11 @@ function outputFor(p, decision) {
   return out && { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: out } };
 }
 
+function proves(proof, token, nonce) {
+  if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) return false;
+  return timingSafeEqual(Buffer.from(proof, 'hex'), createHmac('sha256', token).update(nonce).digest());
+}
+
 function say(out) {
   process.stdout.write(JSON.stringify(out), () => process.exit(0));
 }
@@ -118,14 +121,16 @@ async function main() {
   const p = JSON.parse(raw);
   if (!isObject(p) || typeof p.hook_event_name !== 'string' || typeof p.session_id !== 'string' || p.session_id === '' || str(p.session_id, CAP.id) !== p.session_id) return undefined;
 
-  const pointer = readJson(pointerPath(process.env));
+  const pointer = readPrivateJson(pointerPath(process.env));
   if (!isObject(pointer) || pointer.v !== POINTER_V || typeof pointer.maitreHome !== 'string' || !isAbsolute(pointer.maitreHome)) return undefined;
   const info = loungeInfo(pointer.maitreHome);
   if (!info) return undefined;
 
+  // Whoever holds the port proves it knows the token before anything carrying the token or the payload is sent.
   const budget = Date.now() + POST_MS;
-  const ping = await call(info.port, '/api/ping', budget - Date.now());
-  if (ping.status !== 200 || !isObject(ping.json) || ping.json.app !== 'maitre' || ping.json.pid !== info.pid) return undefined;
+  const nonce = randomBytes(16).toString('hex');
+  const ping = await call(info.port, `/api/ping?nonce=${nonce}`, budget - Date.now());
+  if (ping.status !== 200 || !isObject(ping.json) || ping.json.app !== 'maitre' || ping.json.pid !== info.pid || !proves(ping.json.proof, info.token, nonce)) return undefined;
 
   const { prompt: _prompt, ...line } = trimEvent(p);
   line.cwd = str(p.cwd, CAP.path);

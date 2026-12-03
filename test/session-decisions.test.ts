@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Block } from '../src/room-state.js';
-import { DecisionBoard, HOLD_MS, MAX_OPEN, STALE_MS, answerOptions, type AnswerOptions } from '../src/session-decisions.js';
+import { DecisionBoard, HOLD_MS, MAX_OPEN, STALE_MS, BOX_LINES, answerOptions, type AnswerOptions } from '../src/session-decisions.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const S = '0a1b2c3d-0000-4000-8000-000000000001';
@@ -232,6 +232,14 @@ const CASES = JSON.parse(readFileSync(`${ROOT}test/fixtures/answer-options-cases
 test('answerOptions matches every shared case', () => {
   assert.ok(CASES.length >= 10);
   for (const c of CASES) assert.deepEqual(answerOptions(c.block), c.options, c.name);
+});
+
+test("the panel's input-box height matches BOX_LINES", () => {
+  const src = readFileSync(`${ROOT}lounge/js/panel.js`, 'utf8');
+  const m = /const BOX_LINES = (\d+);/.exec(src);
+  assert.ok(m, 'panel.js declares BOX_LINES');
+  assert.equal(Number(m[1]), BOX_LINES);
+  assert.match(readFileSync(`${ROOT}lounge/style.css`, 'utf8'), new RegExp(`\\.stuck \\.input \\{[^}]*max-height: max\\(${BOX_LINES}lh`));
 });
 
 test('the hook holds a poll as long as the lounge does', () => {

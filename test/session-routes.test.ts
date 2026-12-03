@@ -919,8 +919,8 @@ test('the plugin hook and the lounge agree end to end', async () => {
   const box = tmp('maitre-hook-e2e-');
   mkdirSync(join(box, 'cfg', 'maitre'), { recursive: true });
   mkdirSync(r.env.MAITRE_HOME!, { recursive: true });
-  writeFileSync(join(box, 'cfg', 'maitre', 'runtime.json'), JSON.stringify({ v: 1, node: process.execPath, maitreHome: r.env.MAITRE_HOME }, null, 2) + '\n');
-  writeFileSync(join(r.env.MAITRE_HOME!, 'lounge.json'), JSON.stringify({ port: r.port, token: TOKEN, pid: process.pid }));
+  writeFileSync(join(box, 'cfg', 'maitre', 'runtime.json'), JSON.stringify({ v: 1, node: process.execPath, maitreHome: r.env.MAITRE_HOME }, null, 2) + '\n', { mode: 0o600 });
+  writeFileSync(join(r.env.MAITRE_HOME!, 'lounge.json'), JSON.stringify({ port: r.port, token: TOKEN, pid: process.pid }), { mode: 0o600 });
   const child = spawn('sh', [join(ROOT, 'plugin', 'hooks', 'run.sh')], {
     cwd: box,
     env: { PATH: process.env.PATH ?? '', HOME: box, XDG_CONFIG_HOME: join(box, 'cfg'), CLAUDE_CODE_ENTRYPOINT: 'cli' },

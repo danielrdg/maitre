@@ -110,7 +110,15 @@ function describe(block: Block, registered: boolean, send: Shown['send']): Shown
   return { body, send, choices };
 }
 
-// Buttons for a session's prompt come from answerOptions alone; this only turns them into notification actions.
+// A notification approves only what its body shows in full: a one-line Bash command with nothing else that changes
+// what runs (the reducer sets `command` only then), whole within the body.
+function shownWhole(block: Block): boolean {
+  if (block.tool !== 'Bash' || block.command === undefined || block.sandboxOff === true || block.truncated === true) return false;
+  const text = `Bash: ${block.command}`;
+  return block.detail === block.command && !/[\r\n]/.test(block.command) && shownText(flat(text), BODY_MAX) === text;
+}
+
+// Buttons for a session's prompt come from answerOptions, and yes only when shownWhole; this turns them into notification actions.
 function describeSession(r: RoomState, block: Block, send: Shown['send'] | undefined): Shown {
   const qs = block.questions ?? [];
   const body = bodyText(
@@ -127,7 +135,7 @@ function describeSession(r: RoomState, block: Block, send: Shown['send'] | undef
   if (prompt !== undefined && r.outside?.plugin === true && send !== undefined) {
     const options = answerOptions(block);
     if (options.kind === 'permission') {
-      if (options.choices.includes('yes-once')) choices.set('yes', { label: 'Yes, this time', answer: { prompt, choice: 'yes-once' } });
+      if (options.choices.includes('yes-once') && shownWhole(block)) choices.set('yes', { label: 'Yes, this time', answer: { prompt, choice: 'yes-once' } });
       if (options.choices.includes('no')) choices.set('no', { label: 'No', answer: { prompt, choice: 'no' } });
     } else if (options.kind === 'question') {
       // Two options whose clipped buttons read the same cannot be told apart: neither is offered.

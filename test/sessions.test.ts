@@ -748,3 +748,22 @@ test('takes mirrors every drop apply makes, with no side effect, and apply says 
   assert.equal(r.store.apply(r.line('s3', 'SessionStart')), false);
   assert.equal(r.store.takes(r.line('fill-0', 'Stop')), true, 'a session already held is always taken');
 });
+
+test("a session prompt's card shows every key of its input, and the facts the answer rules read", () => {
+  const r = rig({ openPrompt: () => true });
+  ask(r, 's-a', { input: { command: 'ls', description: 'List', dangerouslyDisableSandbox: true } });
+  const bash = r.store.view('s-a')!.block!;
+  assert.equal(bash.input, 'command:\n│ ls\n\ndescription:\n│ List\n\ndangerouslyDisableSandbox:\n│ true');
+  assert.equal(bash.sandboxOff, true);
+  assert.equal(bash.command, undefined, 'a key that changes what runs: no plain command');
+  ask(r, 's-b', { tool: 'Edit', input: { file_path: '/w/a.ts', old_string: 'a', new_string: 'b' } });
+  const edit = r.store.view('s-b')!.block!;
+  assert.ok(edit.input!.startsWith('file_path:\n│ /w/a.ts\n\nold_string:'), edit.input);
+  ask(r, 's-c', { input: { command: 'npm test', description: 'Run', timeout: 5 } });
+  const plain = r.store.view('s-c')!.block!;
+  assert.equal(plain.command, 'npm test');
+  assert.equal(plain.sandboxOff, undefined);
+  assert.ok(plain.input!.includes('timeout:\n│ 5'), plain.input);
+  ask(r, 's-d', { input: { command: 'ls' } });
+  assert.equal(r.store.view('s-d')!.block!.input, 'ls', 'a command alone stays bare');
+});

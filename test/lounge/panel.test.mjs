@@ -772,6 +772,45 @@ test('a truncated session permission offers No only', () => {
   assert.ok(!/terminal/i.test(t('panel.inputCutSession')) && !/terminal/i.test(t('panel.inputCutSession', 'pt-BR')));
 });
 
+test('a session permission longer than the input box offers No only, with its note in both languages', () => {
+  const long = Array.from({ length: 13 }, (_, i) => `echo ${i}`).join('\n');
+  const { root } = sessionRoot(sessionPermission({ input: long }));
+  assert.deepEqual(answerButtons(root).map(buttonText), ['No']);
+  assert.ok(textOf(root).includes(t('panel.inputLongSession')));
+  assert.notEqual(t('panel.inputLongSession', 'pt-BR'), t('panel.inputLongSession'));
+  const fits = sessionRoot(sessionPermission({ input: long.split('\n').slice(0, 12).join('\n') }));
+  assert.deepEqual(answerButtons(fits.root).map(buttonText), ['Yes, this time', 'No']);
+});
+
+test('a session Bash that turns the sandbox off is approved in the session', () => {
+  const b = sessionPermission({ sandboxOff: true, input: 'command:\n│ ls\n\ndangerouslyDisableSandbox:\n│ true' });
+  const m = panelModel(sessionAgent(b));
+  assert.equal(m.block.readOnly, true);
+  assert.equal(m.block.note, t('panel.answerInSession'));
+  assert.deepEqual(answerButtons(sessionRoot(b).root), []);
+});
+
+test('a click within 800 ms of a newer prompt taking the card is ignored', () => {
+  const root = clickDoc();
+  const sent = [];
+  let at = 10_000;
+  const draw = block => renderPanel(root, panelModel(sessionAgent(block)), () => assert.fail('the demo answer'), { onSessionAnswer: b => sent.push(b), now: () => at });
+  draw(sessionPermission());
+  at += 100;
+  draw(sessionPermission());
+  answerButtons(root)[1].listeners.click();
+  assert.deepEqual(sent, [{ prompt: 'p1', choice: 'no' }], 'the same prompt redrawn takes the click');
+  sent.length = 0;
+  draw(sessionPermission({ promptId: 'p2', input: 'rm -rf build' }));
+  at += 799;
+  answerButtons(root)[0].listeners.click();
+  assert.deepEqual(sent, [], 'too soon after the swap');
+  assert.ok(answerButtons(root).every(n => !n.disabled), 'an ignored click locks nothing');
+  at += 1;
+  answerButtons(root)[0].listeners.click();
+  assert.deepEqual(sent, [{ prompt: 'p2', choice: 'yes-once' }]);
+});
+
 test('ExitPlanMode, multiSelect, several questions and hidden questions are read-only', () => {
   const two = [{ question: 'A?', options: [{ label: 'x' }] }, { question: 'B?', options: [{ label: 'y' }] }];
   const cases = [
@@ -802,7 +841,7 @@ test('a session question offers its options and no free text', () => {
 
 test('sessionOptions matches answerOptions on the shared cases', () => {
   const cases = JSON.parse(readFileSync(new URL('../fixtures/answer-options-cases.json', import.meta.url), 'utf8'));
-  assert.equal(cases.length, 15);
+  assert.equal(cases.length, 18);
   for (const c of cases) assert.deepEqual(sessionOptions(c.block), c.options, c.name);
 });
 

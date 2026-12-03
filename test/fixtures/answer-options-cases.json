@@ -113,5 +113,8 @@
     "name": "a coarse question block (no tool) is answered in the session",
     "block": { "kind": "question", "tool": "", "detail": "" },
     "options": { "kind": "none", "why": "answer it in the session" }
-  }
+  },
+  {"name": "a Bash that turns the sandbox off is approved in the session", "block": {"kind": "permission", "tool": "Bash", "detail": "ls", "input": "command:\n│ ls\n\ndangerouslyDisableSandbox:\n│ true", "sandboxOff": true, "promptId": "p1"}, "options": {"kind": "none", "why": "approve it in the session"}},
+  {"name": "an input of 13 lines, more than the box shows, offers no only", "block": {"kind": "permission", "tool": "Bash", "detail": "echo 0", "input": "echo 0\necho 1\necho 2\necho 3\necho 4\necho 5\necho 6\necho 7\necho 8\necho 9\necho 10\necho 11\necho 12"}, "options": {"kind": "permission", "choices": ["no"]}},
+  {"name": "an input of 12 lines, as many as the box shows, offers yes-once and no", "block": {"kind": "permission", "tool": "Bash", "detail": "echo 0", "input": "echo 0\necho 1\necho 2\necho 3\necho 4\necho 5\necho 6\necho 7\necho 8\necho 9\necho 10\necho 11"}, "options": {"kind": "permission", "choices": ["yes-once", "no"]}}
 ]

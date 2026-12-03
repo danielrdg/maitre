@@ -6,10 +6,10 @@
 import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
-import { delimiter, dirname, join } from 'node:path';
-import { homedir, tmpdir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { cleanEnv } from '../src/env.js';
 import type { HookLine } from '../src/events.js';
@@ -125,8 +125,18 @@ const realLoungeStamp = (): number | undefined => {
   }
 };
 
+// Not /tmp: the folder-trust entry this run leaves points here, and another user could recreate a /tmp path.
+function privateBase(): string {
+  const run = process.env.XDG_RUNTIME_DIR;
+  if (run !== undefined && isAbsolute(run) && existsSync(run)) return run;
+  const base = join(homedir(), '.cache', 'maitre-e2e');
+  mkdirSync(base, { recursive: true, mode: 0o700 });
+  chmodSync(base, 0o700);
+  return base;
+}
+
 async function startRig(): Promise<Rig> {
-  const root = mkdtempSync(join(tmpdir(), 'mt-'));
+  const root = mkdtempSync(join(privateBase(), 'mt-'));
   let server: LoungeServer | undefined;
   const maitreHome = join(root, 'h');
   const xdg = join(root, 'x');
@@ -136,7 +146,7 @@ async function startRig(): Promise<Rig> {
     const env: NodeJS.ProcessEnv = { HOME: root, MAITRE_HOME: maitreHome, XDG_CONFIG_HOME: xdg, CLAUDE_CONFIG_DIR: join(root, 'c') };
 
     mkdirSync(dirname(runtimeFile(env)), { recursive: true });
-    writeFileSync(runtimeFile(env), runtimeContent(process.execPath, maitreHome));
+    writeFileSync(runtimeFile(env), runtimeContent(process.execPath, maitreHome), { mode: 0o600 });
 
     const allowed = new Set<number>();
     const scanDeps: ScanDeps = {
@@ -369,6 +379,8 @@ describe('maître with a real throwaway claude', { skip }, () => {
       assert.equal(block.tool, 'Bash');
       assert.ok(block.toolUseId, 'the block carries the PreToolUse tool_use_id');
       note(`permission block: tool=${block.tool} toolUseId=${block.toolUseId}`);
+      // Approved only when it is exactly the command asked for: the model wrote it, not the test.
+      assert.equal(block.command, 'touch e2e-ok.txt', `the command to approve: ${block.input}`);
 
       const reply = await call(`/api/sessions/${session}/answer`, { prompt, choice: 'yes-once' });
       note(`answer reply: ${JSON.stringify(reply)}`);

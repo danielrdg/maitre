@@ -108,11 +108,15 @@ function lookalike(q) {
 const blockHidden = b => (b.questions || []).some(q => hiddenIn(HIDDEN_BODY, q.question) || lookalike(q)
   || (q.options || []).some(o => hiddenIn(HIDDEN_LINE, o.label) || hiddenIn(HIDDEN_BODY, o.description)));
 
+// BOX_LINES in src/session-decisions.ts: the input box's height in lines (style.css).
+const BOX_LINES = 12;
+const overBox = b => String(typeof b.input === 'string' ? b.input : b.detail ?? '').split('\n').length > BOX_LINES;
+
 export function sessionOptions(b) {
   if (b.tool === '') return ANSWER;
   if (b.kind === 'permission') {
-    if (b.tool === 'ExitPlanMode') return APPROVE;
-    return { kind: 'permission', choices: b.truncated === true ? ['no'] : ['yes-once', 'no'] };
+    if (b.tool === 'ExitPlanMode' || b.sandboxOff === true) return APPROVE;
+    return { kind: 'permission', choices: b.truncated === true || overBox(b) ? ['no'] : ['yes-once', 'no'] };
   }
   const qs = b.questions ?? [];
   const q = qs[0];
@@ -135,11 +139,12 @@ function sessionBlock(b, lang, outside, hasSession) {
   const base = { live: true, session: true, key: `prompt:${id}`, id: { prompt: id } };
   if (o.kind === 'permission') {
     const cut = b.truncated === true;
+    const note = cut ? 'panel.inputCutSession' : o.choices.includes('yes-once') ? null : 'panel.inputLongSession';
     return {
       ...base, kind: 'permission', intro: t('panel.permission', lang, { tool: b.tool }), question: null,
       input: typeof b.input === 'string' ? b.input : b.detail, truncated: cut, denyReason: true,
       options: o.choices.map(c => ({ key: null, text: t(c === 'no' ? 'panel.no' : 'panel.yesOnce', lang), detail: '', choice: c })),
-      freeText: false, ...(cut ? { note: t('panel.inputCutSession', lang) } : {}),
+      freeText: false, ...(note ? { note: t(note, lang) } : {}),
     };
   }
   const q = b.questions[0];
@@ -337,7 +342,7 @@ export function renderPanel(root, model, onAnswer, {
   lang = 'en', portrait = null, onClose = null, onTerminal = null, terminalError = null, onWake = null, waking = false, wakeResult = null,
   onRoomAnswer = null, answerState = null, draft = null, onDraft = null, answerNote = null, conversation = null,
   onSessionAnswer = null, sessionAnswerState = null, onOpenSession = null, openError = null,
-  onSessionMessage = null, sessionMessageState = null, messageDraft = '', onMessageDraft = null,
+  onSessionMessage = null, sessionMessageState = null, messageDraft = '', onMessageDraft = null, now = Date.now,
 } = {}) {
   const doc = root.ownerDocument;
   // A room event re-renders the panel while the user may be typing an answer.
@@ -396,6 +401,12 @@ export function renderPanel(root, model, onAnswer, {
   const answerNow = session ? sessionAnswerState : answerState;
   const liveBlockShown = model.block?.live && answerFn;
   const state = liveBlockShown && answerNow?.key === model.block.key ? answerNow : null;
+  // A newer prompt draws its buttons where the older one's were: a click meant for those must not answer it.
+  const shownKey = session && model.block?.live ? model.block.key : undefined;
+  const seen = sessionKeys.get(root);
+  const keyAt = seen !== undefined && seen.session === model.session ? (seen.key === shownKey ? seen.at : now()) : -Infinity;
+  sessionKeys.set(root, { session: model.session, key: shownKey, at: keyAt });
+  const settling = () => session && now() - keyAt < SWAP_MS;
   if (session && model.outsideNote && model.outsideNote !== model.block?.note) root.append(el(doc, 'div', 'note', model.outsideNote));
   if (session && model.open && onOpenSession) root.append(terminalRow(doc, lang, onOpenSession, openError));
   // The follow-up field closes a session's panel, whichever way the block above it ended.
@@ -425,7 +436,7 @@ export function renderPanel(root, model, onAnswer, {
       tail();
       return;
     }
-    const shown = answerBlock(doc, model.block, lang, answerFn, state, draft?.key === model.block.key ? draft : null, onDraft);
+    const shown = answerBlock(doc, model.block, lang, answerFn, state, draft?.key === model.block.key ? draft : null, onDraft, settling);
     root.append(shown.node);
     if (typing && (!session || typingIn === 'reason')) shown.refocus(caret);
     tail();
@@ -471,6 +482,9 @@ export function renderPanel(root, model, onAnswer, {
 }
 
 const turnLists = new WeakMap();
+// Per panel root: the session and live block key last drawn, and when that key appeared.
+const sessionKeys = new WeakMap();
+const SWAP_MS = 800;
 
 function tabRow(doc, lang, convo, blocked) {
   const row = el(doc, 'div', 'tabs');
@@ -593,7 +607,7 @@ function fillLines(doc, out, lines) {
 }
 
 // A live block the lounge can answer. Room text stays verbatim and is only ever textContent.
-function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft) {
+function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft, settling = () => false) {
   const stuck = el(doc, 'div', 'stuck');
   const head = el(doc, 'div', null);
   head.append(el(doc, 'b', null, t('panel.blocked', lang)));
@@ -636,7 +650,7 @@ function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft) {
     b.append(doc.createTextNode(armed ? o.confirm : o.text));
     if (o.detail) b.append(el(doc, 'small', null, o.detail));
     b.addEventListener('click', () => {
-      if (b.disabled) return;
+      if (b.disabled || settling()) return;
       if (o.confirm && !armed) {
         armed = true;
         b.replaceChildren(doc.createTextNode(o.confirm));

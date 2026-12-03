@@ -7,6 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHmac } from 'node:crypto';
 import { readLoungeInfo } from '../src/lounge-file.js';
 import { runtimeContent, runtimeFile } from '../src/runtime-pointer.js';
 
@@ -57,6 +58,8 @@ interface Lounge {
   at(path: string): Req[];
 }
 
+const proofFor = (token: string, nonce: string): string => createHmac('sha256', token).update(nonce).digest('hex');
+
 async function fakeLounge(h: Handlers = {}): Promise<Lounge> {
   const requests: Req[] = [];
   let polls = 0;
@@ -68,7 +71,7 @@ async function fakeLounge(h: Handlers = {}): Promise<Lounge> {
       const rec: Req = { method: req.method ?? '', path: url.pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') };
       requests.push(rec);
       let reply: Reply;
-      if (rec.path === '/api/ping') reply = h.ping?.(rec) ?? { body: { app: 'maitre', pid: process.pid } };
+      if (rec.path === '/api/ping') reply = h.ping?.(rec) ?? { body: { app: 'maitre', pid: process.pid, proof: proofFor(TOKEN, rec.query.get('nonce') ?? '') } };
       else if (rec.path === '/api/hook') reply = h.hook?.(rec) ?? { body: { kind: 'ok' } };
       else if (rec.path === '/api/hook/decision') reply = h.decision?.(rec, polls++) ?? { body: { kind: 'wait' } };
       else reply = { status: 404, body: {} };
@@ -120,12 +123,12 @@ function box(): Box {
 
 function writePointer(dir: string, maitreHome: string, node = process.execPath, v = 1): void {
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'runtime.json'), JSON.stringify({ v, node, maitreHome }, null, 2) + '\n');
+  writeFileSync(join(dir, 'runtime.json'), JSON.stringify({ v, node, maitreHome }, null, 2) + '\n', { mode: 0o600 });
 }
 
 function writeLoungeJson(maitreHome: string, port: number, pid = process.pid): void {
   mkdirSync(maitreHome, { recursive: true });
-  writeFileSync(join(maitreHome, 'lounge.json'), JSON.stringify({ port, token: TOKEN, pid }));
+  writeFileSync(join(maitreHome, 'lounge.json'), JSON.stringify({ port, token: TOKEN, pid }), { mode: 0o600 });
 }
 
 // A box wired to a lounge on `port`, with the pointer where the harness's own XDG_CONFIG_HOME points.
@@ -225,6 +228,64 @@ test('a port held by another program: ping fails and the token is never sent', a
   const wrongPid = await fakeLounge({ ping: () => ({ body: { app: 'maitre', pid: process.pid + 1 } }) });
   assertQuiet(await runHook(wired(wrongPid.port), askPermission));
   assert.equal(wrongPid.at('/api/hook').length, 0);
+});
+
+test('a port held by a program that does not know the token: no POST, no token, no output', async () => {
+  const replies: [string, (r: Req) => Reply][] = [
+    ['no proof', () => ({ body: { app: 'maitre', pid: process.pid } })],
+    ['proof from another token', (r) => ({ body: { app: 'maitre', pid: process.pid, proof: proofFor('cd'.repeat(32), r.query.get('nonce') ?? '') } })],
+    ['proof for another nonce', () => ({ body: { app: 'maitre', pid: process.pid, proof: proofFor(TOKEN, '0'.repeat(32)) } })],
+    ['short proof', () => ({ body: { app: 'maitre', pid: process.pid, proof: 'ab' } })],
+    ['proof not a string', () => ({ body: { app: 'maitre', pid: process.pid, proof: 1 } })],
+  ];
+  for (const [name, ping] of replies) {
+    const l = await fakeLounge({ ...decide({ behavior: 'allow' }), ping });
+    assertQuiet(await runHook(wired(l.port), askPermission));
+    assert.equal(tokens(l).length, 0, name);
+    assert.deepEqual(l.requests.map((r) => r.path), ['/api/ping'], name);
+  }
+});
+
+test('each ping carries a fresh nonce', async () => {
+  const l = await fakeLounge();
+  const b = wired(l.port);
+  assertQuiet(await runHook(b, stop));
+  assertQuiet(await runHook(b, stop));
+  const nonces = l.at('/api/ping').map((r) => r.query.get('nonce'));
+  assert.equal(nonces.length, 2);
+  for (const n of nonces) assert.match(n ?? '', /^[0-9a-f]{32}$/);
+  assert.notEqual(nonces[0], nonces[1]);
+});
+
+test('a lounge.json or runtime.json that group or others may write is never read', async () => {
+  for (const [name, file, mode] of [
+    ['lounge.json group-writable', 'lounge', 0o620],
+    ['lounge.json other-writable', 'lounge', 0o602],
+    ['runtime.json group-writable', 'pointer', 0o620],
+    ['runtime.json other-writable', 'pointer', 0o602],
+  ] as const) {
+    const l = await fakeLounge();
+    const b = wired(l.port);
+    chmodSync(file === 'lounge' ? join(b.maitreHome, 'lounge.json') : join(b.tmp, 'cfg', 'maitre', 'runtime.json'), mode);
+    assertQuiet(await runHook(b, stop));
+    assert.equal(l.requests.length, 0, name);
+  }
+  const l = await fakeLounge();
+  const ok = wired(l.port);
+  chmodSync(join(ok.maitreHome, 'lounge.json'), 0o644);
+  assertQuiet(await runHook(ok, stop));
+  assert.equal(l.at('/api/hook').length, 1, 'readable by others is fine: the token is the secret only against writers');
+});
+
+test("a file of another owner is refused (the hook's own predicate)", async () => {
+  const { privateFile } = (await import(join(ROOT, 'plugin', 'hooks', 'files.mjs'))) as { privateFile: (st: unknown, uid: number) => boolean };
+  const st = (uid: number, mode: number, file = true) => ({ uid, mode, isFile: () => file });
+  assert.equal(privateFile(st(1000, 0o100600), 1000), true);
+  assert.equal(privateFile(st(1001, 0o100600), 1000), false, 'another owner');
+  assert.equal(privateFile(st(0, 0o100600), 1000), false, 'root-owned');
+  assert.equal(privateFile(st(1000, 0o100620), 1000), false);
+  assert.equal(privateFile(st(1000, 0o100602), 1000), false);
+  assert.equal(privateFile(st(1000, 0o010600, false), 1000), false, 'a FIFO');
 });
 
 test("maître's own processes never reach the lounge", async () => {
@@ -356,7 +417,7 @@ test('runtimeFile names the path run.sh and the hook read', async () => {
     if (xdg[name] !== undefined) env.XDG_CONFIG_HOME = xdg[name];
     const file = runtimeFile(env);
     mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, runtimeContent(process.execPath, b.maitreHome) + '\n');
+    writeFileSync(file, runtimeContent(process.execPath, b.maitreHome) + '\n', { mode: 0o600 });
     writeLoungeJson(b.maitreHome, l.port);
     assertQuiet(await runHook(b, stop, { XDG_CONFIG_HOME: xdg[name] }));
     assert.equal(l.at('/api/hook').length, 1, name);

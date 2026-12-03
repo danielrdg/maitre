@@ -156,13 +156,18 @@ export type AnswerOptions =
 const APPROVE: AnswerOptions = { kind: 'none', why: 'approve it in the session' };
 const ANSWER: AnswerOptions = { kind: 'none', why: 'answer it in the session' };
 
+// The lines the panel's input box shows without scrolling (lounge/style.css): a longer input could hide its end.
+export const BOX_LINES = 12;
+
+export const overBox = (block: Block): boolean => (block.input ?? block.detail).split('\n').length > BOX_LINES;
+
 // What the lounge may send back for a session's prompt (Ruling 13), in one place. `hidden` is the filtered view's own
 // mark: the panel only ever holds that, never the raw characters blockHidden reads.
 export function answerOptions(block: Block): AnswerOptions {
   if (block.tool === '') return ANSWER;
   if (block.kind === 'permission') {
-    if (block.tool === 'ExitPlanMode') return APPROVE;
-    return { kind: 'permission', choices: block.truncated === true ? ['no'] : ['yes-once', 'no'] };
+    if (block.tool === 'ExitPlanMode' || block.sandboxOff === true) return APPROVE;
+    return { kind: 'permission', choices: block.truncated === true || overBox(block) ? ['no'] : ['yes-once', 'no'] };
   }
   const qs = block.questions ?? [];
   const q = qs[0];

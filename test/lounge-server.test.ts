@@ -1,4 +1,5 @@
 import { after, test } from 'node:test';
+import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
 import { createServer, request, type Server } from 'node:http';
@@ -246,6 +247,20 @@ test('GET /api/ping answers without a token, still behind the Host check', async
       assert.equal((await send(s.port, p)).status, 403, p);
     }
     assert.equal((await send(s.port, '/api/ping', { method: 'POST' })).status, 403);
+  } finally {
+    await s.close();
+  }
+});
+
+test('GET /api/ping with a nonce answers HMAC-SHA256(token, nonce); a malformed nonce gets no proof', async () => {
+  const s = await startLoungeServer({ root: await fixture(), port: 0, token: TOKEN });
+  try {
+    const nonce = '0123456789abcdef'.repeat(2);
+    const ok = JSON.parse((await send(s.port, `/api/ping?nonce=${nonce}`)).body);
+    assert.deepEqual(ok, { app: 'maitre', pid: process.pid, proof: createHmac('sha256', TOKEN).update(nonce).digest('hex') });
+    for (const bad of ['', 'abc', nonce.toUpperCase(), `${nonce}0`, 'g'.repeat(32)]) {
+      assert.deepEqual(JSON.parse((await send(s.port, `/api/ping?nonce=${bad}`)).body), { app: 'maitre', pid: process.pid }, bad);
+    }
   } finally {
     await s.close();
   }

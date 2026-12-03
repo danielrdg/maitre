@@ -9,6 +9,7 @@ Everything the [README](../README.md) leaves out: how to install and run maître
 - **Google Chrome** (optional): the lounge and the quick prompt open as app windows, with maître's own Chrome profile. Chromium is not used: on Ubuntu it is a snap, which cannot use a profile in maître's hidden folder. Without Google Chrome, the lounge opens as a tab in your default browser and the prompt is a normal tab, not a small window.
 - **For real rooms:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), with `claude` on your `PATH`.
 - **For the reception and rooms:** [herdr](https://herdr.dev) (tested with 0.8.2), Claude Code (tested with 2.1), and `git`. Your projects are local clones with an `origin` remote.
+- **For the plugin (optional):** Claude Code 2.1.333 or newer (tested with 2.1.334). It shows and answers sessions you start yourself, in the Claude desktop app or in a terminal. "Open" for a session in tmux needs tmux (tested with 3.4); your rooms stay in herdr. See [Every Claude Code session](#every-claude-code-session-the-plugin).
 - **Claude Code auth:** whatever already works for `claude` works in maître. API keys, gateways (`ANTHROPIC_BASE_URL`), Bedrock, Vertex and `CLAUDE_CONFIG_DIR` pass through to herdr, the reception and the rooms; only the session markers of a Claude Code you launch `maitre` from are dropped. The login service is different: see [The service](#one-step-setup-works-today).
 
 ## Run the demo lounge (works today)
@@ -168,6 +169,8 @@ These run in the lounge process too, next to the doorman and the janitor.
 
 ## Answering from the lounge (works today)
 
+This section is about rooms. For sessions you start yourself, in the Claude desktop app or in a terminal, see [Every Claude Code session](#every-claude-code-session-the-plugin).
+
 A room that needs you still rings the bell. Click it (or the red **needs you** chip) and its panel lets you answer there, without a terminal. The panel shows what the room asks, always as plain text: the question and its options, or the full command, edit or file a permission is for.
 
 **What you can answer from the lounge:**
@@ -229,6 +232,80 @@ A button goes through the same checks as the panel. If you already answered in t
   - **The file stays small:** at 1 MB it is renamed to `history.jsonl.1` and the older `.1` is deleted, as with the outcomes. Delete it at any time to start over (delete `history.jsonl.1` with it).
   - **In stats:** a separate section, `Outside maître (your picks)`, never added to the routed rooms and never read by the router. These models were picked by you, so their numbers reflect the tasks you gave them, and are not evidence that a model suits a task type.
 
+## Every Claude Code session (the plugin)
+
+Rooms are sessions maître started. The sessions you start yourself, in the Claude desktop app or in a terminal, are not rooms, and maître can still show them and, with a plugin, answer their prompts. The plugin is optional: everything above works without it.
+
+**Install it.** `./setup` asks on a terminal, each time you run it while the plugin is not installed, whether to install it, and says the two commands it would run (it does not ask with `--yes`, `--no-plugin` or `--dry-run`). To say yes up front:
+
+```sh
+./setup --plugin      # claude plugin marketplace add danielrdg/maitre, then claude plugin install maitre@maitre --scope user
+```
+
+- **Only with your yes.** `--plugin`, or `y` to that question, installs it. `--yes` alone never does, and `--no-plugin` skips the question and runs no `claude plugin` command at all, not even an update.
+- **Kept current.** When `claude plugin list` shows `maitre@maitre`, every `./setup` run without `--no-plugin` runs `claude plugin update maitre@maitre`. A lounge that finds an older plugin says "update maître's plugin: claude plugin update maitre@maitre" on that session's panel.
+- **No Claude Code file is edited by maître.** The plugin goes in through Claude Code's own `claude plugin` command. Setup also writes `~/.config/maitre/runtime.json` (mode 0600, under `$XDG_CONFIG_HOME` when it is set to an absolute path), which tells the plugin which Node and which maître folder to use; run `./setup` again when that Node version is removed or `MAITRE_HOME` changes. `--dry-run` prints all of it and changes nothing.
+- **From a checkout.** `claude plugin marketplace add ./` from the clone, then `claude plugin install maitre@maitre --scope user`, installs the plugin from your local copy instead of GitHub, which is what `./setup --plugin` uses.
+- **Only sessions started after the install are answerable**, or after `/reload-plugins` in a session that was already open. A session that predates it is shown, but without buttons.
+- **It never double-counts and never slows a session down.** The plugin does nothing inside a room, the reception or the router, which report themselves, and does nothing for a session that is not interactive. A hook that cannot reach the lounge (stopped, restarting, an old plugin) exits quietly and the session asks its own dialog, as if maître were not installed.
+
+**What the lounge shows without it.** The lounge reads Claude Code's own list of live sessions every 5 seconds, so a session with no plugin events still shows up, on the floor of the project its folder belongs to (the scratch floor if none), labelled with the session's name (else its folder's name). It is working, waiting for you or ready, and rings the bell when the session says it waits for you. Its panel also shows the start of the session's last reply, read from its transcript. The panel then says "No plugin events from this session, so the lounge only shows it" and offers no answer buttons: answer in the session.
+
+**What it shows with it.** The same figure, with the full state (working, waiting on a prompt, ready), its subagents at the slot machines, and the prompt itself: the question and its options, or the command or file a permission is for, always as plain text. The session's own prompt text is never sent to the lounge; its title is the registry's name for it.
+
+**How a prompt is answered.**
+
+- **A permission.** For any tool except plan approval you get **Yes, this time** and **No**, and, for No, an optional reason that Claude sees as the reason for the denial. A permission whose input was cut at 4 KB offers **No** only, and plan approval (`ExitPlanMode`) is approved in the session.
+- **A question.** One question that takes one option shows one button per option. There is no free-text field for a session.
+- **Everything else** is read-only, "answer it in the session": a form with several questions, a question that takes several answers, a question with hidden or control characters, and any prompt only the registry saw.
+- **Only while the prompt is still the session's.** The card has buttons only while the prompt is the session's current one and the plugin's hook was heard from in the last 35 seconds. After a restart of the lounge, or when a hook was killed, a replayed prompt is read-only.
+- **If the session answers first**, in the app or the terminal, the card closes. A click that arrives afterwards, or that the session never collected, is dropped, never typed into the session later; the panel says to answer in the session ("sent, but the session has not picked it up yet; check it" when the click was made but not collected within 3 seconds).
+- **The hook waits up to 590 seconds** for an answer. When the time is up, the session shows its own dialog.
+- **Desktop notifications** offer the same buttons as the panel, with no reason field.
+- **What the plugin answers, and when.** A permission prompt reaches the plugin only when the session is going to ask you, which is Claude Code's ask mode. In a mode that allows the tool without asking (bypass, say), nothing asks and there is nothing to answer. A question reaches it in any mode.
+
+**Open the session.** The panel's **Open in terminal** brings the session's own pane forward and opens a terminal on it:
+
+- **In a herdr pane,** it focuses the pane's tab and opens a terminal on herdr's session. It is tab-level: it brings the tab forward, not necessarily the pane inside it. A session in herdr's default session (the one without a name) has no button.
+- **In a tmux pane,** it selects the window and the pane and attaches a terminal. It needs tmux's own socket (the `TMUX` the session was started with) to be one of yours.
+- **A plain terminal has no button.** Its panel says the window cannot be brought forward.
+- **The Claude desktop app has no button either.** The lounge cannot take you to the exact conversation in the desktop app on Linux, so its panel says to switch to the app. There is no "Open in app" button.
+- **Two live processes under one session id** (a copy resumed twice, say) make the target ambiguous, so neither the open button nor the message field is offered.
+
+**Write to the session.** A session that shows a message field (the registry names it a messaging socket of yours) takes a follow-up from the lounge. It reaches the session as a message from another session, not as you typing, and the lounge says so; it adds "it may be held for approval" for the desktop app and for a session in bypass mode.
+
+- **"Sent" means the line was written to the session's socket.** It does not mean the session acted on it. A message is refused while the session waits on a prompt ("answer the prompt first"), and "not delivered" appears only when nothing was written.
+- **Not verified:** a second follow-up written to the same session started no turn in the one real test. It is unknown whether Claude Code dropped it as a duplicate or held it, so if two follow-ups in a row seem to do nothing, check the session.
+
+**Which sessions appear.**
+
+- **Shown:** sessions from a terminal (plain, tmux or herdr) and from the Claude desktop app. Claude Code tells the plugin which one it is (`cli` or `claude-desktop`).
+- **Not shown:** `claude -p` and other headless runs (they report `sdk-cli`), IDE sessions (their entrypoint was never measured, so they are left out), and rooms, the reception and the router, which are already in the lounge as themselves. A session that starts inside a room, such as a background session, stays with that room and is read-only.
+
+**A session leaves** a few seconds after its process is gone (two scans, 10 seconds), or when it ends. A session the registry never listed leaves at its end, or after 30 minutes without an event, even while it is waiting on a prompt.
+
+**What it keeps.** The lounge writes each session's events to `$MAITRE_HOME/state/sessions/<session id>/events.jsonl` (readable only by you): the tool inputs (shell commands, file paths, snippets), questions and answers and the last assistant message, trimmed, and never your prompts. At 1 MB the file rotates to `events.jsonl.1`, and the folder of a session that is not live is removed after 24 hours with no event. Delete it by hand at any time.
+
+**The real test.** An opt-in test drives a real throwaway `claude` through all of this: an allow from the lounge, a deny with a reason, a follow-up through the messaging socket, and the two entrypoint cases (`claude -p` never reaching the lounge, a terminal session reporting `cli`). It runs on your machine only with `MAITRE_E2E_CLAUDE=1`, spends real model calls (haiku) and uses your real login, so:
+
+```sh
+npm run build && MAITRE_E2E_CLAUDE=1 node --test dist/test/session-e2e.test.js
+```
+
+It takes about five minutes. Its temporary folder is removed, but Claude Code's own files are not: a run leaves a throwaway transcript folder per run under `~/.claude/projects` (named after the temporary path) and a folder-trust entry for that path in `~/.claude.json`. Delete them by hand if you mind. Without the variable, the file is skipped.
+
+**Not covered.** macOS, IDE sessions, and any "Open in app" for the desktop app.
+
+## Removing the plugin
+
+`./setup --uninstall` removes what setup wrote, including the runtime pointer (unless you changed it), but it never touches the plugin: when the plugin is installed it only prints the command. With `--no-plugin` it prints nothing about the plugin.
+
+```sh
+claude plugin uninstall maitre@maitre
+```
+
+Run it yourself. With the plugin gone, your sessions keep working as before, and the lounge still lists them, read-only, from Claude Code's own list of live sessions. Stopping the lounge does not affect them either: the plugin's hook finds no lounge and exits quietly.
+
 ## Watch a real room by hand (works today)
 
 Run the lounge without `--demo` in one terminal, and open a room in another, from the folder you want Claude Code to work in:
@@ -273,7 +350,7 @@ cd maitre
 4. **Installs the app icon:** "maître" in your app list opens the lounge window; right-click it for **Open in terminal**, which runs `maitre`.
 5. **Registers Super+M on GNOME** to open the quick prompt. GNOME uses Super+M (and Super+V) to show the notification list; setup takes Super+M out of that GNOME shortcut, tells you, and `--uninstall` puts it back. If another shortcut already holds the key, setup skips this step and says which one; pick another with `--shortcut '<Super><Shift>m'`.
 
-Every file setup writes carries the line `# Managed by maitre setup`, and setup never overwrites a file without it. Run it again whenever you like (after a `git pull`, say): it updates its own files and restarts the service. Other flags: `--roots <a,b>`, `--no-shortcut`, `--no-service`, `--yes` (ask nothing), and `--dry-run`, which prints every file, command and setting it would touch and changes nothing.
+Every file setup writes carries the line `# Managed by maitre setup`, and setup never overwrites a file without it. Run it again whenever you like (after a `git pull`, say): it updates its own files and restarts the service. Other flags: `--roots <a,b>`, `--no-shortcut`, `--no-service`, `--plugin` and `--no-plugin` (see [Every Claude Code session](#every-claude-code-session-the-plugin)), `--yes` (ask nothing), and `--dry-run`, which prints every file, command and setting it would touch and changes nothing.
 
 maître's windows, the quick prompt and the terminal button are tested on Ubuntu with GNOME 46 on X11, and the shortcut step is written for GNOME. On other desktops setup installs everything except the shortcut and prints the command to bind by hand (see [Without a terminal](#without-a-terminal-works-today)). Wayland sessions are not tested; there the prompt window may not center itself.
 

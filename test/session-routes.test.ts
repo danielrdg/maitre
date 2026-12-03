@@ -2,6 +2,8 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { spawn } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -10,6 +12,8 @@ import { LiveRooms, liveRoutes } from '../src/live-api.js';
 import { startLoungeServer, type LoungeServer } from '../src/lounge-server.js';
 import type { ProcInfo, ScanDeps } from '../src/outside.js';
 import type { RoomState } from '../src/room-state.js';
+import { DEFAULT_DENY, DecisionBoard, MOVED, NOT_PICKED, STALE_MS, answerSession } from '../src/session-decisions.js';
+import { replaySessions } from '../src/session-files.js';
 import { HOOK_BODY_MAX, HOOK_CAPS, HOOK_PROTOCOL, hookLine, interactive, sessionRoutes } from '../src/session-routes.js';
 import { HOOK_EVENTS } from '../src/events.js';
 import { scanOutside } from '../src/outside.js';
@@ -44,6 +48,7 @@ interface Rig {
   registry: string;
   rooms: LiveRooms;
   sessions: LiveSessions;
+  board: DecisionBoard;
   clock: { t: number };
   env: NodeJS.ProcessEnv;
   scan(): void;
@@ -55,9 +60,22 @@ interface Rig {
   filesOf(): string[];
   lines(session: string): HookLine[];
   ids(): string[];
+  http(method: string, path: string, opts?: Http): { done: Promise<{ status: number; json: unknown }>; abort(): void };
+  answer(session: string, body: unknown, opts?: Http): Promise<{ status: number; json: unknown }>;
+  poll(session: string, prompt: string, opts?: Http): { done: Promise<{ status: number; json: unknown }>; abort(): void };
+  // A PermissionRequest of a registry-listed session, preceded by the PreToolUse that names its tool_use_id; resolves to the prompt id.
+  ask(session: string, pid: number, extra?: { tool?: string; id?: string; input?: unknown; pre?: boolean }): Promise<string>;
 }
 
-async function rig(deps: SessionsDeps = {}): Promise<Rig> {
+interface Http {
+  token?: boolean;
+  browser?: boolean;
+  body?: unknown;
+  raw?: string;
+  contentType?: string | null;
+}
+
+async function rig(deps: SessionsDeps = {}, holdMs = 1_000): Promise<Rig> {
   const home = tmp('maitre-hook-api-');
   const registry = join(home, 'claude-sessions');
   const env = { HOME: home, MAITRE_HOME: join(home, '.maitre'), XDG_CONFIG_HOME: join(home, '.config'), CLAUDE_CONFIG_DIR: join(home, '.claude') };
@@ -65,29 +83,84 @@ async function rig(deps: SessionsDeps = {}): Promise<Rig> {
   const procs: Record<number, ProcInfo> = {};
   const scanDeps: ScanDeps = { sessionsDir: registry, projectsDir: join(home, '.claude', 'projects'), proc: { read: (pid) => fakeProc(procs).read(pid) }, uid: UID, home };
   const rooms = new LiveRooms(env, { now: () => clock.t, warn: () => {} });
+  const board = new DecisionBoard({ now: () => clock.t, holdMs });
+  const opened: [string, string][] = [];
+  const open = board.open.bind(board);
+  board.open = (session, prompt) => {
+    opened.push([session, prompt]);
+    open(session, prompt);
+  };
   const sessions = new LiveSessions(env, {
     now: () => clock.t,
     place: async () => ({}),
     lastReply: () => undefined,
     isRoomSession: (s) => rooms.knowsSession(s),
     interactive: (s) => interactive(s, scanDeps),
+    openPrompt: (s, p) => board.isOpen(s, p),
+    promptGone: (s, p) => board.close(s, p),
+    sessionGone: (s) => board.closeSession(s),
     ...deps,
   });
+  board.onDelivered((s, p, d) => sessions.answered(s, p, d.behavior === 'deny'));
   rooms.attach(sessions);
-  const opened: [string, string][] = [];
-  const hook = sessionRoutes({ sessions, env, now: () => clock.t, scan: scanDeps, board: { open: (s, p) => opened.push([s, p]) } });
+  const hook = sessionRoutes({ sessions, env, now: () => clock.t, scan: scanDeps, board });
   const live = liveRoutes(rooms);
   const root = tmp('maitre-hook-root-');
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>x</title>');
   const server = await startLoungeServer({ root, port: 0, token: TOKEN, routes: (req, res, url, auth) => hook(req, res, url, auth) || live(req, res, url, auth) });
   servers.push(server);
   const dir = join(env.MAITRE_HOME, 'state', 'sessions');
-  return {
+  const http: Rig['http'] = (method, path, o = {}) => {
+    const payload = o.raw ?? (o.body === undefined ? undefined : JSON.stringify(o.body));
+    const headers: Record<string, string> = {};
+    if (o.token !== false && o.browser !== true) headers['x-maitre-token'] = TOKEN;
+    if (o.browser === true) Object.assign(headers, { origin: `http://127.0.0.1:${server.port}`, 'x-maitre-request': '1', cookie: `maitre_key_${server.port}=${TOKEN}` });
+    if (payload !== undefined) {
+      headers['content-length'] = String(Buffer.byteLength(payload));
+      if (o.contentType !== null) headers['content-type'] = o.contentType ?? 'application/json';
+    }
+    let abort = (): void => {};
+    const done = new Promise<{ status: number; json: unknown }>((resolve, reject) => {
+      const r = request({ host: '127.0.0.1', port: server.port, path, method, headers }, (res) => {
+        let text = '';
+        res.setEncoding('utf8');
+        res.on('data', (c: string) => (text += c));
+        res.on('end', () => {
+          let json: unknown = text;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            // plain text (a 403)
+          }
+          resolve({ status: res.statusCode ?? 0, json });
+        });
+      });
+      abort = () => r.destroy();
+      r.on('error', reject);
+      r.end(payload);
+    });
+    return { done, abort: () => abort() };
+  };
+  const r: Rig = {
     port: server.port,
     home,
     registry,
     rooms,
     sessions,
+    board,
+    http,
+    answer: (session, body, o = {}) => http('POST', `/api/sessions/${session}/answer`, { browser: true, body, ...o }).done,
+    poll: (session, prompt, o = {}) => http('GET', `/api/hook/decision?session=${encodeURIComponent(session)}&prompt=${encodeURIComponent(prompt)}`, o),
+    async ask(session, pid, extra = {}) {
+      const tool = extra.tool ?? 'Bash';
+      const input = extra.input ?? { command: 'ls' };
+      const id = extra.id ?? 'tu1';
+      if (!existsSync(join(registry, `${pid}.json`))) r.live(session, pid);
+      if (extra.pre !== false) await r.post(body({ tool, tool_use_id: id, input }, session, 'PreToolUse'));
+      const res = (await r.post(body({ tool, input }, session, 'PermissionRequest'))).json as { prompt?: string };
+      assert.equal(typeof res.prompt, 'string');
+      return res.prompt!;
+    },
     clock,
     env,
     scan: () => sessions.scanned(scanOutside(env, scanDeps)),
@@ -127,8 +200,9 @@ async function rig(deps: SessionsDeps = {}): Promise<Rig> {
       const file = join(dir, session, 'events.jsonl');
       return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter((l) => l !== '').map((l) => JSON.parse(l) as HookLine) : [];
     },
-    ids: () => rooms.snapshot().map((r) => r.room),
+    ids: () => rooms.snapshot().map((room) => room.room),
   };
+  return r;
 }
 
 const body = (extra: Record<string, unknown> = {}, session = SESSION, event = 'SessionStart') => ({ v: 1, line: { session, event, entrypoint: 'cli', cwd: CWD, ...extra } });
@@ -522,4 +596,324 @@ test("the route keeps an input exactly where the plugin keeps it: the asked even
       assert.notDeepEqual(theirs, mid, `${event}: the plugin shrinks it`);
     }
   }
+});
+
+// Decisions: the long-poll and the answer route
+
+const sleep = (ms: number): Promise<void> => new Promise((ok) => setTimeout(ok, ms));
+const view = (r: Rig, session = SESSION) => r.sessions.view(session);
+const decision = (d: unknown) => ({ status: 200, json: { kind: 'decision', decision: d } });
+const GONE = { status: 200, json: { kind: 'gone' } };
+const NOT_SENT = (status: number, message: string) => ({ status, json: { kind: 'error', message } });
+
+async function pending(p: Promise<unknown>, ms = 80): Promise<boolean> {
+  return Promise.race([p.then(() => false), sleep(ms).then(() => true)]);
+}
+
+test('allow from the lounge reaches the poll, and the card closes', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201);
+  assert.equal(view(r)?.block?.promptId, prompt);
+  const poll = r.poll(SESSION, prompt);
+  const res = await r.answer(SESSION, { prompt, choice: 'yes-once' });
+  assert.deepEqual(res, { status: 200, json: { kind: 'ok', lines: ['answered'] } });
+  assert.deepEqual(await poll.done, decision({ behavior: 'allow' }));
+  assert.equal(view(r)?.block, undefined);
+  assert.equal(view(r)?.state, 'work');
+});
+
+test('deny carries the reason, or the default', async () => {
+  const r = await rig();
+  const first = await r.ask(SESSION, 201);
+  const pollFirst = r.poll(SESSION, first);
+  assert.equal((await r.answer(SESSION, { prompt: first, choice: 'no', message: '  not on prod  ' })).status, 200);
+  assert.deepEqual(await pollFirst.done, decision({ behavior: 'deny', message: 'not on prod' }));
+  assert.equal(view(r)?.block, undefined);
+
+  const other = '0a1b2c3d-0000-4000-8000-000000000002';
+  const second = await r.ask(other, 202);
+  const pollSecond = r.poll(other, second);
+  assert.equal((await r.answer(other, { prompt: second, choice: 'no', message: '   ' })).status, 200);
+  assert.deepEqual(await pollSecond.done, decision({ behavior: 'deny', message: DEFAULT_DENY }));
+  assert.equal(DEFAULT_DENY, 'Denied from the maître lounge');
+});
+
+test('a question answer sends the label; a label not offered is 400', async () => {
+  const r = await rig();
+  const input = { questions: [{ question: 'Which color?', header: 'Color', multiSelect: false, options: [{ label: 'Green', description: 'g' }, { label: 'Blue', description: 'b' }] }] };
+  const prompt = await r.ask(SESSION, 201, { tool: 'AskUserQuestion', input });
+  assert.equal(view(r)?.block?.kind, 'question');
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'Purple' }), NOT_SENT(400, 'choice must be one of the offered options'));
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), NOT_SENT(400, 'choice must be one of the offered options'));
+  assert.equal(r.board.isOpen(SESSION, prompt), true, 'a refused answer decides nothing');
+  const poll = r.poll(SESSION, prompt);
+  assert.equal((await r.answer(SESSION, { prompt, choice: 'Blue' })).status, 200);
+  assert.deepEqual(await poll.done, decision({ behavior: 'answer', label: 'Blue' }));
+});
+
+test('a question with two questions or multiSelect is answered in the session', async () => {
+  const r = await rig();
+  const q = (extra: object) => ({ question: 'Which?', header: 'h', options: [{ label: 'a', description: 'a' }, { label: 'b', description: 'b' }], ...extra });
+  const multi = await r.ask(SESSION, 201, { tool: 'AskUserQuestion', input: { questions: [q({ multiSelect: true })] } });
+  assert.deepEqual(await r.answer(SESSION, { prompt: multi, choice: 'a' }), NOT_SENT(400, 'answer it in the session'));
+  const other = '0a1b2c3d-0000-4000-8000-000000000002';
+  const two = await r.ask(other, 202, { tool: 'AskUserQuestion', input: { questions: [q({}), q({ question: 'And?' })] } });
+  assert.deepEqual(await r.answer(other, { prompt: two, choice: 'a' }), NOT_SENT(400, 'answer it in the session'));
+});
+
+test('a stale click is refused, and the older prompt’s poll gets gone', async () => {
+  const r = await rig();
+  const p1 = await r.ask(SESSION, 201, { id: 'tu1' });
+  const poll1 = r.poll(SESSION, p1);
+  const p2 = await r.ask(SESSION, 201, { id: 'tu2' });
+  assert.notEqual(p1, p2);
+  assert.deepEqual(await poll1.done, GONE);
+  assert.deepEqual(await r.answer(SESSION, { prompt: p1, choice: 'yes-once' }), NOT_SENT(409, MOVED));
+  assert.equal(view(r)?.block?.promptId, p2, 'the card shows the newer prompt');
+  assert.equal(r.board.isOpen(SESSION, p2), true);
+});
+
+test('a prompt nobody has polled or opened for 35 s is refused, even while it is still the session’s block', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201);
+  r.clock.t += STALE_MS;
+  assert.equal(view(r)?.block?.promptId, undefined, 'the card loses its buttons');
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), NOT_SENT(409, MOVED));
+  // the hook is alive after all: its poll opens it again
+  const poll = r.poll(SESSION, prompt);
+  await sleep(30);
+  assert.equal((await r.answer(SESSION, { prompt, choice: 'yes-once' })).status, 200);
+  assert.deepEqual(await poll.done, decision({ behavior: 'allow' }));
+});
+
+test('a duplicate click is refused; the poll sees exactly one decision', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201);
+  const clicks = Promise.all([r.answer(SESSION, { prompt, choice: 'yes-once' }), r.answer(SESSION, { prompt, choice: 'no' })]);
+  await sleep(50);
+  const poll = r.poll(SESSION, prompt);
+  const [allow, deny] = await clicks;
+  assert.deepEqual([allow.status, deny.status].sort(), [200, 409]);
+  assert.deepEqual([allow, deny].find((x) => x.status === 409), NOT_SENT(409, MOVED));
+  assert.deepEqual(await poll.done, decision(allow.status === 200 ? { behavior: 'allow' } : { behavior: 'deny', message: DEFAULT_DENY }));
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), NOT_SENT(409, MOVED), 'and a click after it was delivered');
+  assert.deepEqual(await r.poll(SESSION, prompt).done, GONE, 'delivered once, then gone');
+});
+
+test('the paired PostToolUse closes the card; its poll gets gone', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201, { id: 'tu1' });
+  const poll = r.poll(SESSION, prompt);
+  await sleep(30);
+  await r.post(body({ tool: 'Bash', tool_use_id: 'tu1', response: {} }, SESSION, 'PostToolUse'));
+  assert.deepEqual(await poll.done, GONE);
+  assert.equal(view(r)?.block, undefined);
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), NOT_SENT(409, MOVED));
+});
+
+test('a parallel tool’s PostToolUse does not close the card', async () => {
+  const r = await rig();
+  r.live(SESSION, 201);
+  await r.post(body({ tool: 'Read', tool_use_id: 'tu-other', input: { file_path: '/w/a' } }, SESSION, 'PreToolUse'));
+  const prompt = await r.ask(SESSION, 201, { id: 'tu1' });
+  const poll = r.poll(SESSION, prompt);
+  await r.post(body({ tool: 'Read', tool_use_id: 'tu-other', response: {} }, SESSION, 'PostToolUse'));
+  assert.equal(view(r)?.block?.promptId, prompt);
+  assert.equal(await pending(poll.done), true, 'the poll is still held');
+  assert.equal((await r.answer(SESSION, { prompt, choice: 'yes-once' })).status, 200);
+  assert.deepEqual(await poll.done, decision({ behavior: 'allow' }));
+});
+
+test('a block with no matching PreToolUse closes on any PostToolUse (accepted: the card closes early)', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201, { pre: false });
+  const poll = r.poll(SESSION, prompt);
+  await sleep(30);
+  await r.post(body({ tool: 'Read', tool_use_id: 'tu-other', response: {} }, SESSION, 'PostToolUse'));
+  assert.deepEqual(await poll.done, GONE);
+  assert.equal(view(r)?.block, undefined);
+});
+
+test('a replayed PermissionRequest is read-only after a restart', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201);
+  const board = new DecisionBoard({ now: () => r.clock.t });
+  const sessions = new LiveSessions(r.env, {
+    now: () => r.clock.t,
+    place: async () => ({}),
+    lastReply: () => undefined,
+    openPrompt: (s, p) => board.isOpen(s, p),
+    promptGone: (s, p) => board.close(s, p),
+    sessionGone: (s) => board.closeSession(s),
+  });
+  replaySessions(r.env, (line) => sessions.apply(line, { replay: true }));
+  sessions.scanned(scanOutside(r.env, r.scanDeps));
+  const replayed = sessions.view(SESSION);
+  assert.equal(replayed?.block?.tool, 'Bash', 'the prompt is still shown');
+  assert.equal(replayed?.block?.promptId, undefined, 'but without buttons');
+  assert.deepEqual(await answerSession(sessions, board, SESSION, { prompt, choice: 'yes-once' }), { status: 409, error: MOVED });
+});
+
+test('a decision for a session that left is refused, and its poll gets gone', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201);
+  const poll = r.poll(SESSION, prompt);
+  await sleep(30);
+  await r.post(body({}, SESSION, 'SessionEnd'));
+  assert.equal(r.sessions.live(SESSION), false);
+  assert.deepEqual(await poll.done, GONE);
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), NOT_SENT(409, MOVED));
+});
+
+test('nobody polling: the answer is sent but marked needsYou; a poll that comes later still gets it and closes the card', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201);
+  const res = await r.answer(SESSION, { prompt, choice: 'yes-once' });
+  assert.deepEqual(res, { status: 200, json: { kind: 'ok', needsYou: true, lines: [NOT_PICKED] } });
+  assert.equal(view(r)?.block?.promptId, undefined, 'decided: no more buttons');
+  assert.notEqual(view(r)?.block, undefined, 'but the card is still there until the hook has it');
+  assert.deepEqual(await r.poll(SESSION, prompt).done, decision({ behavior: 'allow' }));
+  await sleep(50);
+  assert.equal(view(r)?.block, undefined, 'delivery closes the card, however late');
+});
+
+test('truncated input: yes-once is 400, no works', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201, { input: { command: 'x'.repeat(5000) } });
+  assert.equal(r.sessions.block(SESSION)?.truncated, true);
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), NOT_SENT(400, 'approve it in the session'));
+  const poll = r.poll(SESSION, prompt);
+  assert.equal((await r.answer(SESSION, { prompt, choice: 'no' })).status, 200);
+  assert.deepEqual(await poll.done, decision({ behavior: 'deny', message: DEFAULT_DENY }));
+});
+
+test('ExitPlanMode: yes-once and no are 400', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201, { tool: 'ExitPlanMode', input: { plan: 'do it' } });
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), NOT_SENT(400, 'approve it in the session'));
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'no' }), NOT_SENT(400, 'approve it in the session'));
+  assert.equal(r.board.isOpen(SESSION, prompt), true);
+});
+
+test('the answer route validates its input before it reads the block', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201);
+  const bad = async (b: unknown, status = 400) => assert.equal((await r.answer(SESSION, b)).status, status, JSON.stringify(b).slice(0, 80));
+  await bad({ choice: 'yes-once' });
+  await bad({ prompt, choice: '' });
+  await bad({ prompt });
+  await bad({ prompt, choice: 'x'.repeat(501) });
+  await bad({ prompt: 'a'.repeat(33), choice: 'yes-once' });
+  await bad({ prompt: 'p/../x', choice: 'yes-once' });
+  await bad({ prompt, choice: 'no', message: 'x'.repeat(501) });
+  await bad({ prompt, choice: 'no', message: 'two\nlines' });
+  await bad({ prompt, choice: 'no', message: 'bidi ‮' });
+  await bad({ prompt, choice: 'no', message: 7 });
+  await bad({ prompt, choice: 'yes-once', extra: 1 });
+  await bad([prompt]);
+  await bad('text');
+  await bad(null);
+  assert.equal((await r.http('POST', `/api/sessions/${SESSION}/answer`, { browser: true, raw: '{not json' }).done).status, 400);
+  assert.equal((await r.http('POST', `/api/sessions/${SESSION}/answer`, { browser: true, body: { prompt, choice: 'no' }, contentType: 'text/plain' }).done).status, 400);
+  assert.equal((await r.http('POST', `/api/sessions/${SESSION}/answer`, { browser: true, raw: JSON.stringify({ prompt, choice: 'x', pad: 'x'.repeat(HOOK_BODY_MAX) }) }).done).status, 413);
+  assert.equal((await r.http('POST', '/api/sessions/..%2F..%2Fetc/answer', { browser: true, body: { prompt, choice: 'no' } }).done).status, 400);
+  assert.equal((await r.http('POST', '/api/sessions/%E0%A4%A/answer', { browser: true, body: { prompt, choice: 'no' } }).done).status, 400);
+  assert.equal((await r.http('POST', '/api/sessions/-rf/answer', { browser: true, body: { prompt, choice: 'no' } }).done).status, 400);
+  assert.equal((await r.http('GET', `/api/sessions/${SESSION}/answer`, { browser: true }).done).status, 405);
+  assert.equal(r.board.isOpen(SESSION, prompt), true, 'nothing above decided anything');
+  const unknown = '0a1b2c3d-0000-4000-8000-0000000000ff';
+  assert.deepEqual(await r.answer(unknown, { prompt, choice: 'no' }), NOT_SENT(409, MOVED));
+});
+
+test('the answer route keeps the server’s browser rules: no origin or request header, no answer', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201);
+  const call = (headers: Record<string, string>) =>
+    new Promise<number>((resolve, reject) => {
+      const payload = JSON.stringify({ prompt, choice: 'yes-once' });
+      const req = request({ host: '127.0.0.1', port: r.port, path: `/api/sessions/${SESSION}/answer`, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)), cookie: `maitre_key_${r.port}=${TOKEN}`, ...headers } }, (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode ?? 0));
+      });
+      req.on('error', reject);
+      req.end(payload);
+    });
+  assert.equal(await call({}), 403, 'a cookie alone');
+  assert.equal(await call({ origin: 'http://evil.example', 'x-maitre-request': '1' }), 403, 'another origin');
+  assert.equal(await call({ origin: `http://127.0.0.1:${r.port}` }), 403, 'no x-maitre-request');
+  assert.equal(r.board.isOpen(SESSION, prompt), true);
+});
+
+test('the decision route needs the token header', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201);
+  const path = `/api/hook/decision?session=${SESSION}&prompt=${prompt}`;
+  assert.equal((await r.http('GET', path, { token: false, browser: true }).done).status, 403, 'a cookie');
+  assert.equal((await r.http('GET', `${path}&key=${TOKEN}`, { token: false }).done).status, 403, 'a key');
+  assert.equal((await r.http('GET', path, { token: false }).done).status, 403, 'nothing');
+  assert.equal((await r.http('POST', path, {}).done).status, 405, 'GET only');
+  assert.equal(r.board.isOpen(SESSION, prompt), true);
+});
+
+test('the decision route validates session and prompt, and an unknown prompt is gone', async () => {
+  const r = await rig();
+  const get = (q: string) => r.http('GET', `/api/hook/decision?${q}`).done;
+  assert.equal((await get(`session=${SESSION}`)).status, 400);
+  assert.equal((await get(`prompt=abc`)).status, 400);
+  assert.equal((await get(`session=..%2Fx&prompt=abc`)).status, 400);
+  assert.equal((await get(`session=-rf&prompt=abc`)).status, 400);
+  assert.equal((await get(`session=${SESSION}&prompt=${'a'.repeat(33)}`)).status, 400);
+  assert.equal((await get(`session=${SESSION}&prompt=a%2Fb`)).status, 400);
+  assert.deepEqual(await get(`session=${SESSION}&prompt=nope`), GONE);
+});
+
+test('a poll holds for the lounge’s hold, ends with wait, and a client that left does not eat the decision', async () => {
+  const r = await rig({}, 300);
+  const prompt = await r.ask(SESSION, 201);
+  const t0 = Date.now();
+  const held = await r.poll(SESSION, prompt).done;
+  assert.deepEqual(held, { status: 200, json: { kind: 'wait' } });
+  assert.ok(Date.now() - t0 >= 250, `held ${Date.now() - t0} ms`);
+
+  const dying = r.poll(SESSION, prompt);
+  dying.done.catch(() => undefined);
+  await sleep(60);
+  dying.abort();
+  await sleep(60);
+  const click = r.answer(SESSION, { prompt, choice: 'yes-once' });
+  await sleep(50);
+  assert.deepEqual(await r.poll(SESSION, prompt).done, decision({ behavior: 'allow' }), 'the decision was not spent on the connection that left');
+  assert.deepEqual((await click).json, { kind: 'ok', lines: ['answered'] });
+});
+
+test('the plugin hook and the lounge agree end to end', async () => {
+  const r = await rig({}, 400);
+  r.live(SESSION, 301);
+  const box = tmp('maitre-hook-e2e-');
+  mkdirSync(join(box, 'cfg', 'maitre'), { recursive: true });
+  mkdirSync(r.env.MAITRE_HOME!, { recursive: true });
+  writeFileSync(join(box, 'cfg', 'maitre', 'runtime.json'), JSON.stringify({ v: 1, node: process.execPath, maitreHome: r.env.MAITRE_HOME }, null, 2) + '\n');
+  writeFileSync(join(r.env.MAITRE_HOME!, 'lounge.json'), JSON.stringify({ port: r.port, token: TOKEN, pid: process.pid }));
+  const child = spawn('sh', [join(ROOT, 'plugin', 'hooks', 'run.sh')], {
+    cwd: box,
+    env: { PATH: process.env.PATH ?? '', HOME: box, XDG_CONFIG_HOME: join(box, 'cfg'), CLAUDE_CODE_ENTRYPOINT: 'cli' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const out: string[] = [];
+  child.stdout.setEncoding('utf8').on('data', (c: string) => out.push(c));
+  const exited = new Promise<number | null>((ok) => child.on('close', ok));
+  after(() => void child.kill('SIGKILL'));
+  child.stdin.end(JSON.stringify({ session_id: SESSION, hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'ls' }, cwd: CWD, permission_mode: 'default' }));
+
+  let prompt: string | undefined;
+  for (let i = 0; i < 100 && prompt === undefined; i++) {
+    prompt = view(r)?.block?.promptId;
+    if (prompt === undefined) await sleep(50);
+  }
+  assert.ok(prompt, 'the hook posted its PermissionRequest and got a prompt id');
+  await sleep(500);
+  assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), { status: 200, json: { kind: 'ok', lines: ['answered'] } });
+  assert.equal(await exited, 0);
+  assert.equal(out.join(''), JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }));
+  assert.equal(view(r)?.block, undefined);
 });

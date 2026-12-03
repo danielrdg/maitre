@@ -22,6 +22,7 @@ import { attach, runReception, startMaitre } from './reception.js';
 import { parseSetupArgs, runSetup, type SetupOptions } from './setup.js';
 import { recordRoomExit, reservedFlag, runRoom } from './room-run.js';
 import { pruneSessions, replaySessions } from './session-files.js';
+import { DecisionBoard } from './session-decisions.js';
 import { interactive, sessionRoutes } from './session-routes.js';
 import { LiveSessions } from './sessions.js';
 import { warnOnce } from './floors.js';
@@ -586,10 +587,18 @@ export async function main(argv: string[]): Promise<void> {
   const tickets = new TicketStore();
   const reception = rooms && receptionRoutes({ queue: new ReceptionQueue(), env: process.env, floorsChanged: () => rooms.refresh() });
   const scanDeps = defaultScanDeps(process.env);
+  const board = new DecisionBoard();
   const sessions =
     rooms &&
-    new LiveSessions(process.env, { isRoomSession: (s) => rooms.knowsSession(s), interactive: (s) => interactive(s, scanDeps) });
-  const hookRoutes = rooms && sessions && sessionRoutes({ sessions, env: process.env, scan: scanDeps });
+    new LiveSessions(process.env, {
+      isRoomSession: (s) => rooms.knowsSession(s),
+      interactive: (s) => interactive(s, scanDeps),
+      openPrompt: (s, p) => board.isOpen(s, p),
+      promptGone: (s, p) => board.close(s, p),
+      sessionGone: (s) => board.closeSession(s),
+    });
+  board.onDelivered((s, p, d) => sessions?.answered(s, p, d.behavior === 'deny'));
+  const hookRoutes = rooms && sessions && sessionRoutes({ sessions, env: process.env, scan: scanDeps, board });
   const loungeRoutes = rooms && liveRoutes(rooms, { tickets, reception });
   const server = await startLoungeServer({
     root,

@@ -1,0 +1,117 @@
+[
+  {
+    "name": "Bash permission offers yes-once and no",
+    "block": { "kind": "permission", "tool": "Bash", "detail": "ls", "promptId": "p1" },
+    "options": { "kind": "permission", "choices": ["yes-once", "no"] }
+  },
+  {
+    "name": "an Edit permission offers yes-once and no",
+    "block": { "kind": "permission", "tool": "Edit", "detail": "/w/a.ts" },
+    "options": { "kind": "permission", "choices": ["yes-once", "no"] }
+  },
+  {
+    "name": "a truncated Bash input offers no only",
+    "block": { "kind": "permission", "tool": "Bash", "detail": "ls", "truncated": true },
+    "options": { "kind": "permission", "choices": ["no"] }
+  },
+  {
+    "name": "ExitPlanMode is approved in the session",
+    "block": { "kind": "permission", "tool": "ExitPlanMode", "detail": "plan" },
+    "options": { "kind": "none", "why": "approve it in the session" }
+  },
+  {
+    "name": "a truncated ExitPlanMode is still approved in the session",
+    "block": { "kind": "permission", "tool": "ExitPlanMode", "detail": "plan", "truncated": true },
+    "options": { "kind": "none", "why": "approve it in the session" }
+  },
+  {
+    "name": "one plain question offers its labels",
+    "block": {
+      "kind": "question",
+      "tool": "AskUserQuestion",
+      "detail": "Which color?",
+      "questions": [{ "question": "Which color?", "options": [{ "label": "Green", "description": "g" }, { "label": "Blue" }] }]
+    },
+    "options": { "kind": "question", "labels": ["Green", "Blue"] }
+  },
+  {
+    "name": "a question with multiSelect false still offers its labels",
+    "block": {
+      "kind": "question",
+      "tool": "AskUserQuestion",
+      "detail": "Which color?",
+      "questions": [{ "question": "Which color?", "multiSelect": false, "options": [{ "label": "Green" }] }]
+    },
+    "options": { "kind": "question", "labels": ["Green"] }
+  },
+  {
+    "name": "two questions are answered in the session",
+    "block": {
+      "kind": "question",
+      "tool": "AskUserQuestion",
+      "detail": "A?",
+      "questions": [
+        { "question": "A?", "options": [{ "label": "x" }] },
+        { "question": "B?", "options": [{ "label": "y" }] }
+      ]
+    },
+    "options": { "kind": "none", "why": "answer it in the session" }
+  },
+  {
+    "name": "a question with no questions is answered in the session",
+    "block": { "kind": "question", "tool": "AskUserQuestion", "detail": "" },
+    "options": { "kind": "none", "why": "answer it in the session" }
+  },
+  {
+    "name": "multiSelect is answered in the session",
+    "block": {
+      "kind": "question",
+      "tool": "AskUserQuestion",
+      "detail": "Which?",
+      "questions": [{ "question": "Which?", "multiSelect": true, "options": [{ "label": "a" }, { "label": "b" }] }]
+    },
+    "options": { "kind": "none", "why": "answer it in the session" }
+  },
+  {
+    "name": "a question with a bidi override in a label is answered in the session",
+    "block": {
+      "kind": "question",
+      "tool": "AskUserQuestion",
+      "detail": "Which?",
+      "questions": [{ "question": "Which?", "options": [{ "label": "ok‮gpj.exe" }, { "label": "no" }] }]
+    },
+    "options": { "kind": "none", "why": "answer it in the session" }
+  },
+  {
+    "name": "a question already marked hidden (the filtered view) is answered in the session",
+    "block": {
+      "kind": "question",
+      "tool": "AskUserQuestion",
+      "detail": "Which?",
+      "hidden": true,
+      "questions": [{ "question": "Which?", "options": [{ "label": "a" }, { "label": "b" }] }]
+    },
+    "options": { "kind": "none", "why": "answer it in the session" }
+  },
+  {
+    "name": "a truncated question is answered in the session",
+    "block": {
+      "kind": "question",
+      "tool": "AskUserQuestion",
+      "detail": "Which?",
+      "truncated": true,
+      "questions": [{ "question": "Which?", "options": [{ "label": "a" }] }]
+    },
+    "options": { "kind": "none", "why": "answer it in the session" }
+  },
+  {
+    "name": "a coarse permission block (no tool) is answered in the session",
+    "block": { "kind": "permission", "tool": "", "detail": "" },
+    "options": { "kind": "none", "why": "answer it in the session" }
+  },
+  {
+    "name": "a coarse question block (no tool) is answered in the session",
+    "block": { "kind": "question", "tool": "", "detail": "" },
+    "options": { "kind": "none", "why": "answer it in the session" }
+  }
+]

@@ -682,3 +682,32 @@ test('maitre serve shows every Claude Code session: the registry scan at once an
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('maitre serve wires the decision board: a lounge answer reaches the hook’s poll and closes the card', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-serve-decisions-'));
+  const registry = join(home, 'claude-sessions');
+  const proc = join(home, 'proc');
+  fakeClaudeProc(proc, 4242, '555');
+  writeEntry(registry, { pid: 4242, procStart: '555', sessionId: SESSION, cwd: '/w/api', status: 'busy' });
+  const serve = run(home, ['serve', '--port', '0'], { MAITRE_CLAUDE_SESSIONS_DIR: registry, MAITRE_PROC_DIR: proc });
+  try {
+    const port = Number((await serve.line(/maitre serve: \S+:(\d+)\S*\n/))[1]);
+    const auth = { 'x-maitre-token': readInfo(home).token };
+    const block = async (): Promise<{ promptId?: string } | undefined> =>
+      ((await (await fetch(`http://127.0.0.1:${port}/api/state`, { headers: auth })).json()) as { rooms: { room: string; block?: { promptId?: string } }[] }).rooms.find((r) => r.room === `@${SESSION}`)?.block;
+    const line = { session: SESSION, event: 'PermissionRequest', entrypoint: 'cli', cwd: '/w/api', tool: 'Bash', input: { command: 'ls' } };
+    const asked = JSON.parse((await postJson(port, '/api/hook', auth, JSON.stringify({ v: 1, line }))).body) as { kind: string; prompt?: string };
+    assert.equal(asked.kind, 'ok');
+    assert.ok(asked.prompt, 'a prompt id for a registry-listed session');
+    assert.equal((await block())?.promptId, asked.prompt, 'the card offers the buttons while the prompt is open');
+    const poll = fetch(`http://127.0.0.1:${port}/api/hook/decision?session=${SESSION}&prompt=${asked.prompt}`, { headers: auth }).then((r) => r.json());
+    const answered = await postJson(port, `/api/sessions/${SESSION}/answer`, auth, JSON.stringify({ prompt: asked.prompt, choice: 'yes-once' }));
+    assert.deepEqual(JSON.parse(answered.body), { kind: 'ok', lines: ['answered'] });
+    assert.deepEqual(await poll, { kind: 'decision', decision: { behavior: 'allow' } });
+    assert.equal(await block(), undefined, 'delivered: the card is closed');
+  } finally {
+    serve.child.kill('SIGTERM');
+    await serve.exited;
+    rmSync(home, { recursive: true, force: true });
+  }
+});

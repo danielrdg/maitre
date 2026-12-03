@@ -5,6 +5,7 @@ import { warnOnce } from './floors.js';
 import type { LoungeAuth } from './lounge-server.js';
 import { defaultScanDeps, hostOf, liveFor, type ScanDeps } from './outside.js';
 import { message } from './pending.js';
+import { answerSession, type DecisionBoard } from './session-decisions.js';
 import { HOOK_PROTOCOL } from './session-protocol.js';
 import { appendSessionLine } from './session-files.js';
 import { sessionKey, type LiveSessions } from './sessions.js';
@@ -30,11 +31,6 @@ export const HOOK_CAPS = {
 type Cap = { chars: number; bytes: number };
 type Routes = (req: IncomingMessage, res: ServerResponse, url: URL, auth?: LoungeAuth) => boolean;
 
-// The decision board (Task 6) holds the prompts a session's hook waits on.
-export interface DecisionBoard {
-  open(session: string, prompt: string): void;
-}
-
 export interface SessionRouteDeps {
   sessions: LiveSessions;
   env: NodeJS.ProcessEnv;
@@ -47,6 +43,8 @@ const PR_URL = /https:\/\/github\.com\/[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,1
 const ELLIPSIS = '…';
 const MAX_COUNT = 100_000;
 const ASKED = new Set(['PreToolUse', 'PermissionRequest']);
+const PROMPT_ID = /^[A-Za-z0-9_-]{1,32}$/;
+const ANSWER_PATH = /^\/api\/sessions\/([^/]+)\/answer$/;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const size = (v: unknown): number => Buffer.byteLength(JSON.stringify(v));
@@ -243,7 +241,96 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     send(res, 200, { kind: 'ok', ...(prompt !== undefined ? { prompt } : {}) });
   }
 
+  // The hook's long-poll: held until the lounge has a decision for the prompt, it closes, or the hold ends.
+  async function decision(req: IncomingMessage, res: ServerResponse, board: DecisionBoard, url: URL): Promise<void> {
+    const session = url.searchParams.get('session');
+    const prompt = url.searchParams.get('prompt');
+    if (!isSessionId(session) || prompt === null || !PROMPT_ID.test(prompt)) {
+      fail(res, 400, 'the query needs a valid session and prompt');
+      return;
+    }
+    // The response's close, not the request's: since Node 16 the request closes once it has been read.
+    const closed = new Promise<void>((ok) => res.once('close', ok));
+    const reply = await board.poll(session, prompt, closed);
+    if (res.destroyed) return;
+    if (reply.kind === 'decision') res.once('finish', () => board.delivered(session, prompt));
+    send(res, 200, reply);
+  }
+
+  async function answer(req: IncomingMessage, res: ServerResponse, board: DecisionBoard, session: string): Promise<void> {
+    const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+    if (type !== 'application/json') {
+      req.resume();
+      fail(res, 400, 'the body must be JSON (content-type: application/json)');
+      return;
+    }
+    if (Number(req.headers['content-length'] ?? 0) > HOOK_BODY_MAX) {
+      req.resume();
+      tooLarge(res);
+      return;
+    }
+    const raw = await readBody(req);
+    if (raw === undefined) {
+      tooLarge(res);
+      return;
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(raw.toString('utf8'));
+    } catch {
+      fail(res, 400, 'the body is not valid JSON');
+      return;
+    }
+    const out = await answerSession(deps.sessions, board, session, body);
+    if ('error' in out) fail(res, out.status, out.error);
+    else send(res, 200, { kind: 'ok', lines: out.lines, ...(out.needsYou === true ? { needsYou: true } : {}) });
+  }
+
+  const guard = (res: ServerResponse, work: Promise<void>, what: string): void => {
+    work.catch((err: unknown) => {
+      warnOnce(`${what}: ${message(err)}`);
+      if (res.headersSent) res.destroy();
+      else fail(res, 500, 'the request could not be handled');
+    });
+  };
+
+  const notAllowed = (req: IncomingMessage, res: ServerResponse, allow: string): true => {
+    req.resume();
+    res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow });
+    res.end('Method not allowed');
+    return true;
+  };
+
   return (req, res, url, auth) => {
+    const board = deps.board;
+    if (board !== undefined && url.pathname === '/api/hook/decision') {
+      if (req.method !== 'GET') return notAllowed(req, res, 'GET');
+      if (auth !== 'header') {
+        req.resume();
+        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end('Forbidden');
+        return true;
+      }
+      guard(res, decision(req, res, board, url), '/api/hook/decision');
+      return true;
+    }
+    const answerFor = board !== undefined ? ANSWER_PATH.exec(url.pathname) : null;
+    if (board !== undefined && answerFor !== null) {
+      if (req.method !== 'POST') return notAllowed(req, res, 'POST');
+      let session: string;
+      try {
+        session = decodeURIComponent(answerFor[1]!);
+      } catch {
+        req.resume();
+        return fail(res, 400, 'invalid session id');
+      }
+      if (!isSessionId(session)) {
+        req.resume();
+        return fail(res, 400, 'invalid session id');
+      }
+      guard(res, answer(req, res, board, session), '/api/sessions/answer');
+      return true;
+    }
     if (url.pathname !== '/api/hook') return false;
     if (req.method !== 'POST') {
       req.resume();

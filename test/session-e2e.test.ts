@@ -127,67 +127,75 @@ const realLoungeStamp = (): number | undefined => {
 
 async function startRig(): Promise<Rig> {
   const root = mkdtempSync(join(tmpdir(), 'mt-'));
+  let server: LoungeServer | undefined;
   const maitreHome = join(root, 'h');
   const xdg = join(root, 'x');
   const work = join(root, 'w');
-  for (const d of [maitreHome, xdg, work]) mkdirSync(d);
-  const env: NodeJS.ProcessEnv = { HOME: root, MAITRE_HOME: maitreHome, XDG_CONFIG_HOME: xdg, CLAUDE_CONFIG_DIR: join(root, 'c') };
+  try {
+    for (const d of [maitreHome, xdg, work]) mkdirSync(d);
+    const env: NodeJS.ProcessEnv = { HOME: root, MAITRE_HOME: maitreHome, XDG_CONFIG_HOME: xdg, CLAUDE_CONFIG_DIR: join(root, 'c') };
 
-  mkdirSync(dirname(runtimeFile(env)), { recursive: true });
-  writeFileSync(runtimeFile(env), runtimeContent(process.execPath, maitreHome));
+    mkdirSync(dirname(runtimeFile(env)), { recursive: true });
+    writeFileSync(runtimeFile(env), runtimeContent(process.execPath, maitreHome));
 
-  const allowed = new Set<number>();
-  const scanDeps: ScanDeps = {
-    ...defaultScanDeps({ HOME: process.env.HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }),
-    proc: onlyPids(procReader(), allowed),
-    onlyFiles: (name) => [...allowed].some((pid) => name === `${pid}.json`),
-    // The test never reads a transcript.
-    readTranscript: () => [],
-  };
-  const rooms = new LiveRooms(env, { warn: () => {} });
-  const board = new DecisionBoard();
-  const sessions = new LiveSessions(env, {
-    place: async () => ({}),
-    lastReply: () => undefined,
-    isRoomSession: (s) => rooms.knowsSession(s),
-    interactive: (s) => interactive(s, scanDeps),
-    openPrompt: (s, p) => board.isOpen(s, p),
-    promptGone: (s, p) => board.close(s, p),
-    sessionGone: (s) => board.closeSession(s),
-  });
-  board.onDelivered((s, p, d) => sessions.answered(s, p, d.behavior === 'deny'));
-  rooms.attach(sessions);
-  const hook = sessionRoutes({ sessions, env, scan: scanDeps, board });
-  const live = liveRoutes(rooms);
-  const index = join(root, 'www');
-  mkdirSync(index);
-  writeFileSync(join(index, 'index.html'), '<!doctype html><title>x</title>');
-  const hits: string[] = [];
-  // The hook reads the token from lounge.json, so the server must hold that one.
-  const token = loungeToken(env);
-  const server = await startLoungeServer({
-    root: index,
-    port: 0,
-    token,
-    routes: (req, res, url, auth) => {
-      if (url.pathname === '/api/hook') hits.push(`${req.method} ${url.pathname}`);
-      return hook(req, res, url, auth) || live(req, res, url, auth);
-    },
-  });
-  claimLounge(server.port, env);
-  // The pointer and lounge.json must be the temp ones, never the owner's.
-  assert.ok(loungeFile(env).startsWith(`${root}/`), 'lounge.json is under the temp MAITRE_HOME');
-  assert.equal(readLoungeInfo(env)?.port, server.port);
-  assert.ok(runtimeFile(env).startsWith(`${root}/`), 'runtime.json is under the temp XDG_CONFIG_HOME');
+    const allowed = new Set<number>();
+    const scanDeps: ScanDeps = {
+      ...defaultScanDeps({ HOME: process.env.HOME, CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR }),
+      proc: onlyPids(procReader(), allowed),
+      onlyFiles: (name) => [...allowed].some((pid) => name === `${pid}.json`),
+      // The test never reads a transcript.
+      readTranscript: () => [],
+    };
+    const rooms = new LiveRooms(env, { warn: () => {} });
+    const board = new DecisionBoard();
+    const sessions = new LiveSessions(env, {
+      place: async () => ({}),
+      lastReply: () => undefined,
+      isRoomSession: (s) => rooms.knowsSession(s),
+      interactive: (s) => interactive(s, scanDeps),
+      openPrompt: (s, p) => board.isOpen(s, p),
+      promptGone: (s, p) => board.close(s, p),
+      sessionGone: (s) => board.closeSession(s),
+    });
+    board.onDelivered((s, p, d) => sessions.answered(s, p, d.behavior === 'deny'));
+    rooms.attach(sessions);
+    const hook = sessionRoutes({ sessions, env, scan: scanDeps, board });
+    const live = liveRoutes(rooms);
+    const index = join(root, 'www');
+    mkdirSync(index);
+    writeFileSync(join(index, 'index.html'), '<!doctype html><title>x</title>');
+    const hits: string[] = [];
+    // The hook reads the token from lounge.json, so the server must hold that one.
+    const token = loungeToken(env);
+    server = await startLoungeServer({
+      root: index,
+      port: 0,
+      token,
+      routes: (req, res, url, auth) => {
+        if (url.pathname === '/api/hook') hits.push(`${req.method} ${url.pathname}`);
+        return hook(req, res, url, auth) || live(req, res, url, auth);
+      },
+    });
+    claimLounge(server.port, env);
+    // The pointer and lounge.json must be the temp ones, never the owner's.
+    assert.ok(loungeFile(env).startsWith(`${root}/`), 'lounge.json is under the temp MAITRE_HOME');
+    assert.equal(readLoungeInfo(env)?.port, server.port);
+    assert.ok(runtimeFile(env).startsWith(`${root}/`), 'runtime.json is under the temp XDG_CONFIG_HOME');
 
-  scanTimer = setInterval(() => {
-    try {
-      sessions.scanned(scanOutside(env, scanDeps));
-    } catch {
-      // the next tick tries again
-    }
-  }, 1_000);
-  return { root, maitreHome, xdg, work, env, server, token, sessions, hits, allowed, scanDeps };
+    scanTimer = setInterval(() => {
+      try {
+        sessions.scanned(scanOutside(env, scanDeps));
+      } catch {
+        // the next tick tries again
+      }
+    }, 1_000);
+    return { root, maitreHome, xdg, work, env, server, token, sessions, hits, allowed, scanDeps };
+  } catch (err) {
+    clearInterval(scanTimer);
+    await server?.close();
+    rmSync(root, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 // The env of every claude this file starts: the real HOME (the login) and nothing of maître's or of the session this
@@ -248,7 +256,8 @@ class Stream {
       ],
       { cwd: rig.work, env: childEnv({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop' }), stdio: ['pipe', 'pipe', 'pipe'] },
     );
-    rig.allowed.add(this.child.pid!);
+    if (this.child.pid !== undefined) rig.allowed.add(this.child.pid);
+    this.child.on('error', (e) => (this.err += `spawn error: ${e.message}\n`));
     this.child.stdout!.setEncoding('utf8');
     this.child.stdout!.on('data', (c: string) => {
       this.buf += c;
@@ -357,6 +366,7 @@ describe('maître with a real throwaway claude', { skip }, () => {
       session = seen.room.slice(1);
       const block = rig.sessions.block(session)!;
       const prompt = block.promptId!;
+      assert.equal(block.tool, 'Bash');
       assert.ok(block.toolUseId, 'the block carries the PreToolUse tool_use_id');
       note(`permission block: tool=${block.tool} toolUseId=${block.toolUseId}`);
 
@@ -370,7 +380,7 @@ describe('maître with a real throwaway claude', { skip }, () => {
       first = eventsOf(session).length;
     });
 
-    test('deny with a reason keeps the tool from running', { timeout: 240_000 }, async () => {
+    test('deny with a reason keeps the tool from running', { timeout: 330_000 }, async () => {
       await until('the first turn to end', 60_000, () => eventsOf(session).some((l) => l.event === 'Stop'), () => stream.dump());
       const from = eventsOf(session).length;
       const prev = rig.sessions.block(session)?.promptId;
@@ -379,6 +389,8 @@ describe('maître with a real throwaway claude', { skip }, () => {
         const s = waitingFor();
         return s !== undefined && s.block!.promptId !== prev ? s : undefined;
       }, () => stream.dump());
+      assert.equal(seen.block!.tool, 'Bash');
+      assert.match(`${seen.block!.input ?? ''} ${seen.block!.detail}`, /e2e-no\.txt/);
       const prompt = seen.block!.promptId!;
 
       const reply = await call(`/api/sessions/${session}/answer`, { prompt, choice: 'no', message: 'not in this test' });
@@ -393,7 +405,7 @@ describe('maître with a real throwaway claude', { skip }, () => {
       first = eventsOf(session).length;
     });
 
-    test('a follow-up through the messaging socket reaches the session', { timeout: 240_000 }, async () => {
+    test('a follow-up through the messaging socket reaches the session', { timeout: 330_000 }, async () => {
       await until('the registry to show the session idle', 60_000, () => rig.sessions.facts(session)?.status === 'idle', () => stream.dump());
       const facts = rig.sessions.facts(session)!;
       note(`registry: host=${facts.host} entrypoint=${facts.entrypoint} status=${facts.status} socket=${facts.messagingSocket === undefined ? 'none' : 'yes'}`);
@@ -437,7 +449,18 @@ describe('maître with a real throwaway claude', { skip }, () => {
     let out = '';
     run.stdout.on('data', (c: Buffer) => (out += c));
     run.stderr.on('data', (c: Buffer) => (out += c));
-    const code = await new Promise<number | null>((r) => run.once('exit', (c) => r(c)));
+    run.on('error', (e) => (out += `spawn error: ${e.message}\n`));
+    let code: number | null | 'timeout';
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      code = await Promise.race([
+        new Promise<number | null>((r) => run.once('exit', (c) => r(c))),
+        new Promise<'timeout'>((r) => (timer = setTimeout(() => r('timeout'), 150_000))),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      await stopPid(run.pid);
+    }
     await sleep(1_000);
     const seen = entrypointsIn(log, 'SessionStart');
     note(`claude -p: exit=${code} SessionStart entrypoints=${JSON.stringify(seen)} hook posts=${rig.hits.length - posts}`);

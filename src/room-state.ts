@@ -31,6 +31,8 @@ export interface Block {
   // Set on the wire by LiveRooms when the question, a label or a description holds hidden, bidi or control
   // characters (blockHidden): it is sent filtered, and gets no buttons.
   hidden?: true;
+  // A session's prompt: the id the lounge issued for it, copied from the PermissionRequest line.
+  promptId?: string;
 }
 
 // Joiners and variation selectors: kept between emoji, yet a joiner that forms no known emoji draws as the two alone.
@@ -77,6 +79,19 @@ export function shownBlock(b: Block): Block {
   return { ...b, detail, ...(folder !== undefined ? { folder } : {}), questions, hidden: true };
 }
 
+// What the lounge knows of a Claude Code session that is no room's: where it runs and what can be done with it.
+// Not HookLine.outside, which marks a room's hook line from a Claude outside the room.
+export interface OutsideInfo {
+  host: 'desktop' | 'herdr' | 'tmux' | 'terminal' | 'unknown';
+  plugin: boolean;
+  label: string;
+  folder: string;
+  open?: 'herdr' | 'tmux';
+  message?: true;
+  mayHold?: true;
+  outdated?: true;
+}
+
 export interface RoomState {
   room: string;
   session: string;
@@ -103,6 +118,8 @@ export interface RoomState {
   registered?: true;
   // Set on another Claude session's figure: the room whose marker it inherited (see RoomSessions).
   guestOf?: string;
+  // Set by LiveSessions on a session's figure (never a room's).
+  outside?: OutsideInfo;
   // From pr.json: url only when it is a GitHub PR URL.
   notice?: { kind: 'ci' | 'review' | 'merged' | 'closed'; text: string; url?: string };
 }
@@ -423,7 +440,13 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
         tool === 'AskUserQuestion'
           ? (() => {
               const questions = parseQuestions(ev.input);
-              return { kind: 'question', tool, detail: clip(questions[0]?.question ?? '', DETAIL_MAX), questions };
+              return {
+                kind: 'question',
+                tool,
+                detail: clip(questions[0]?.question ?? '', DETAIL_MAX),
+                questions,
+                ...(ev.input_truncated === true ? { truncated: true } : {}),
+              };
             })()
           : {
               kind: 'permission',
@@ -432,6 +455,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
               ...blockInput(tool, ev),
             };
       if (match) block.toolUseId = match.id;
+      if (typeof ev.prompt_id === 'string') block.promptId = ev.prompt_id;
       const asker = match ? match.agentId : agentId;
       if (asker !== undefined) block.agentId = asker;
       s.block = block;
@@ -546,6 +570,16 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
   s[TRACK] = track;
   s.since = !reset && prev !== undefined && prev.state === s.state ? prev.since : ev.ts;
   return s;
+}
+
+// The block gone without a line of its own saying so (an answer, or the registry leaving 'waiting'). The state is
+// what the reducer would give the same block's end: a denied main prompt interrupts the turn, anything else goes on.
+export function dropBlock(s: RoomState, ts: number, denied: boolean): RoomState {
+  if (s.block === undefined) return s;
+  const main = s.block.agentId === undefined;
+  const { block: _gone, ...rest } = s;
+  const state: LiveState = s.waitingOn !== undefined ? 'smoke' : denied && main ? (s.prUrl ? 'whisky' : 'ready') : 'work';
+  return { ...rest, state, updatedAt: ts, since: s.state === state ? s.since : ts };
 }
 
 // A session that started (a spare, claimed or not) or only stopped shows nothing yet: it has done no work we saw.

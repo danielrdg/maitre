@@ -1010,12 +1010,13 @@ test('open replies {kind: ok} when the backend opens it (tmux)', async () => {
     fb.add('tmux');
     const spawned: { cmd: string; args: string[] }[] = [];
     const r = await rig({}, 1_000, { env: { DISPLAY: ':99', PATH: fb.bin }, spawnTerminal: (c) => void spawned.push(c) });
+    const tsock = (await peer()).path;
     r.live(SESSION, 303);
-    r.procs[303] = info({ env: { TMUX: '/tmp/tmux-1000/default,77,0', TMUX_PANE: '%3' } });
+    r.procs[303] = info({ env: { TMUX: `${tsock},77,0`, TMUX_PANE: '%3' } });
     r.scan();
     assert.deepEqual(await openPost(r, SESSION), { status: 200, json: { kind: 'ok' } });
     assert.deepEqual(fb.calls('tmux').map((c) => c[2]), ['select-window', 'select-pane']);
-    assert.deepEqual(spawned[0]!.args.slice(1), ['tmux', '-S', '/tmp/tmux-1000/default', 'attach-session', '-t', '%3']);
+    assert.deepEqual(spawned[0]!.args.slice(1), ['tmux', '-S', tsock, 'attach-session', '-t', '%3']);
   } finally {
     fb.cleanup();
   }
@@ -1083,7 +1084,7 @@ test('a client cannot choose the socket or the pane', async () => {
   const r = await rig({}, 1_000, { spawnTerminal: () => void spawned.push(1) });
   const p = await peer();
   r.live(SESSION, 431, { pid: 431, messagingSocketPath: p.path });
-  r.procs[431] = info({ env: { TMUX: '/tmp/tmux-1000/default,77,0', TMUX_PANE: '%3' } });
+  r.procs[431] = info({ env: { TMUX: `${p.path},77,0`, TMUX_PANE: '%3' } });
   r.scan();
   const refused = async (res: Promise<{ status: number; json: unknown }>) => assert.equal((await res).status, 400);
   await refused(messagePost(r, SESSION, { text: 'hi', path: '/tmp/x.sock' }));

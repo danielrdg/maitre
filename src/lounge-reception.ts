@@ -184,13 +184,17 @@ function which(name: string, env: NodeJS.ProcessEnv): string | undefined {
   return undefined;
 }
 
-export function terminalCommand(env: NodeJS.ProcessEnv, session = herdrSession(env)): TerminalCommand | undefined {
-  const attach = [which('herdr', env) ?? 'herdr', '--session', session];
+// A terminal emulator that runs `attach`; undefined when none is installed.
+export function terminalFor(env: NodeJS.ProcessEnv, attach: string[]): TerminalCommand | undefined {
   const x = which('x-terminal-emulator', env);
   if (x !== undefined) return { cmd: x, args: ['-e', ...attach] };
   const gnome = which('gnome-terminal', env);
   if (gnome !== undefined) return { cmd: gnome, args: ['--', ...attach] };
   return undefined;
+}
+
+export function terminalCommand(env: NodeJS.ProcessEnv, session = herdrSession(env)): TerminalCommand | undefined {
+  return terminalFor(env, [which('herdr', env) ?? 'herdr', '--session', session]);
 }
 
 const hasDisplay = (env: NodeJS.ProcessEnv) => Boolean(env.DISPLAY) || Boolean(env.WAYLAND_DISPLAY);

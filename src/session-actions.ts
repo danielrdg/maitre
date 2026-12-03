@@ -4,7 +4,8 @@ import { connect } from 'node:net';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { cleanEnv } from './env.js';
 import { PANE_ID, SESSION_NAME, focusPaneTab, HerdrError } from './herdr.js';
-import { NO_DISPLAY, NO_TERMINAL, displayEnv, spawnDetached, terminalCommand, type SpawnTerminal } from './lounge-reception.js';
+import { warnOnce } from './floors.js';
+import { NO_DISPLAY, NO_TERMINAL, displayEnv, spawnDetached, terminalCommand, terminalFor, type SpawnTerminal } from './lounge-reception.js';
 import type { OutsideSession } from './outside.js';
 import type { OutsideInfo } from './room-state.js';
 
@@ -62,15 +63,43 @@ export function socketOk(path: string, uid: number): boolean {
 
 const myUid = (): number => process.getuid?.() ?? -1;
 
+// tmux -S on a path somebody else bound would attach the new terminal to their server. The folder's mode is tmux's
+// own business (a custom -S may sit in /tmp), but the socket must be the user's own.
+function tmuxSocketOk(socket: string, uid: number): boolean {
+  try {
+    const st = lstatSync(socket);
+    return st.isSocket() && st.uid === uid;
+  } catch {
+    return false;
+  }
+}
+
+type Target = { open: 'herdr'; pane: string; session: string } | { open: 'tmux'; pane: string; socket: string };
+
+// The one place that turns facts into a target: the host the registry names, one live process, a target whose
+// pieces passed their rules, and for tmux a socket of the user's own.
+function targetOf(f: OutsideSession, uid: number): Target | undefined {
+  if (f.pids !== 1) return undefined;
+  if (f.host === 'herdr') {
+    const t = herdrTarget(f);
+    return t === undefined ? undefined : { open: 'herdr', ...t };
+  }
+  if (f.host === 'tmux') {
+    const t = tmuxTarget(f);
+    return t !== undefined && tmuxSocketOk(t.socket, uid) ? { open: 'tmux', ...t } : undefined;
+  }
+  return undefined;
+}
+
 // What the facts support, and only what was measured: herdr by `tab focus`, tmux by select-window and select-pane
 // (the host the registry names decides; a tmux inside a herdr pane is a herdr session). Two live processes under one
-// session id make the target ambiguous, so nothing is offered.
-export function actionsFor(f: OutsideSession, _env: NodeJS.ProcessEnv): Pick<OutsideInfo, 'open' | 'message'> {
+// session id make the target ambiguous, so nothing is offered. `uid` is injectable for tests.
+export function actionsFor(f: OutsideSession, _env: NodeJS.ProcessEnv, uid = myUid()): Pick<OutsideInfo, 'open' | 'message'> {
   const out: Pick<OutsideInfo, 'open' | 'message'> = {};
   if (f.pids !== 1) return out;
-  if (f.host === 'herdr' && herdrTarget(f) !== undefined) out.open = 'herdr';
-  else if (f.host === 'tmux' && tmuxTarget(f) !== undefined) out.open = 'tmux';
-  if (f.messagingSocket !== undefined && socketOk(f.messagingSocket, myUid())) out.message = true;
+  const open = targetOf(f, uid)?.open;
+  if (open !== undefined) out.open = open;
+  if (f.messagingSocket !== undefined && socketOk(f.messagingSocket, uid)) out.message = true;
   return out;
 }
 
@@ -79,8 +108,13 @@ type Opened = { ok: true } | { ok: false; status: number; message: string };
 function tmuxCall(socket: string, args: string[], env: NodeJS.ProcessEnv): Promise<boolean> {
   return new Promise((resolve) => {
     try {
-      execFile('tmux', ['-S', socket, ...args], { env, timeout: TMUX_TIMEOUT_MS, killSignal: 'SIGKILL' }, (err) => resolve(err === null));
-    } catch {
+      execFile('tmux', ['-S', socket, ...args], { env, timeout: TMUX_TIMEOUT_MS, killSignal: 'SIGKILL' }, (err) => {
+        // A pane that is gone exits 1: the caller's answer. tmux missing or hung is the machine's, and worth a line.
+        if (err !== null && typeof err.code !== 'number') warnOnce(`tmux ${args[0]}: ${err.killed === true ? 'timed out' : String(err.code ?? err.signal ?? 'failed')}`);
+        resolve(err === null);
+      });
+    } catch (err) {
+      warnOnce(`tmux ${args[0]}: ${(err as NodeJS.ErrnoException).code ?? 'failed'}`);
       resolve(false);
     }
   });
@@ -95,26 +129,22 @@ function terminalEnv(denv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 }
 
 // Brings the session's own pane forward and opens a terminal on it. Never takes a path or a pane from a client.
-export async function openOutside(f: OutsideSession, env: NodeJS.ProcessEnv, deps: { spawnTerminal?: SpawnTerminal } = {}): Promise<Opened> {
+export async function openOutside(f: OutsideSession, env: NodeJS.ProcessEnv, deps: { spawnTerminal?: SpawnTerminal; uid?: number } = {}): Promise<Opened> {
   const spawnTerminal = deps.spawnTerminal ?? spawnDetached;
-  const herdr = f.pids === 1 && f.host === 'herdr' ? herdrTarget(f) : undefined;
-  const tmux = f.pids === 1 && f.host === 'tmux' ? tmuxTarget(f) : undefined;
-  if (herdr === undefined && tmux === undefined) return { ok: false, status: 409, message: CANNOT_OPEN };
+  const target = targetOf(f, deps.uid ?? myUid());
+  if (target === undefined) return { ok: false, status: 409, message: CANNOT_OPEN };
   const denv = await displayEnv(env);
   if (denv === undefined) return { ok: false, status: 503, message: NO_DISPLAY };
-  const base = terminalCommand(denv, herdr?.session);
-  if (base === undefined) return { ok: false, status: 503, message: NO_TERMINAL };
-  let cmd = base;
+  const cmd = target.open === 'herdr' ? terminalCommand(denv, target.session) : terminalFor(denv, ['tmux', '-S', target.socket, 'attach-session', '-t', target.pane]);
+  if (cmd === undefined) return { ok: false, status: 503, message: NO_TERMINAL };
   try {
-    if (herdr !== undefined) {
-      await focusPaneTab(herdr.pane, herdr.session);
-    } else if (tmux !== undefined) {
+    if (target.open === 'herdr') {
+      await focusPaneTab(target.pane, target.session);
+    } else {
       const tenv = terminalEnv(denv);
-      if (!(await tmuxCall(tmux.socket, ['select-window', '-t', tmux.pane], tenv)) || !(await tmuxCall(tmux.socket, ['select-pane', '-t', tmux.pane], tenv))) {
+      if (!(await tmuxCall(target.socket, ['select-window', '-t', target.pane], tenv)) || !(await tmuxCall(target.socket, ['select-pane', '-t', target.pane], tenv))) {
         return { ok: false, status: 409, message: NOT_RUNNING };
       }
-      // terminalCommand ends with the herdr client's three words: they become tmux's.
-      cmd = { cmd: base.cmd, args: [...base.args.slice(0, -3), 'tmux', '-S', tmux.socket, 'attach-session', '-t', tmux.pane] };
     }
   } catch (err) {
     // No herdr server (after a reboot, say) means nothing runs there.
@@ -148,6 +178,8 @@ export function sendPeerMessage(path: string, text: string, opts: { replyMs?: nu
       done = true;
       clearTimeout(guard);
       clearTimeout(quiet);
+      // destroy() may still emit an error, and the once-listener below is spent by then.
+      sock.on('error', () => {});
       sock.destroy();
       resolve(r);
     };

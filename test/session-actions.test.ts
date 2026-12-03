@@ -125,6 +125,40 @@ test('sendPeerMessage: bytes the socket writes back change nothing, and a quiet 
   assert.deepEqual(await sendPeerMessage(talker, 'x', { replyMs: 100 }), { sent: true }, 'a reply is Task 10’s to read');
 });
 
+test('sendPeerMessage: a socket that reads the line and then drops or resets the connection is still sent', async () => {
+  const dir = tmp();
+  const reads = join(dir, 'r');
+  let got = '';
+  const reader = createServer((c) => {
+    c.setEncoding('utf8');
+    c.on('error', () => {});
+    c.on('data', (d: string) => {
+      got += d;
+      c.destroy();
+    });
+  });
+  servers.push(reader);
+  await new Promise<void>((ok) => reader.listen(reads, ok));
+  assert.deepEqual(await sendPeerMessage(reads, 'hello', { replyMs: 200 }), { sent: true });
+  assert.equal(got, '{"type":"user","message":{"role":"user","content":"hello"}}\n');
+  // Closed with the line still unread: the kernel resets the peer (ECONNRESET) after the write went through.
+  const resets = join(dir, 'x');
+  const dropper = createServer({ pauseOnConnect: true }, (c) => {
+    c.on('error', () => {});
+    setTimeout(() => c.destroy(), 50);
+  });
+  servers.push(dropper);
+  await new Promise<void>((ok) => dropper.listen(resets, ok));
+  assert.deepEqual(await sendPeerMessage(resets, 'hello', { replyMs: 500 }), { sent: true });
+});
+
+test('sendPeerMessage: a second error after it settled does not crash the process', async () => {
+  const sock = join(tmp(), 's');
+  await listen(sock, (_d, end) => end());
+  for (let i = 0; i < 5; i++) assert.deepEqual(await sendPeerMessage(sock, 'x', { replyMs: 20 }), { sent: true });
+  await new Promise((ok) => setTimeout(ok, 50));
+});
+
 test('sendPeerMessage: a refused connection is not delivered', async () => {
   const dir = tmp();
   const missing = join(dir, 'gone');
@@ -198,22 +232,29 @@ test('openOutside on herdr: a pane that is gone is not running, no display is 50
   }
 });
 
+async function tmuxSocket(): Promise<string> {
+  const sock = join(tmp(), 't');
+  await listen(sock);
+  return sock;
+}
+
 test('openOutside on tmux selects the pane, then attaches', async () => {
   const { fb, env } = sandboxEnv();
   try {
     fb.add('tmux');
+    const sock = await tmuxSocket();
     const spawned: { cmd: string; args: string[]; env: NodeJS.ProcessEnv }[] = [];
-    const f = facts({ TMUX: '/tmp/tmux-1000/default,77,0', TMUX_PANE: '%3' }, { host: 'tmux' });
+    const f = facts({ TMUX: `${sock},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' });
     const res = await openOutside(f, { ...env, TMUX: '/other,1,0', TMUX_PANE: '%9' }, { spawnTerminal: (c, e) => void spawned.push({ ...c, env: e }) });
     assert.deepEqual(res, { ok: true });
     assert.deepEqual(fb.calls('tmux'), [
-      ['-S', '/tmp/tmux-1000/default', 'select-window', '-t', '%3'],
-      ['-S', '/tmp/tmux-1000/default', 'select-pane', '-t', '%3'],
+      ['-S', sock, 'select-window', '-t', '%3'],
+      ['-S', sock, 'select-pane', '-t', '%3'],
     ]);
     assert.equal(spawned.length, 1);
     const c = spawned[0]!;
     assert.equal(c.args[0], '-e');
-    assert.deepEqual(c.args.slice(1), ['tmux', '-S', '/tmp/tmux-1000/default', 'attach-session', '-t', '%3']);
+    assert.deepEqual(c.args.slice(1), ['tmux', '-S', sock, 'attach-session', '-t', '%3']);
     assert.equal(c.env.TMUX, undefined);
     assert.equal(c.env.TMUX_PANE, undefined);
   } finally {
@@ -225,11 +266,39 @@ test('openOutside on tmux: a pane that is gone is not running and opens nothing'
   const { fb, env } = sandboxEnv();
   try {
     fb.add('tmux', { exit: 1 });
+    const sock = await tmuxSocket();
     const spawned: unknown[] = [];
-    const f = facts({ TMUX: '/tmp/tmux-1000/default,77,0', TMUX_PANE: '%3' }, { host: 'tmux' });
+    const f = facts({ TMUX: `${sock},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' });
     assert.deepEqual(await openOutside(f, env, { spawnTerminal: () => void spawned.push(1) }), { ok: false, status: 409, message: 'not running' });
-    assert.deepEqual(fb.calls('tmux'), [['-S', '/tmp/tmux-1000/default', 'select-window', '-t', '%3']], 'select-pane is not tried after select-window failed');
+    assert.deepEqual(fb.calls('tmux'), [['-S', sock, 'select-window', '-t', '%3']], 'select-pane is not tried after select-window failed');
     assert.deepEqual(spawned, []);
+  } finally {
+    fb.cleanup();
+  }
+});
+
+test('openOutside on tmux never calls tmux on a socket that is a file or another user’s', async () => {
+  const { fb, env } = sandboxEnv();
+  try {
+    fb.add('tmux');
+    const dir = tmp();
+    writeFileSync(join(dir, 'file'), 'x');
+    const real = await tmuxSocket();
+    const spawned: unknown[] = [];
+    const deps = { spawnTerminal: () => void spawned.push(1), uid: UID };
+    const file = facts({ TMUX: `${join(dir, 'file')},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' });
+    assert.deepEqual(await openOutside(file, env, deps), { ok: false, status: 409, message: 'cannot open this session from the lounge' });
+    symlinkSync(real, join(dir, 'link'));
+    const link = facts({ TMUX: `${join(dir, 'link')},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' });
+    assert.equal((await openOutside(link, env, deps)).ok, false, 'a symlink');
+    const missing = facts({ TMUX: `${join(dir, 'missing')},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' });
+    assert.equal((await openOutside(missing, env, deps)).ok, false);
+    const theirs = facts({ TMUX: `${real},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' });
+    assert.deepEqual(await openOutside(theirs, env, { ...deps, uid: UID + 1 }), { ok: false, status: 409, message: 'cannot open this session from the lounge' });
+    assert.deepEqual(fb.calls('tmux'), [], 'no tmux call on any of them');
+    assert.deepEqual(spawned, []);
+    assert.equal((await openOutside(theirs, env, deps)).ok, true, 'the same socket with the right owner opens');
+    assert.equal(fb.calls('tmux').length, 2);
   } finally {
     fb.cleanup();
   }
@@ -257,7 +326,7 @@ test('actionsFor offers only what was verified and what the facts support', asyn
   await listen(sock);
   const env: NodeJS.ProcessEnv = {};
   const herdrEnv = { HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK } as const;
-  const tmuxEnv = { TMUX: '/tmp/tmux-1000/default,77,0', TMUX_PANE: '%3' } as const;
+  const tmuxEnv = { TMUX: `${await tmuxSocket()},77,0`, TMUX_PANE: '%3' } as const;
   assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', messagingSocket: sock }), env), { open: 'herdr', message: true });
   assert.deepEqual(actionsFor(facts(tmuxEnv, { host: 'tmux', messagingSocket: sock }), env), { open: 'tmux', message: true });
   assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr' }), env), { open: 'herdr' }, 'no messaging socket');
@@ -266,6 +335,8 @@ test('actionsFor offers only what was verified and what the facts support', asyn
   assert.deepEqual(actionsFor(facts({ HERDR_PANE_ID: 'w2:p1' }, { host: 'herdr' }), env), {}, 'herdr without a session named by its socket');
   assert.deepEqual(actionsFor(facts({ ...herdrEnv, ...tmuxEnv }, { host: 'tmux' }), env), { open: 'tmux' }, 'the host the registry facts name decides');
   assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'tmux' }), env), {}, 'tmux host without tmux env');
+  assert.deepEqual(actionsFor(facts(tmuxEnv, { host: 'tmux' }), env, UID + 1), {}, 'a tmux socket of another owner');
+  assert.deepEqual(actionsFor(facts({ TMUX: `${join(dir, 'nope')},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' }), env), {}, 'no socket at that path');
   writeFileSync(join(dir, 'file'), 'x');
   assert.deepEqual(actionsFor(facts({}, { host: 'terminal', messagingSocket: join(dir, 'file') }), env), {}, 'a file is not a socket');
   assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', messagingSocket: sock, pids: 2 }), env), {}, 'two live processes for one session id: nothing is offered');

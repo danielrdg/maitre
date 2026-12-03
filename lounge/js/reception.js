@@ -85,7 +85,10 @@ export function receptionSession({ lang = 'en', fetchImpl } = {}) {
 export const openTerminal = (room, fetchImpl, lang) => openAt(`api/rooms/${encodeURIComponent(room)}/terminal`, fetchImpl, lang);
 
 // A session's own terminal pane, from the registry's facts only: the id is all the page sends.
-export const openSession = (session, fetchImpl, lang) => openAt(`api/sessions/${encodeURIComponent(session)}/open`, fetchImpl, lang);
+export async function openSession(session, fetchImpl, lang = 'en') {
+  const r = await openAt(`api/sessions/${encodeURIComponent(session)}/open`, fetchImpl, lang);
+  return r.ok ? r : { ...r, message: said(lang, r.message) };
+}
 
 async function openAt(url, fetchImpl = fetch, lang = 'en') {
   let res;
@@ -126,16 +129,53 @@ export function sendAnswer(room, body, fetchImpl = fetch, lang = 'en', { timeout
   return deliver(`api/rooms/${encodeURIComponent(room)}/answer`, body, fetchImpl, lang, timeoutMs, true);
 }
 
-// What the lounge says to a session's answer, word for word the server's (src/session-decisions.ts): said() shows
-// them in the page's language, and anything else as the server sent it.
-const SERVER_TEXT = new Map([
+// What the lounge says to a session, word for word the server's (src/session-decisions.ts, session-actions.ts,
+// session-routes.ts, lounge-reception.ts; a test pins each): said() shows them in the page's language, and anything
+// else as the server sent it.
+export const SERVER_TEXT = new Map([
   ['this prompt moved on; look again', 'session.moved'],
   ['sent, but the session has not picked it up yet; check it', 'session.notPicked'],
   ['approve it in the session', 'session.approveInSession'],
   ['answer it in the session', 'session.answerInSession'],
   ['answered', 'session.answered'],
+  ['not running', 'session.notRunning'],
+  ['cannot open this session from the lounge', 'session.cannotOpen'],
+  ['cannot message this session from the lounge', 'session.cannotMessage'],
+  ['answer the prompt first', 'session.promptFirst'],
+  ['could not start a terminal', 'session.noTerminalStart'],
+  ['the request must be an empty JSON object', 'session.emptyObject'],
+  ['no display; run maitre in a terminal', 'session.noDisplay'],
+  ['no terminal found; install x-terminal-emulator or gnome-terminal', 'session.noTerminal'],
+  ['the request must be a JSON object with a text', 'session.textNotObject'],
+  ['the request holds an unknown field', 'session.textUnknownField'],
+  ['the text must be a non-empty string', 'session.textEmpty'],
+  ['the text is too long (at most 2000 characters)', 'session.textTooLong'],
+  ['the text holds hidden or control characters; type it in the tab', 'session.textHidden'],
 ]);
-const said = (lang, line) => (SERVER_TEXT.has(line) ? t(SERVER_TEXT.get(line), lang) : line);
+// The follow-up's own lines: a sent line may end with the hold note, and a refusal carries a reason.
+export const PEER = { sent: 'sent as a message from another session', mayHold: '; it may be held for approval', notDelivered: 'not delivered: ' };
+export const WHY = new Map([
+  ['its socket is not one maître can trust', 'session.whyUntrusted'],
+  ['timed out', 'session.whyTimedOut'],
+  ['closed before the line was written', 'session.whyClosed'],
+]);
+const WHY_CONNECT = /^could not connect or write \((E[A-Z0-9]{2,20}|error)\)$/;
+
+export function said(lang, line) {
+  if (SERVER_TEXT.has(line)) return t(SERVER_TEXT.get(line), lang);
+  if (line.startsWith(PEER.sent)) {
+    const rest = line.slice(PEER.sent.length);
+    if (rest === '') return t('session.peerSent', lang);
+    if (rest === PEER.mayHold) return t('session.peerSent', lang) + t('session.peerMayHold', lang);
+  }
+  if (line.startsWith(PEER.notDelivered)) {
+    const why = line.slice(PEER.notDelivered.length);
+    const code = WHY_CONNECT.exec(why);
+    if (WHY.has(why)) return `${t('session.notDelivered', lang)}: ${t(WHY.get(why), lang)}`;
+    if (code) return `${t('session.notDelivered', lang)}: ${t('session.whyConnect', lang, { code: code[1] })}`;
+  }
+  return line;
+}
 
 // A session's prompt, answered like a room's block: a 409 is "moved", and the reply may say the session has not
 // picked the answer up (needsYou).
@@ -144,8 +184,9 @@ export async function sendSessionAnswer(session, body, fetchImpl = fetch, lang =
   return { ...r, lines: r.lines.map(l => said(lang, l)) };
 }
 
-export function sendSessionMessage(session, text, fetchImpl = fetch, lang = 'en', { timeoutMs = MESSAGE_TIMEOUT_MS } = {}) {
-  return deliver(`api/sessions/${encodeURIComponent(session)}/message`, { text }, fetchImpl, lang, timeoutMs, false);
+export async function sendSessionMessage(session, text, fetchImpl = fetch, lang = 'en', { timeoutMs = MESSAGE_TIMEOUT_MS } = {}) {
+  const r = await deliver(`api/sessions/${encodeURIComponent(session)}/message`, { text }, fetchImpl, lang, timeoutMs, false);
+  return { ...r, lines: r.lines.map(l => said(lang, l)) };
 }
 
 // The message field's text for the room, answered like sendAnswer; there is no block to move on from.

@@ -1,10 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { HookLine } from '../src/events.js';
 import type { OutsideSession } from '../src/outside.js';
 import type { RoomState } from '../src/room-state.js';
 import type { Place } from '../src/session-place.js';
-import { LiveSessions, MAX_SESSIONS, MISSES_TO_LEAVE, NO_REGISTRY_MS, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
+import { assistant, user, writeTranscript } from './transcript-fixtures.js';
+import { LiveSessions, ENDED_GRACE_MS, MAX_SESSIONS, MISSES_TO_LEAVE, NO_REGISTRY_MS, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
 
 const ENV = { HOME: '/h/u', MAITRE_HOME: '/h/u/.maitre', XDG_CONFIG_HOME: '/h/u/.config', CLAUDE_CONFIG_DIR: '/h/u/.claude' };
 const flush = () => new Promise<void>((r) => setImmediate(r));
@@ -347,6 +351,20 @@ test('a late line after SessionEnd does not bring the figure back; a SessionStar
   assert.equal(r.store.view('s-a')?.state, 'coffee');
 });
 
+test('a session the registry lists after its SessionEnd is a resume once the grace has passed', () => {
+  const r = rig();
+  r.feed('s-a', 'SessionStart');
+  r.feed('s-a', 'SessionEnd');
+  r.clock.t += ENDED_GRACE_MS - 1;
+  r.store.scanned(scan([fact('s-a')]));
+  assert.equal(r.store.view('s-a'), undefined, 'a dying process still in the registry');
+  r.clock.t += 1;
+  r.store.scanned(scan([fact('s-a')]));
+  assert.equal(r.store.view('s-a')?.session, 's-a', 'a resume whose SessionStart was lost');
+  r.feed('s-a', 'PreToolUse', { tool: 'Bash', tool_use_id: 't1', input: { command: 'ls' } });
+  assert.equal(r.store.view('s-a')?.state, 'work');
+});
+
 test('a session never seen in the registry leaves after 30 quiet minutes, never while blocked', () => {
   const r = rig({ interactive: () => true });
   r.feed('s-a', 'SessionStart');
@@ -572,4 +590,25 @@ test('a registry-only session that gets plugin lines becomes a plugin session', 
   assert.equal(r.store.view('s-a')?.state, 'work');
   assert.equal(r.store.facts('s-a')?.pid, 101);
   assert.equal(r.store.facts('nobody'), undefined);
+});
+
+test("the default lastReply is the transcript's last assistant turn, read again when the file changes", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), 'maitre-sess-')));
+  try {
+    const env = { HOME: home, MAITRE_HOME: join(home, '.maitre'), XDG_CONFIG_HOME: join(home, '.config'), CLAUDE_CONFIG_DIR: join(home, '.claude') };
+    const projects = join(env.CLAUDE_CONFIG_DIR, 'projects');
+    const say = (text: string) => ({ ...(assistant('claude-opus-5-5') as object), message: { role: 'assistant', content: [{ type: 'text', text }] } });
+    const store = new LiveSessions(env, { now: () => 1_000, place: async () => ({}) });
+    store.scanned(scan([fact('s-a')]));
+    assert.equal(store.view('s-a')?.reply, undefined, 'no transcript, no reply');
+    writeTranscript(projects, 'p', 's-a', [user('hi'), say('first answer'), user('more'), say('second\nanswer'), user('and')]);
+    store.scanned(scan([fact('s-a')]));
+    assert.equal(store.view('s-a')?.reply, 'second\nanswer');
+    writeTranscript(projects, 'p', 's-a', [user('hi'), say('first answer'), user('more'), say('second\nanswer'), user('and'), say('third answer')]);
+    store.scanned(scan([fact('s-a')]));
+    assert.equal(store.view('s-a')?.reply, 'third answer');
+    assert.equal(store.view('s-a')?.state, 'work');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

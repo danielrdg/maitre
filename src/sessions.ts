@@ -16,6 +16,8 @@ export const NO_REGISTRY_MS = 30 * 60_000;
 export const MISSES_TO_LEAVE = 2;
 export const SHOW_GRACE_MS = 5_000;
 export const MAX_SESSIONS = 200;
+// How long after its SessionEnd a session the registry still lists is taken for a dying process; later, for a resume.
+export const ENDED_GRACE_MS = 10_000;
 
 const TASK_MAX = 120;
 const LABEL_MAX = 40;
@@ -93,8 +95,9 @@ function defaultLastReply(env: NodeJS.ProcessEnv): (session: string) => string |
 // Every Claude Code session that is no room's, folded from the plugin's lines and the registry scan.
 export class LiveSessions {
   private readonly entries = new Map<string, Entry>();
-  // Sessions that sent their SessionEnd: a late line of theirs does not bring the figure back; a SessionStart does.
-  private readonly ended = new Set<string>();
+  // Sessions that sent their SessionEnd, and when: a late line of theirs does not bring the figure back, a SessionStart
+  // does, and so does the registry listing them once ENDED_GRACE_MS has passed (a resume whose SessionStart was lost).
+  private readonly ended = new Map<string, number>();
   private readonly listeners = new Set<(s: RoomState) => void>();
   private readonly now: () => number;
   private readonly home: string;
@@ -151,7 +154,12 @@ export class LiveSessions {
     const unknown = new Set(scan.unreadable);
     const listed = new Set<string>();
     for (const f of scan.sessions) {
-      if (!isSessionId(f.session) || this.deps.isRoomSession?.(f.session) === true || this.ended.has(f.session)) continue;
+      if (!isSessionId(f.session) || this.deps.isRoomSession?.(f.session) === true) continue;
+      const endedAt = this.ended.get(f.session);
+      if (endedAt !== undefined) {
+        if (at - endedAt < ENDED_GRACE_MS) continue;
+        this.ended.delete(f.session);
+      }
       let e = this.entries.get(f.session);
       if (e === undefined) {
         e = this.open(f.session);
@@ -289,8 +297,9 @@ export class LiveSessions {
     if (open !== undefined) this.deps.promptGone?.(e.session, open);
     this.entries.delete(e.session);
     if (ended) {
-      this.ended.add(e.session);
-      if (this.ended.size > ENDED_KEPT) this.ended.delete(this.ended.values().next().value!);
+      this.ended.delete(e.session);
+      this.ended.set(e.session, at);
+      if (this.ended.size > ENDED_KEPT) this.ended.delete(this.ended.keys().next().value!);
     }
     this.deps.sessionGone?.(e.session);
     if (view === undefined) return;

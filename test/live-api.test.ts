@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { roomActivity } from '../src/activity.js';
 import type { HookLine } from '../src/events.js';
 import { EventTail } from '../src/event-tail.js';
-import { LiveRooms, liveRoutes } from '../src/live-api.js';
+import { LiveRooms, forTicks, liveRoutes } from '../src/live-api.js';
 import { startLoungeServer, type LoungeServer } from '../src/lounge-server.js';
 import { roomDir } from '../src/paths.js';
 import { writeQueue, type QueueEntry } from '../src/queue.js';
@@ -1531,4 +1531,139 @@ test("LiveRooms: a guest walks out at once when the room's Claude ends with Sess
   const line = (session: string, event: string, ts: number, outside = false): HookLine => ({ v: 1, ts, room: 'r1', session, event, ...(outside ? { outside: true as const } : {}) });
   for (const l of [line('own', 'SessionStart', 10), line('bg', 'UserPromptSubmit', 11, true), line('own', 'SessionEnd', 12), line('', 'MaitreExit', 13)]) rooms.apply(l);
   assert.ok(seen.includes('r1~bg:exit'), 'no refresh needed');
+});
+
+// A stand-in for LiveSessions: what LiveRooms.attach reads and subscribes to.
+function fakeSource(initial: RoomState[] = []) {
+  const fns = new Set<(s: RoomState) => void>();
+  const held = new Map(initial.map((s) => [s.room, s]));
+  return {
+    states: (): RoomState[] => [...held.values()],
+    on(fn: (s: RoomState) => void) {
+      fns.add(fn);
+      return () => {
+        fns.delete(fn);
+      };
+    },
+    send(s: RoomState) {
+      if (s.state === 'exit') held.delete(s.room);
+      else held.set(s.room, s);
+      for (const fn of [...fns]) fn(s);
+    },
+    listeners: () => fns.size,
+  };
+}
+
+const sessionView = (id: string, extra: Partial<RoomState> = {}): RoomState => ({
+  room: `@${id}`,
+  session: id,
+  model: 'unknown',
+  state: 'work',
+  since: 1,
+  updatedAt: 1,
+  task: '',
+  steps: [],
+  subagents: [],
+  kind: 'code',
+  project: 'api',
+  outside: { host: 'terminal', plugin: true, label: id, folder: '' },
+  ...extra,
+});
+
+test('LiveRooms: attached sessions are in the snapshot, the SSE stream and the floors', async () => {
+  const home = tmp('maitre-live-attach-');
+  const root = tmp('maitre-live-root-');
+  writeFileSync(join(root, 'index.html'), '<!doctype html><title>x</title>');
+  const rooms = new LiveRooms({ MAITRE_HOME: home }, { warn: () => {} });
+  const src = fakeSource();
+  rooms.attach(src);
+  const server = await startLoungeServer({ root, port: 0, token: TOKEN, routes: liveRoutes(rooms) });
+  let client: SseClient | undefined;
+  try {
+    client = await sse(server.port);
+    await waitFor(() => client!.events.length === 1);
+    assert.deepEqual((JSON.parse(client.events[0]!.data) as { floors: unknown[] }).floors, []);
+    src.send(sessionView('s1'));
+    await waitFor(() => client!.events.some((e) => e.event === 'room'));
+    const sent = client.events.find((e) => e.event === 'room');
+    assert.equal((JSON.parse(sent!.data) as RoomState).room, '@s1');
+    assert.deepEqual(rooms.floors().map((f) => f.project), ['api']);
+    assert.deepEqual(rooms.snapshot().map((r) => r.room), ['@s1']);
+    assert.deepEqual((JSON.parse((await call(server.port, '/api/state')).body) as { rooms: RoomState[] }).rooms.map((r) => r.room), ['@s1']);
+  } finally {
+    client?.close();
+    await server.close();
+  }
+});
+
+test('LiveRooms: a session already in the source when it is attached is shown, and its floor is told', () => {
+  const rooms = new LiveRooms({ MAITRE_HOME: tmp('maitre-live-attach-pre-') }, { warn: () => {} });
+  rooms.floors();
+  const told: string[][] = [];
+  rooms.onFloors((f: FloorRow[]) => told.push(f.map((x) => x.project)));
+  const src = fakeSource([sessionView('s1')]);
+  rooms.attach(src);
+  assert.deepEqual(told, [['api']]);
+  assert.deepEqual(rooms.snapshot().map((r) => r.room), ['@s1']);
+});
+
+test('LiveRooms: detaching a source stops its views, and its figures leave the snapshot', () => {
+  const rooms = new LiveRooms({ MAITRE_HOME: tmp('maitre-live-detach-') }, { warn: () => {} });
+  const src = fakeSource();
+  const detach = rooms.attach(src);
+  assert.equal(src.listeners(), 1);
+  detach();
+  assert.equal(src.listeners(), 0);
+  src.send(sessionView('s1'));
+  assert.deepEqual(rooms.snapshot(), []);
+});
+
+test('LiveRooms: refresh never sweeps a session as a vanished guest', () => {
+  const rooms = new LiveRooms({ MAITRE_HOME: tmp('maitre-live-attach-sweep-') }, { warn: () => {} });
+  const src = fakeSource();
+  rooms.attach(src);
+  const seen: string[] = [];
+  rooms.on((r) => seen.push(`${r.room}:${r.state}`));
+  src.send(sessionView('s1'));
+  src.send(sessionView('a~b'));
+  rooms.refresh();
+  rooms.refresh();
+  assert.deepEqual(seen, ['@s1:work', '@a~b:work'], 'a key with a tilde is still no guest');
+  assert.deepEqual(rooms.snapshot().map((r) => r.room).sort(), ['@a~b', '@s1']);
+});
+
+test('LiveRooms: a session leaving closes its floor when it was the last, and keeps it while another stays', () => {
+  const rooms = new LiveRooms({ MAITRE_HOME: tmp('maitre-live-attach-floor-') }, { warn: () => {} });
+  const src = fakeSource();
+  rooms.attach(src);
+  rooms.floors();
+  const seen: string[] = [];
+  rooms.on((r) => seen.push(`room ${r.room}:${r.state}`));
+  rooms.onFloors((f: FloorRow[]) => seen.push(`floors ${f.map((x) => x.project).join(',')}`));
+  src.send(sessionView('s1'));
+  src.send(sessionView('s2'));
+  src.send({ ...sessionView('s1'), state: 'exit' });
+  assert.deepEqual(rooms.floors().map((f) => f.project), ['api'], 'still s2 on it');
+  src.send({ ...sessionView('s2'), state: 'exit' });
+  assert.deepEqual(rooms.floors(), []);
+  assert.deepEqual(seen, ['floors api', 'room @s1:work', 'room @s2:work', 'room @s1:exit', 'room @s2:exit', 'floors ']);
+});
+
+test('LiveRooms: knowsSession is true for a room\'s own session and for a guest under its marker, and false for any other', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-knows-') };
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => 1 });
+  const line = (session: string, event: string, ts: number, outside = false): HookLine => ({ v: 1, ts, room: 'r1', session, event, ...(outside ? { outside: true as const } : {}) });
+  assert.equal(rooms.knowsSession('own-1'), false);
+  rooms.apply(line('own-1', 'SessionStart', 10));
+  rooms.apply(line('guest-1', 'UserPromptSubmit', 11, true));
+  assert.equal(rooms.knowsSession('own-1'), true);
+  assert.equal(rooms.knowsSession('guest-1'), true);
+  assert.equal(rooms.knowsSession('other-1'), false);
+});
+
+test('forTicks: a session never reaches the doorman, a room always does', () => {
+  assert.equal(forTicks(sessionView('s1')), false);
+  assert.equal(forTicks({ ...sessionView('s1'), outside: undefined }), true);
+  const { outside: _o, ...room } = sessionView('r1');
+  assert.equal(forTicks(room), true);
 });

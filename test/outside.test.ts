@@ -9,6 +9,7 @@ import {
   defaultScanDeps,
   ENV_NAMES,
   findTranscript,
+  projectFolder,
   hostOf,
   isClaudeExe,
   launchFlags,
@@ -267,6 +268,25 @@ test('findTranscript only answers for a session id, never a path', withWorld((w)
   assert.equal(findTranscript(w.projectsDir, '-ft-1'), undefined);
   assert.equal(findTranscript(w.projectsDir, ''), undefined);
   assert.equal(findTranscript(w.projectsDir, 'no-such'), undefined);
+}));
+
+test('findTranscript: the cwd’s own folder first, and one copy only', withWorld((w) => {
+  assert.equal(projectFolder('/run/user/1000/maitre-fu.x/work'), '-run-user-1000-maitre-fu-x-work', 'as Claude Code names it: every non-alphanumeric is -');
+  const id = 'ft-2';
+  const own = join(w.projectsDir, projectFolder('/w/api.v2'));
+  mkdirSync(own, { recursive: true });
+  writeFileSync(join(own, `${id}.jsonl`), '{}\n');
+  assert.equal(findTranscript(w.projectsDir, id, '/w/api.v2'), join(own, `${id}.jsonl`));
+  assert.equal(findTranscript(w.projectsDir, id), join(own, `${id}.jsonl`), 'without a cwd, the one copy');
+  assert.equal(findTranscript(w.projectsDir, id, '/elsewhere'), join(own, `${id}.jsonl`), 'a folder named otherwise (a long cwd is hashed): the one copy');
+  mkdirSync(join(w.projectsDir, '-other'));
+  writeFileSync(join(w.projectsDir, '-other', `${id}.jsonl`), '{}\n');
+  assert.equal(findTranscript(w.projectsDir, id, '/w/api.v2'), undefined, 'a second copy elsewhere makes it ambiguous');
+  assert.equal(findTranscript(w.projectsDir, id), undefined);
+  const linked = 'ft-3';
+  mkdirSync(join(w.projectsDir, '-w-link'));
+  symlinkSync(join(own, `${id}.jsonl`), join(w.projectsDir, '-w-link', `${linked}.jsonl`));
+  assert.equal(findTranscript(w.projectsDir, linked, '/w/link'), undefined, 'a link is no transcript');
 }));
 
 test('tailLines reads only the tail and drops the partial first line', withWorld((w) => {

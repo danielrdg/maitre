@@ -13,6 +13,7 @@ import { HOOK_PROTOCOL } from './session-protocol.js';
 import { appendSessionLine } from './session-files.js';
 import { sessionKey, type LiveSessions } from './sessions.js';
 import { isSessionId } from './text.js';
+import { transcriptStamp } from './minutes.js';
 import { claudeProjectsDir } from './transcripts.js';
 
 export { HOOK_PROTOCOL };
@@ -52,8 +53,7 @@ const PR_URL = /https:\/\/github\.com\/[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,1
 const ELLIPSIS = '…';
 const MAX_COUNT = 100_000;
 const ASKED = new Set(['PreToolUse', 'PermissionRequest']);
-const PROMPTS_KEPT = 8;
-const MAX_PROMPT_SESSIONS = 256;
+const MAX_TRANSCRIPTS = 256;
 const SESSION_PATH = /^\/api\/sessions\/([^/]+)\/(answer|open|message|conversation)$/;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -195,18 +195,6 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
   const now = deps.now ?? Date.now;
   const scan = deps.scan ?? defaultScanDeps(deps.env);
 
-  // The prompts the plugin reported lately, by session: one of them is how a typed follow-up is confirmed.
-  const prompts = new Map<string, { text: string; at: number }[]>();
-  const followNow = deps.followUp?.now ?? Date.now;
-
-  function notePrompt(session: string, text: string): void {
-    const list = prompts.get(session) ?? [];
-    list.push({ text, at: followNow() });
-    prompts.delete(session);
-    prompts.set(session, list.slice(-PROMPTS_KEPT));
-    if (prompts.size > MAX_PROMPT_SESSIONS) prompts.delete(prompts.keys().next().value!);
-  }
-
   async function hook(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/json') {
@@ -248,7 +236,6 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
       send(res, 200, { kind: 'ignored' });
       return;
     }
-    if (built.event === 'UserPromptSubmit' && built.agent_id === undefined && built.prompt !== undefined) notePrompt(built.session, built.prompt);
     let prompt: string | undefined;
     if (built.event === 'PermissionRequest' && interactive(built.session, scan)) {
       prompt = randomBytes(12).toString('base64url');
@@ -328,7 +315,20 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
   }
 
   const typingNow = new Set<string>();
-  const transcriptOf = deps.transcript ?? ((session: string) => findTranscript(claudeProjectsDir(deps.env), session));
+  // Found once per session from its cwd and the projects folder, and looked for again only once that file is gone.
+  const transcripts = new Map<string, string>();
+  const transcriptOf =
+    deps.transcript ??
+    ((session: string): string | undefined => {
+      const known = transcripts.get(session);
+      if (known !== undefined && transcriptStamp(known, session, deps.env) !== undefined) return known;
+      transcripts.delete(session);
+      const found = findTranscript(claudeProjectsDir(deps.env), session, deps.sessions.facts(session)?.cwd);
+      if (found === undefined) return undefined;
+      if (transcripts.size >= MAX_TRANSCRIPTS) transcripts.delete(transcripts.keys().next().value!);
+      transcripts.set(session, found);
+      return found;
+    });
 
   // The panel's follow-up: typed into the session's own pane, so it arrives as the user's words. The pane is the
   // registry's, never one a client names; the text is all the page sends.
@@ -358,11 +358,7 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
         },
         proc: scan.proc,
         blocked: () => deps.sessions.view(session)?.block !== undefined,
-        transcript: fileTranscript(() => transcriptOf(session)),
-        hookSeen: (text, since) => {
-          const want = clip(text, HOOK_CAPS.prompt);
-          return (prompts.get(session) ?? []).some((p) => p.at >= since && p.text === want);
-        },
+        transcript: fileTranscript(() => transcriptOf(session), session, deps.env),
       });
       if (out.kind === 'refused') fail(res, out.status, out.message);
       else send(res, 200, { kind: out.kind, lines: out.lines });

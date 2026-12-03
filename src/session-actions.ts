@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { closeSync, lstatSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readSync } from 'node:fs';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { cleanEnv } from './env.js';
 import { PANE_ID, SESSION_NAME, agentInfo, focusPaneTab, HerdrError, paneEnter, paneProcess, readPane, sendText, sessionEnv } from './herdr.js';
@@ -9,6 +9,8 @@ import { NO_DISPLAY, NO_TERMINAL, displayEnv, spawnDetached, terminalCommand, te
 import type { OutsideSession, OutsideStatus, ProcInfo, ProcReader } from './outside.js';
 import { holdsTyped, inputText, unwrapPasted } from './room-open.js';
 import type { OutsideInfo } from './room-state.js';
+import { openRegular } from './jsonl-file.js';
+import { ownTranscript } from './minutes.js';
 import { unsafeLine } from './text.js';
 
 export const NOT_RUNNING = 'not running';
@@ -101,6 +103,8 @@ type Opened = { ok: true } | { ok: false; status: number; message: string };
 interface TmuxRan {
   ok: boolean;
   stdout: string;
+  // Killed at TMUX_TIMEOUT_MS: the command may have done its work.
+  timedOut: boolean;
 }
 
 // `input` goes to tmux's stdin: the one way a text reaches tmux without being parsed as its arguments.
@@ -110,7 +114,7 @@ function tmuxRun(socket: string, args: string[], env: NodeJS.ProcessEnv, input?:
       const child = execFile('tmux', ['-S', socket, ...args], { env, timeout: TMUX_TIMEOUT_MS, killSignal: 'SIGKILL', maxBuffer: 1024 * 1024 }, (err, stdout) => {
         // A pane that is gone exits 1: the caller's answer. tmux missing or hung is the machine's, and worth a line.
         if (err !== null && typeof err.code !== 'number') warnOnce(`tmux ${args[0]}: ${err.killed === true ? 'timed out' : String(err.code ?? err.signal ?? 'failed')}`);
-        resolve({ ok: err === null, stdout });
+        resolve({ ok: err === null, stdout, timedOut: err !== null && err.killed === true });
       });
       if (input !== undefined) {
         child.stdin?.on('error', () => {});
@@ -118,7 +122,7 @@ function tmuxRun(socket: string, args: string[], env: NodeJS.ProcessEnv, input?:
       }
     } catch (err) {
       warnOnce(`tmux ${args[0]}: ${(err as NodeJS.ErrnoException).code ?? 'failed'}`);
-      resolve({ ok: false, stdout: '' });
+      resolve({ ok: false, stdout: '', timedOut: false });
     }
   });
 }
@@ -169,6 +173,8 @@ export const TYPED_UNCONFIRMED = 'typed into the terminal, but the session has n
 export const NOT_TYPED = 'could not type into the terminal';
 export const NOT_SUBMITTED = 'the text is in the terminal but Enter failed; check the session';
 export const NOT_SUBMITTED_CHECK = "the text is in the session's input box but was not submitted; check the session";
+export const MAYBE_TYPED = "the text may be in the session's input box; check it";
+export const NO_TRANSCRIPT = "cannot find the session's transcript to confirm it; nothing was sent";
 export const REFUSE_BUSY = 'the session is busy; send it when it is idle';
 export const REFUSE_WAITING = 'the session is waiting for an answer; answer it first';
 export const REFUSE_IN_MODE = 'the terminal pane is in scroll or copy mode; leave that mode first';
@@ -178,6 +184,8 @@ export const REFUSE_PANE = 'cannot tell that the terminal pane belongs to this s
 export const REFUSE_FOREGROUND = 'the session does not hold its terminal right now (suspended, or another program in front); check the session';
 export const REFUSE_BANG = 'a text that starts with ! runs a shell command; type it in the terminal';
 export const REFUSE_SLASH = 'a text that starts with / is a command; type it in the terminal';
+export const REFUSE_MODE_KEY = 'a text that starts with # or ? switches the session prompt to another mode; type it in the terminal';
+export const REFUSE_DASH = 'a text that starts with - is not typed into a herdr pane yet; type it in the terminal';
 export const REFUSE_CR = 'the text holds a carriage return; remove it';
 export const REFUSE_BACKSLASH = 'a text that ends with a backslash would not be sent; remove it';
 export const REFUSE_HIDDEN = 'the text holds hidden or control characters; type it in the terminal';
@@ -212,8 +220,6 @@ export interface FollowUpDeps {
   // The store's view has a block.
   blocked(): boolean;
   transcript: TranscriptReader;
-  // A UserPromptSubmit with this text arrived at or after `since`.
-  hookSeen?(text: string, since: number): boolean;
   now?(): number;
   sleep?(ms: number): Promise<void>;
   confirmMs?: number;
@@ -228,45 +234,49 @@ const TTY = /^\/dev\/(pts\/\d{1,9}|tty[A-Za-z0-9]{0,16})$/;
 
 const refuse = (status: number, message: string): FollowUp => ({ kind: 'refused', status, message });
 
-// The text itself: every rule is one the spike measured. A leading ! runs a shell command with no prompt, a CR
-// submits early, a trailing backslash turns Enter into a newline, a leading / is a command (not offered yet).
-function textRefusal(text: string): string | undefined {
+// The text itself. A leading ! runs a shell command with no prompt, a CR submits early, a trailing backslash turns
+// Enter into a newline, a leading / is a command (not offered yet); # and ? switch Claude Code's prompt to another
+// mode, and a leading - through herdr was not measured against a real Claude.
+function textRefusal(text: string, host: Target['open']): string | undefined {
   if (text.includes('\r')) return REFUSE_CR;
   const head = text.trimStart();
   if (head.startsWith('!')) return REFUSE_BANG;
   if (head.startsWith('/')) return REFUSE_SLASH;
+  if (head.startsWith('#') || head.startsWith('?')) return REFUSE_MODE_KEY;
+  if (host === 'herdr' && head.startsWith('-')) return REFUSE_DASH;
   if (text.trimEnd().endsWith('\\')) return REFUSE_BACKSLASH;
   if (unsafeLine(text.replace(/\n/g, ''))) return REFUSE_HIDDEN;
   return undefined;
 }
 
-// The file as the confirmation reads it: size, then what was appended past an offset (an unfinished last line is
-// parsed on the next read, or never).
-export function fileTranscript(pathOf: () => string | undefined): TranscriptReader {
+// The session's own transcript as the confirmation reads it: size, then what was appended past an offset (an
+// unfinished last line is parsed on the next read, or never). Only the session's own file under Claude Code's
+// projects folder, opened without following a link and never blocking on a FIFO.
+export function fileTranscript(pathOf: () => string | undefined, session: string, env: NodeJS.ProcessEnv): TranscriptReader {
+  const read = <T>(path: string, fallback: T, use: (fd: number, size: number) => T): T => {
+    const own = ownTranscript(path, session, env);
+    if (own === undefined) return fallback;
+    let fd: number | undefined;
+    try {
+      fd = openRegular(own, constants.O_RDONLY);
+      return use(fd, fstatSync(fd).size);
+    } catch {
+      return fallback;
+    } finally {
+      if (fd !== undefined) closeSync(fd);
+    }
+  };
   return {
     path: pathOf,
-    size: (path) => {
-      try {
-        return statSync(path).size;
-      } catch {
-        return 0;
-      }
-    },
-    since(path, from) {
-      let fd: number | undefined;
-      try {
-        fd = openSync(path, 'r');
-        const len = Math.min(Math.max(statSync(path).size - from, 0), TRANSCRIPT_READ_MAX);
+    size: (path) => read(path, -1, (_fd, size) => size),
+    since: (path, from) =>
+      read(path, [] as string[], (fd, size) => {
+        const len = Math.min(Math.max(size - from, 0), TRANSCRIPT_READ_MAX);
         if (len === 0) return [];
         const buf = Buffer.alloc(len);
         const n = readSync(fd, buf, 0, len, from);
         return buf.toString('utf8', 0, n).split('\n');
-      } catch {
-        return [];
-      } finally {
-        if (fd !== undefined) closeSync(fd);
-      }
-    },
+      }),
   };
 }
 
@@ -285,19 +295,18 @@ function isTypedLine(line: string, text: string): boolean {
   if (l.origin !== undefined && l.origin?.kind !== 'human') return false;
   const c = l.message?.content;
   const held = typeof c === 'string' ? c : Array.isArray(c) ? c.flatMap((b: { type?: unknown; text?: unknown }) => (b?.type === 'text' && typeof b.text === 'string' ? [b.text] : [])).join('\n') : undefined;
-  return held !== undefined && (held === text || unwrapPasted(held) === text);
+  const want = text.trim();
+  return held !== undefined && (held.trim() === want || unwrapPasted(held).trim() === want);
 }
 
 // Waits for the text to show up as the user's own line, within the window. Nothing here ever types again.
-async function confirmed(text: string, deps: FollowUpDeps, begin: { path: string | undefined; size: number; at: number }): Promise<boolean> {
+async function confirmed(text: string, deps: FollowUpDeps, begin: { path: string; size: number }): Promise<boolean> {
   const now = deps.now ?? Date.now;
   const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)));
   // From the end of the typing (herdr's own wait and a slow tmux are not the session's delay), not from its start.
   const deadline = now() + (deps.confirmMs ?? CONFIRM_MS);
   for (;;) {
-    if (deps.hookSeen?.(text, begin.at) === true) return true;
-    const path = deps.transcript.path();
-    if (path !== undefined && deps.transcript.since(path, path === begin.path ? begin.size : 0).some((l) => isTypedLine(l, text))) return true;
+    if (deps.transcript.since(begin.path, begin.size).some((l) => isTypedLine(l, text))) return true;
     if (now() >= deadline) return false;
     await sleep(deps.pollMs ?? POLL_MS);
   }
@@ -355,8 +364,9 @@ function readyForEnter(screen: string, text: string, deps: FollowUpDeps, f: Outs
 // once, never again. See docs/spikes/2026-12-03-follow-up-as-user.md for what each rule was measured against.
 export async function typeFollowUp(f: OutsideSession, text: string, deps: FollowUpDeps): Promise<FollowUp> {
   const uid = deps.uid ?? myUid();
-  if (targetOf(f, uid) === undefined) return refuse(409, CANNOT_MESSAGE);
-  const bad = textRefusal(text);
+  const first = targetOf(f, uid);
+  if (first === undefined) return refuse(409, CANNOT_MESSAGE);
+  const bad = textRefusal(text, first.open);
   if (bad !== undefined) return refuse(400, bad);
 
   const reg = deps.registry();
@@ -366,8 +376,11 @@ export async function typeFollowUp(f: OutsideSession, text: string, deps: Follow
   const target = targetOf({ ...f, env: reg!.env }, uid);
   if (target === undefined) return refuse(409, CANNOT_MESSAGE);
 
+  // Where the confirmation will look, and from where, before anything is typed: a line already there is not this one.
   const path = deps.transcript.path();
-  const begin = { path, size: path !== undefined ? deps.transcript.size(path) : 0, at: (deps.now ?? Date.now)() };
+  const size = path === undefined ? -1 : deps.transcript.size(path);
+  if (path === undefined || size < 0) return { kind: 'notSent', lines: [NO_TRANSCRIPT] };
+  const begin = { path, size };
   const confirm = async (): Promise<FollowUp> => ({ kind: 'ok', lines: [(await confirmed(text, deps, begin)) ? TYPED : TYPED_UNCONFIRMED] });
 
   if (target.open === 'herdr') return herdrFollowUp(f, target, text, deps, confirm);
@@ -387,13 +400,18 @@ export async function typeFollowUp(f: OutsideSession, text: string, deps: Follow
   if (notEmpty !== undefined) return notEmpty;
 
   const buffer = `maitre-${randomBytes(6).toString('hex')}`;
-  if (!(await tmuxRun(socket, ['load-buffer', '-b', buffer, '-'], env, text)).ok || !(await tmuxRun(socket, ['paste-buffer', '-r', '-d', '-b', buffer, '-t', pane], env)).ok) {
+  const loaded = (await tmuxRun(socket, ['load-buffer', '-b', buffer, '-'], env, text)).ok;
+  const pasted = loaded ? await tmuxRun(socket, ['paste-buffer', '-r', '-d', '-b', buffer, '-t', pane], env) : undefined;
+  if (pasted?.ok !== true) {
     await tmuxRun(socket, ['delete-buffer', '-b', buffer], env);
-    return refuse(502, NOT_TYPED);
+    // A paste killed at the timeout may have reached the pane; one that failed did not.
+    return pasted?.timedOut === true ? { kind: 'notSent', lines: [MAYBE_TYPED] } : refuse(502, NOT_TYPED);
   }
   const after = await tmuxRun(socket, ['capture-pane', '-p', '-e', '-t', pane], env);
   if (!after.ok || !readyForEnter(after.stdout, text, deps, f)) return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
-  if (!(await tmuxRun(socket, ['send-keys', '-t', pane, 'Enter'], env)).ok) return { kind: 'notSent', lines: [NOT_SUBMITTED] };
+  const enter = await tmuxRun(socket, ['send-keys', '-t', pane, 'Enter'], env);
+  // Only an Enter killed at the timeout may have gone through.
+  if (!enter.ok && !enter.timedOut) return { kind: 'notSent', lines: [NOT_SUBMITTED] };
   return confirm();
 }
 
@@ -422,7 +440,9 @@ async function herdrFollowUp(f: OutsideSession, target: { pane: string; session:
   } catch (err) {
     if (!(err instanceof HerdrError)) throw err;
     if (err.code === 'pane_not_found' || err.code === 'agent_not_found') return refuse(409, NOT_RUNNING);
-    if (err.code === 'bad_text' || (err.code === 'exec_failed' && !err.timedOut)) return refuse(502, NOT_TYPED);
+    // herdr could not run, or refused the text before running: nothing reached the pane.
+    if (err.code === 'bad_text' || (err.code === 'exec_failed' && !err.timedOut)) return { kind: 'notSent', lines: [NOT_TYPED] };
+    // Anything else may have typed it: the read-back below decides.
   }
   let screen: string;
   try {
@@ -435,7 +455,8 @@ async function herdrFollowUp(f: OutsideSession, target: { pane: string; session:
     await paneEnter(pane, env);
   } catch (err) {
     if (!(err instanceof HerdrError)) throw err;
-    if (err.code === 'exec_failed' && !err.timedOut) return { kind: 'notSent', lines: [NOT_SUBMITTED] };
+    // Only an Enter killed at the timeout may have gone through.
+    if (!err.timedOut) return { kind: 'notSent', lines: [NOT_SUBMITTED] };
   }
   return confirm();
 }

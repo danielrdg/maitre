@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { roomActivity } from './activity.js';
@@ -253,24 +253,35 @@ export function launchFlags(cmdline: string[]): LaunchFlags {
   return out;
 }
 
-export function findTranscript(projectsDir: string, session: string): string | undefined {
+// Claude Code's folder for a working directory: every character but a letter or a digit becomes '-'.
+export function projectFolder(cwd: string): string {
+  return cwd.replace(/[^A-Za-z0-9]/g, '-');
+}
+
+const isFileAt = (path: string): boolean => {
+  try {
+    return lstatSync(path).isFile();
+  } catch {
+    return false;
+  }
+};
+
+// The session's transcript: in the folder its cwd names when given, and the only one of that name. A second
+// <session>.jsonl in another folder makes it ambiguous: undefined.
+export function findTranscript(projectsDir: string, session: string, cwd?: string): string | undefined {
   if (!isSessionId(session)) return undefined;
+  const name = `${session}.jsonl`;
+  const own = cwd !== undefined && isAbsolute(cwd) ? join(projectsDir, projectFolder(cwd), name) : undefined;
   let folders;
   try {
     folders = readdirSync(projectsDir, { withFileTypes: true });
   } catch {
     return undefined;
   }
-  for (const f of folders) {
-    if (!f.isDirectory()) continue;
-    const path = join(projectsDir, f.name, `${session}.jsonl`);
-    try {
-      if (statSync(path).isFile()) return path;
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
+  const others = folders.filter((f) => f.isDirectory()).map((f) => join(projectsDir, f.name, name)).filter((p) => p !== own && isFileAt(p));
+  // A long cwd gets a hashed folder name: then the one file found anywhere is the session's.
+  if (own !== undefined && isFileAt(own)) return others.length === 0 ? own : undefined;
+  return others.length === 1 ? others[0] : undefined;
 }
 
 // The complete lines of the file's last maxBytes; a transcript grows every turn, so the rest is never read.

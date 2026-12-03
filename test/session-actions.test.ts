@@ -1,6 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -8,7 +9,7 @@ import type { EnvName, OutsideSession, ProcInfo } from '../src/outside.js';
 import {
   CANNOT_MESSAGE, NOT_RUNNING, NOT_SUBMITTED, NOT_TYPED, REFUSE_BACKSLASH, REFUSE_BANG, REFUSE_BUSY, REFUSE_CR, REFUSE_DRAFT, REFUSE_HIDDEN, REFUSE_IN_MODE, REFUSE_PROMPT_UNKNOWN, REFUSE_SLASH,
   REFUSE_WAITING, TYPED, TYPED_UNCONFIRMED, actionsFor, herdrTarget, openOutside, tmuxTarget, typeFollowUp,
-  NOT_SUBMITTED_CHECK, REFUSE_FOREGROUND, REFUSE_PANE, followUpKey,
+  MAYBE_TYPED, NOT_SUBMITTED_CHECK, NO_TRANSCRIPT, REFUSE_DASH, REFUSE_FOREGROUND, REFUSE_MODE_KEY, REFUSE_PANE, fileTranscript, followUpKey,
   type FollowUp, type FollowUpDeps, type RegistryNow, type TranscriptReader,
 } from '../src/session-actions.js';
 import { fakeBin } from './fake-bin.js';
@@ -294,7 +295,6 @@ interface Rig {
   // What the registry answers: a fixed entry, or one per call (the first before typing, the next right before Enter).
   registry: RegistryNow | undefined | ((call: number) => RegistryNow | undefined);
   blocked: boolean;
-  hook: { text: string; at: number }[];
   procs: Record<number, ProcInfo>;
 }
 
@@ -306,7 +306,7 @@ const idleNow = (env: OutsideSession['env'], extra: Partial<RegistryNow> = {}): 
 function rig(env: NodeJS.ProcessEnv, sessionEnv: OutsideSession['env'] = {}, extra: Partial<FollowUpDeps> = {}): Rig {
   const c = clock();
   const transcript = memoryTranscript([human('an earlier message')]);
-  const r: Rig = { clock: c, transcript, registry: idleNow(sessionEnv), blocked: false, hook: [], procs: { [CLAUDE_PID]: claudeProc() }, deps: undefined as never };
+  const r: Rig = { clock: c, transcript, registry: idleNow(sessionEnv), blocked: false, procs: { [CLAUDE_PID]: claudeProc() }, deps: undefined as never };
   let calls = 0;
   r.deps = {
     env,
@@ -315,7 +315,6 @@ function rig(env: NodeJS.ProcessEnv, sessionEnv: OutsideSession['env'] = {}, ext
     proc: { read: (pid) => r.procs[pid] },
     blocked: () => r.blocked,
     transcript: transcript.reader,
-    hookSeen: (text, since) => r.hook.some((h) => h.text === text && h.at >= since),
     now: c.now,
     sleep: c.sleep,
     confirmMs: 4_000,
@@ -425,13 +424,16 @@ test('typeFollowUp on tmux refuses, and sends nothing, for each check that fails
     ['a trailing backslash', () => {}, 'one two\\', REFUSE_BACKSLASH, []],
     ['a trailing backslash before a newline', () => {}, 'one two\\\n', REFUSE_BACKSLASH, []],
     ['a leading /', () => {}, '/compact', REFUSE_SLASH, []],
+    ['a leading #', () => {}, '# remember this', REFUSE_MODE_KEY, []],
+    ['a leading # after spaces', () => {}, '  #x', REFUSE_MODE_KEY, []],
+    ['a leading ?', () => {}, '?', REFUSE_MODE_KEY, []],
     ['hidden characters', () => {}, 'a‮b', REFUSE_HIDDEN, []],
   ];
   for (const [name, setup, text, message, expected] of cases) {
     const { fx, r, f, sock } = await tmuxFollowRig();
     try {
       setup(r, fx, sock);
-      assert.deepEqual(await typeFollowUp(f, text, r.deps), refused(message, [REFUSE_BANG, REFUSE_CR, REFUSE_BACKSLASH, REFUSE_SLASH, REFUSE_HIDDEN].includes(message) ? 400 : 409), name);
+      assert.deepEqual(await typeFollowUp(f, text, r.deps), refused(message, [REFUSE_BANG, REFUSE_CR, REFUSE_BACKSLASH, REFUSE_SLASH, REFUSE_MODE_KEY, REFUSE_HIDDEN].includes(message) ? 400 : 409), name);
       assert.deepEqual(fx.subs(), expected, `${name}: only reads, never a keystroke`);
     } finally {
       fx.cleanup();
@@ -540,7 +542,7 @@ test('followUpKey names the pane, not the session', async () => {
   assert.equal(followUpKey(facts({}, { host: 'terminal' }), UID), undefined);
 });
 
-test('typeFollowUp: delivery is confirmed by the transcript, by the hook, and not by anything else', async () => {
+test('typeFollowUp: delivery is confirmed by the transcript alone', async () => {
   const seen = async (arrange: (r: Rig) => void): Promise<{ res: FollowUp; r: Rig; enters: number }> => {
     const { fx, r, f } = await tmuxFollowRig();
     try {
@@ -561,8 +563,8 @@ test('typeFollowUp: delivery is confirmed by the transcript, by the hook, and no
   const byArrayContent = await seen((r) => r.clock.on(300, () => r.transcript.add(human('', { message: { role: 'user', content: [{ type: 'text', text: TEXT }] } }))));
   assert.deepEqual(byArrayContent.res, ok);
 
-  const byHook = await seen((r) => r.clock.on(700, () => r.hook.push({ text: TEXT, at: r.clock.t })));
-  assert.deepEqual(byHook.res, ok);
+  const trimmed = await seen((r) => r.clock.on(300, () => r.transcript.add(human(`${TEXT}\n`))));
+  assert.deepEqual(trimmed.res, ok, 'compared trimmed: a trailing newline is the same text');
 
   const nothing = await seen(() => {});
   assert.deepEqual(nothing.res, unconfirmed);
@@ -572,8 +574,6 @@ test('typeFollowUp: delivery is confirmed by the transcript, by the hook, and no
   const before = await seen((r) => r.transcript.lines.push(JSON.stringify(human(TEXT))));
   assert.deepEqual(before.res, unconfirmed, 'the same text sent earlier is not this delivery');
 
-  const hookBefore = await seen((r) => r.hook.push({ text: TEXT, at: NOW - 1 }));
-  assert.deepEqual(hookBefore.res, unconfirmed, 'a hook line from before the typing is not this delivery');
 
   const peer = await seen((r) => r.clock.on(100, () => r.transcript.add(human(TEXT, { origin: { kind: 'peer', from: 'unknown' }, promptSource: 'system' }))));
   assert.deepEqual(peer.res, unconfirmed, 'a peer message with the same text is not the user');
@@ -600,17 +600,28 @@ test('typeFollowUp: the confirmation window starts after the typing, however lon
   }
 });
 
-test('typeFollowUp: a transcript that did not exist before the typing counts from its first line', async () => {
+test('typeFollowUp: with no transcript to confirm by, nothing is typed; a transcript that moves is never read from its start', async () => {
+  for (const reader of [
+    { path: () => undefined, size: () => 0, since: () => [] },
+    { path: () => '/t/x.jsonl', size: () => -1, since: () => [] },
+  ] satisfies TranscriptReader[]) {
+    const { fx, r, f } = await tmuxFollowRig();
+    try {
+      r.deps.transcript = reader;
+      assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'notSent', lines: [NO_TRANSCRIPT] });
+      assert.deepEqual(fx.subs(), [], 'not even a read of the pane');
+    } finally {
+      fx.cleanup();
+    }
+  }
   const { fx, r, f } = await tmuxFollowRig();
   try {
-    let path: string | undefined;
-    const lines: string[] = [];
-    r.deps.transcript = { path: () => path, size: () => 0, since: (_p, from) => lines.slice(from) };
-    r.clock.on(600, () => {
-      path = '/t/new.jsonl';
-      lines.push(JSON.stringify(human(TEXT)));
-    });
-    assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'ok', lines: [TYPED] });
+    let path = '/t/old.jsonl';
+    const asked: [string, number][] = [];
+    r.deps.transcript = { path: () => path, size: () => 7, since: (p, from) => (asked.push([p, from]), p === '/t/new.jsonl' ? [JSON.stringify(human(TEXT))] : []) };
+    r.clock.on(300, () => void (path = '/t/new.jsonl'));
+    assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'ok', lines: [TYPED_UNCONFIRMED] });
+    assert.ok(asked.length > 0 && asked.every(([p, from]) => p === '/t/old.jsonl' && from === 7), 'only the file and offset found before typing');
   } finally {
     fx.cleanup();
   }
@@ -634,6 +645,22 @@ test('typeFollowUp on tmux: a failed load or paste types nothing; a failed Enter
     assert.ok(r.clock.t === NOW, 'it does not wait for a delivery that cannot come');
   } finally {
     fx.cleanup();
+  }
+  const lost = await tmuxFollowRig();
+  try {
+    lost.fx.hangOn('paste-buffer');
+    assert.deepEqual(await typeFollowUp(lost.f, TEXT, lost.r.deps), { kind: 'notSent', lines: [MAYBE_TYPED] }, 'a paste killed at the timeout may be in the box');
+    assert.ok(!lost.fx.subs().includes('send-keys'), 'no Enter');
+  } finally {
+    lost.fx.cleanup();
+  }
+  const late = await tmuxFollowRig();
+  try {
+    late.fx.hangOn('send-keys');
+    assert.deepEqual(await typeFollowUp(late.f, TEXT, late.r.deps), { kind: 'ok', lines: [TYPED_UNCONFIRMED] }, 'an Enter killed at the timeout may have gone: it is checked');
+    assert.ok(late.r.clock.t - NOW >= 4_000, 'it waited the window');
+  } finally {
+    late.fx.cleanup();
   }
   const gone = await tmuxFollowRig();
   try {
@@ -716,6 +743,91 @@ test('typeFollowUp on herdr: Enter only when the box holds exactly the text', as
   } finally {
     sb.restore();
   }
+});
+
+test('typeFollowUp on herdr: a leading - is refused, # and ? too, before any call', async () => {
+  const sb = herdrSandbox();
+  try {
+    sb.setState(herdrState());
+    for (const [text, message] of [['-n go', REFUSE_DASH], ['  --help', REFUSE_DASH], ['#x', REFUSE_MODE_KEY], ['?', REFUSE_MODE_KEY]] as const) {
+      assert.deepEqual(await typeFollowUp(herdrFacts(), text, herdrRig().deps), refused(message, 400), text);
+    }
+    assert.equal(existsSync(sb.log), false, 'no herdr call');
+  } finally {
+    sb.restore();
+  }
+});
+
+// A herdr first on PATH that runs the sandbox's fake, except for the subcommand named, which it kills with SIGKILL.
+function herdrKilledOn(sb: { bin: string }, sub: string): () => void {
+  const dir = tmp();
+  writeFileSync(join(dir, 'herdr'), `#!/bin/sh\ncase "$4" in ${sub}) kill -9 $$ ;; esac\nexec "${join(sb.bin, 'herdr')}" "$@"\n`, { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = `${dir}${delimiter}${saved}`;
+  return () => void (process.env.PATH = saved);
+}
+
+test('typeFollowUp on herdr: what each error means for what was sent', async () => {
+  const sb = herdrSandbox();
+  try {
+    sb.setState(herdrState());
+    let undo = herdrKilledOn(sb, 'send-text');
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, herdrRig().deps), { kind: 'notSent', lines: [NOT_TYPED] }, 'herdr killed, not at a timeout: nothing was sent');
+    undo();
+    assert.ok(!herdrSubs(sb).includes('pane send-keys'));
+
+    sb.setState(herdrState());
+    process.env.FAKE_HERDR_SEND_TEXT_FAIL = '1';
+    const r = herdrRig();
+    r.clock.on(100, () => r.transcript.add(human(TEXT)));
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), { kind: 'ok', lines: [TYPED] }, 'an error herdr answered after typing: the read-back decides');
+    delete process.env.FAKE_HERDR_SEND_TEXT_FAIL;
+
+    sb.setState(herdrState());
+    process.env.FAKE_HERDR_FAIL_pane_send_keys = 'odd';
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, herdrRig().deps), { kind: 'notSent', lines: [NOT_SUBMITTED] }, 'an Enter herdr refused, not at a timeout');
+    delete process.env.FAKE_HERDR_FAIL_pane_send_keys;
+
+    sb.setState(herdrState());
+    process.env.MAITRE_HERDR_TIMEOUT_MS = '4000';
+    process.env.FAKE_HERDR_HANG_pane_send_keys = '1';
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, herdrRig().deps), { kind: 'ok', lines: [TYPED_UNCONFIRMED] }, 'an Enter killed at the timeout may have gone: it is checked');
+    delete process.env.FAKE_HERDR_HANG_pane_send_keys;
+    undo = herdrKilledOn(sb, 'process-info');
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, herdrRig().deps), refused(REFUSE_PROMPT_UNKNOWN), 'a check that fails types nothing');
+    undo();
+  } finally {
+    delete process.env.MAITRE_HERDR_TIMEOUT_MS;
+    sb.restore();
+  }
+});
+
+test('fileTranscript reads only the session’s own regular file under the projects folder, past the offset', async () => {
+  const home = tmp();
+  const env = { HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude') };
+  const dir = join(home, '.claude', 'projects', '-w-api');
+  mkdirSync(dir, { recursive: true });
+  const own = join(dir, `${SESSION}.jsonl`);
+  writeFileSync(own, 'one\ntwo\n');
+  const t = fileTranscript(() => own, SESSION, env);
+  assert.equal(t.size(own), 8);
+  assert.deepEqual(t.since(own, 4), ['two', '']);
+  const outside = join(home, `${SESSION}.jsonl`);
+  writeFileSync(outside, 'x\n');
+  assert.equal(t.size(outside), -1, 'outside the projects folder');
+  assert.deepEqual(t.since(outside, 0), []);
+  const other = join(dir, '0a1b2c3d-0000-4000-8000-0000000000aa.jsonl');
+  writeFileSync(other, 'x\n');
+  assert.equal(t.size(other), -1, 'another session’s file');
+  const linked = join(home, '.claude', 'projects', '-w-link');
+  mkdirSync(linked);
+  symlinkSync(outside, join(linked, `${SESSION}.jsonl`));
+  assert.equal(t.size(join(linked, `${SESSION}.jsonl`)), -1, 'a link to a file elsewhere');
+  const fifoDir = join(home, '.claude', 'projects', '-w-fifo');
+  mkdirSync(fifoDir);
+  execFileSync('mkfifo', [join(fifoDir, `${SESSION}.jsonl`)]);
+  assert.equal(t.size(join(fifoDir, `${SESSION}.jsonl`)), -1, 'a FIFO is never opened to block');
+  assert.deepEqual(t.since(join(fifoDir, `${SESSION}.jsonl`), 0), []);
 });
 
 test('the strings the lounge says', () => {

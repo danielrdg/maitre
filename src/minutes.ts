@@ -12,6 +12,7 @@ import { roomSlug } from './paths.js';
 import { roomPr } from './pr-state.js';
 import { ownState, type RoomState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
+import { openRegular } from './jsonl-file.js';
 import { safeBody } from './text.js';
 import { claudeProjectsDir } from './transcripts.js';
 import { ownFolder } from './vault.js';
@@ -40,7 +41,7 @@ export function textOf(content: unknown): string {
 
 // The transcript path a room's events give, only when it is that session's own file in Claude Code's projects
 // folder (links resolved): a room's events must not point maître at any other file.
-function ownTranscript(path: string, session: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+export function ownTranscript(path: string, session: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
   if (session === undefined || session === '' || basename(path) !== `${session}.jsonl`) return undefined;
   try {
     const real = realpathSync(path);
@@ -70,10 +71,8 @@ function readTail(path: string, bytes: number, session: string | undefined, env:
   if (own === undefined) return '';
   let fd: number | undefined;
   try {
-    fd = openSync(own, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-    const st = fstatSync(fd);
-    if (!st.isFile()) return '';
-    const size = st.size;
+    fd = openRegular(own, constants.O_RDONLY);
+    const size = fstatSync(fd).size;
     const start = Math.max(0, size - bytes);
     const buf = Buffer.alloc(size - start);
     let got = 0;

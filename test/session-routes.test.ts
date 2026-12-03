@@ -1047,21 +1047,27 @@ async function typing(opts: { session?: string; pid?: number; entry?: Partial<Pa
   fx.setScreen(box());
   fakes.push(fx);
   const sock = (await peer()).path;
-  const dir = tmp('mt-transcript-');
-  const transcript = join(dir, `${session}.jsonl`);
-  writeFileSync(transcript, JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: 'an earlier message' } }) + '\n');
-  const t: Typing = { r: undefined as never, fx, sock, transcript, onSleep: () => {}, sleeps: 0 };
+  const t: Typing = { r: undefined as never, fx, sock, transcript: '', onSleep: () => {}, sleeps: 0 };
   t.r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, {
     env: { PATH: fx.bin },
-    transcript: () => transcript,
+    transcript: () => t.transcript,
     followUp: { confirmMs: opts.confirmMs ?? 1_000, pollMs: 100, sleep: async () => void (await t.onSleep(t.sleeps++)) },
   });
+  // The session's own file under the Claude config dir's projects folder: the only place a follow-up reads.
+  t.transcript = ownTranscriptFile(t.r, session);
+  writeFileSync(t.transcript, JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: 'an earlier message' } }) + '\n');
   t.r.live(session, pid, { pid, ...opts.entry });
   t.r.procs[pid] = onPane(pid, { TMUX: `${sock},77,0`, TMUX_PANE: '%3' });
   fx.setPane('/dev/pts/7', pid);
   assert.equal((await t.r.post(body({}, session))).status, 200);
   t.r.scan();
   return t;
+}
+
+function ownTranscriptFile(r: Rig, session: string): string {
+  const dir = join(r.env.CLAUDE_CONFIG_DIR!, 'projects', '-w-api');
+  mkdirSync(dir, { recursive: true });
+  return join(dir, `${session}.jsonl`);
 }
 
 const fakes: FakeTmux[] = [];
@@ -1090,10 +1096,10 @@ test('message types the text into the session’s own tmux pane and says the ses
   assert.ok(!calls.some((c) => c.argv.some((a) => a.includes('go ahead'))), 'the text is in no argv');
 });
 
-test('message confirms by the plugin’s UserPromptSubmit too, and says check the session when neither shows the text', async () => {
+test('message is confirmed by the transcript alone: a UserPromptSubmit (which carries no prompt) is not proof, so the reply says check the session', async () => {
   const t = await typing();
-  t.onSleep = async () => void (await t.r.post(body({ prompt: SIGN_OFF }, SESSION, 'UserPromptSubmit')));
-  assert.deepEqual(await messagePost(t.r, SESSION, { text: SIGN_OFF }), { status: 200, json: { kind: 'ok', lines: [TYPED] } });
+  t.onSleep = async () => void (await t.r.post(body({}, SESSION, 'UserPromptSubmit')));
+  assert.deepEqual(await messagePost(t.r, SESSION, { text: SIGN_OFF }), { status: 200, json: { kind: 'ok', lines: [TYPED_UNCONFIRMED] } });
 
   const quiet = await typing({ session: '0a1b2c3d-0000-4000-8000-000000000002', pid: 502 });
   assert.deepEqual(await messagePost(quiet.r, '0a1b2c3d-0000-4000-8000-000000000002', { text: SIGN_OFF }), { status: 200, json: { kind: 'ok', lines: [TYPED_UNCONFIRMED] } });
@@ -1176,10 +1182,10 @@ test('message on herdr types with send-text in the session the socket names, the
   const sb = herdrSandbox();
   try {
     sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle', echo: true, shellPid: 521 } } } as never);
-    const dir = tmp('mt-transcript-');
-    const transcript = join(dir, 't.jsonl');
-    writeFileSync(transcript, '');
+    let transcript = '';
     const r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, { transcript: () => transcript, followUp: { confirmMs: 1_000, pollMs: 100, sleep: async () => void appendFileSync(transcript, humanLine('hello there')) } });
+    transcript = ownTranscriptFile(r, SESSION);
+    writeFileSync(transcript, '');
     r.live(SESSION, 521);
     r.procs[521] = onPane(521, { HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK });
     assert.equal((await r.post(body({}))).status, 200);
@@ -1258,6 +1264,25 @@ async function liveSession(r: Rig, session = SESSION, pid = 301): Promise<void> 
   assert.equal((await r.post(body({}, session))).status, 200);
   r.scan();
 }
+
+test('conversation: the transcript is found once, kept, and found again only once its file is gone', async () => {
+  const r = await rig();
+  await liveSession(r);
+  writeTranscript(projectsOf(r), '-w-api', SESSION, [said('user', 'first home')]);
+  const first = await convoGet(r, SESSION);
+  assert.deepEqual((first.json as { turns: { text: string }[] }).turns.map((t) => t.text), ['first home']);
+  writeTranscript(projectsOf(r), '-w-copy', SESSION, [said('user', 'a copy')]);
+  const kept = await convoGet(r, SESSION);
+  assert.deepEqual((kept.json as { turns: { text: string }[] }).turns.map((t) => t.text), ['first home'], 'the path found first is kept, a copy elsewhere does not move it');
+  rmSync(join(projectsOf(r), '-w-api', `${SESSION}.jsonl`));
+  const moved = await convoGet(r, SESSION);
+  assert.deepEqual((moved.json as { turns: { text: string }[] }).turns.map((t) => t.text), ['a copy'], 'once gone, looked for again');
+  writeTranscript(projectsOf(r), '-w-api', SESSION, [said('user', 'back')]);
+  rmSync(join(projectsOf(r), '-w-copy', `${SESSION}.jsonl`));
+  writeTranscript(projectsOf(r), '-w-two', SESSION, [said('user', 'two')]);
+  const ambiguous = await convoGet(r, SESSION);
+  assert.deepEqual((ambiguous.json as { turns: unknown[] }).turns, [], 'two copies on a fresh look: none is taken');
+});
 
 test('conversation: a bad, unknown or not-live session id reads no transcript', async () => {
   const reads: string[] = [];

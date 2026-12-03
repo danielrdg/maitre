@@ -93,6 +93,7 @@ body { margin: 0; overflow: hidden; display: grid; place-items: center; backgrou
 .panel .stuck .note { margin-top: calc(8 * var(--px)); color: #ffd45c; font-size: max(10px, calc(12 * var(--px))); }
 .panel .stuck .input { margin-top: calc(6 * var(--px)); padding: calc(5 * var(--px)) calc(7 * var(--px)); background: var(--ink); font: 400 max(10px, calc(12 * var(--px)))/1.35 monospace;
                        white-space: pre-wrap; overflow-wrap: anywhere; max-height: max(12lh, calc(180 * var(--px))); overflow-y: auto; border: 2px solid #7a1c16; }
+.panel .stuck .input.whole { max-height: none; overflow-y: visible; }
 .panel .opt:disabled { opacity: .5; cursor: default; } .panel .opt:disabled:hover { background: #3a160f; color: #f7e7c6; }
 .panel .opt:disabled:active { transform: none; box-shadow: 3px 3px 0 var(--ink); }
 .panel .other button:disabled, .panel .other input:disabled { opacity: .5; cursor: default; }

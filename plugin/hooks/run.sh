@@ -23,13 +23,21 @@ case "${XDG_CONFIG_HOME-}" in
 esac
 ptr="$cfg/maitre/runtime.json"
 
-if [ ! -f "$ptr" ]; then
+# A file another user could have written never picks what runs: a regular file owned by $2 (or the user), that
+# neither group nor others may write. find's own failure (none installed, say) counts as a refusal.
+private() {
+  found=$(find -L "$1" -prune -type f \( -user "$uid" -o -user "$2" \) ! -perm -020 ! -perm -002 -print 2>/dev/null) || return 1
+  [ "$found" = "$1" ]
+}
+
+uid=$(id -u 2>/dev/null) || uid=
+if [ -z "$uid" ] || [ ! -f "$ptr" ] || [ ! -O "$ptr" ] || ! private "$ptr" "$uid"; then
   cat >/dev/null
   exit 0
 fi
 
 node=$(sed -n 's/^  "node": "\(.*\)",$/\1/p' "$ptr" 2>/dev/null)
-if [ ! -f "$node" ] || [ ! -x "$node" ]; then
+if [ -z "$node" ] || [ ! -f "$node" ] || [ ! -x "$node" ] || ! private "$node" 0; then
   cat >/dev/null
   exit 0
 fi

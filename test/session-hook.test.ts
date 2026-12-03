@@ -257,6 +257,33 @@ test('each ping carries a fresh nonce', async () => {
   assert.notEqual(nonces[0], nonces[1]);
 });
 
+test('run.sh never starts a node named by a pointer others may write, nor a node others may write', async () => {
+  const plant = (b: Box): string => {
+    const node = join(b.tmp, 'fake-node');
+    writeFileSync(node, `#!/bin/sh\ntouch "${join(b.tmp, 'node-ran')}"\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+    chmodSync(node, 0o755);
+    writePointer(join(b.tmp, 'cfg', 'maitre'), b.maitreHome, node);
+    return node;
+  };
+  const l = await fakeLounge();
+  const ok = wired(l.port);
+  plant(ok);
+  assertQuiet(await runHook(ok, stop));
+  assert.equal(existsSync(join(ok.tmp, 'node-ran')), true, 'a private pointer and node run');
+  for (const [name, f] of [
+    ['pointer group-writable', (b: Box) => chmodSync(join(b.tmp, 'cfg', 'maitre', 'runtime.json'), 0o620)],
+    ['pointer other-writable', (b: Box) => chmodSync(join(b.tmp, 'cfg', 'maitre', 'runtime.json'), 0o602)],
+    ['node group-writable', (b: Box) => chmodSync(join(b.tmp, 'fake-node'), 0o775)],
+    ['node other-writable', (b: Box) => chmodSync(join(b.tmp, 'fake-node'), 0o757)],
+  ] as const) {
+    const b = wired(l.port);
+    plant(b);
+    f(b);
+    assertQuiet(await runHook(b, stop));
+    assert.equal(existsSync(join(b.tmp, 'node-ran')), false, name);
+  }
+});
+
 test('a lounge.json or runtime.json that group or others may write is never read', async () => {
   for (const [name, file, mode] of [
     ['lounge.json group-writable', 'lounge', 0o620],

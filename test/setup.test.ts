@@ -586,15 +586,22 @@ test('a pointer that setup never wrote is left alone, and an identical one is ta
   assert.ok(manifestOf(same).files.some((f) => (f as { path: string }).path === pointerOf(same)));
 });
 
-test('a pointer that group or others may write is left with a note, never rewritten', () => {
+test("a group-writable pointer of setup's own is rewritten at 0600; a foreign one is left", () => {
   const b = sandbox();
   mkdirSync(dirname(pointerOf(b)), { recursive: true });
   writeFileSync(pointerOf(b), runtimeContent(process.execPath, b.mh));
   chmodSync(pointerOf(b), 0o664);
   const r = b.run('--yes', '--no-plugin', '--roots', b.code);
   assert.equal(r.status, 0, r.out);
-  assert.equal(mode(pointerOf(b)), 0o664, 'untouched');
-  assert.match(r.out, /left .*runtime\.json: another user owns it or may write it/);
+  assert.equal(mode(pointerOf(b)), 0o600, 'rewritten private');
+  assert.doesNotMatch(r.out, /left .*runtime\.json/);
+  const foreign = sandbox();
+  mkdirSync(dirname(pointerOf(foreign)), { recursive: true });
+  writeFileSync(pointerOf(foreign), '{"v":1,"node":"/x/node","maitreHome":"/x"}\n');
+  chmodSync(pointerOf(foreign), 0o664);
+  const f = foreign.run('--yes', '--no-plugin', '--roots', foreign.code);
+  assert.equal(mode(pointerOf(foreign)), 0o664, 'untouched');
+  assert.match(f.out, /left .*runtime\.json: another user owns it or may write it/);
 });
 
 test("a pointer another user owns is left with a note (the probe's owner)", () => {

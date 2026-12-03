@@ -394,7 +394,8 @@ function planPointer(probe: Probe, p: Paths, manifest: Manifest, left: (path: st
   const mine = current === undefined || current === sha256Of(pointer) || manifest.files.some((f) => f.path === p.pointer && f.sha256 === current);
   const st = probe.stat?.(p.pointer);
   const uid = process.getuid?.();
-  if (st !== undefined && uid !== undefined && (st.uid !== uid || (st.mode & 0o022) !== 0)) {
+  // A pointer of setup's own that group or others may write is rewritten at 0600; any other unsafe one is left.
+  if (st !== undefined && uid !== undefined && (st.uid !== uid || (!mine && (st.mode & 0o022) !== 0))) {
     return [{ kind: 'note', text: `left ${p.pointer}: another user owns it or may write it, so the plugin's hook refuses it; remove it and run setup again` }];
   }
   return [mine ? { kind: 'write', path: p.pointer, mode: 0o600, content: pointer, hash: true } : left(p.pointer, 'remove it and run setup again to refresh it')];

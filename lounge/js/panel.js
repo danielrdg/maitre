@@ -613,7 +613,8 @@ function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft, sett
   head.append(el(doc, 'b', null, t('panel.blocked', lang)));
   if (block.intro) head.append(doc.createTextNode(' ' + block.intro));
   stuck.append(head);
-  if (block.input != null) stuck.append(el(doc, 'div', 'input', block.input));
+  // A session's box has no height cap (style.css): "Yes" approves all of it, so none of it may scroll out of view.
+  if (block.input != null) stuck.append(el(doc, 'div', block.session ? 'input whole' : 'input', block.input));
   if (block.question) stuck.append(el(doc, 'div', 'q', block.question));
   if (block.folder) stuck.append(el(doc, 'div', 'input', block.folder));
   if (block.note) stuck.append(el(doc, 'div', 'note', block.note));

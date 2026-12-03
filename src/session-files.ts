@@ -78,7 +78,7 @@ export function replaySessions(env: NodeJS.ProcessEnv, apply: (line: HookLine) =
   return applied;
 }
 
-function lastWrite(folder: string): number | undefined {
+function lastWrite(folder: string): number {
   let newest: number | undefined;
   for (const name of [FILE, `${FILE}.1`]) {
     try {
@@ -98,7 +98,7 @@ export function pruneSessions(env: NodeJS.ProcessEnv, live: (session: string) =>
     if (live(session)) continue;
     const folder = join(sessionsStateDir(env), session);
     try {
-      if (now - lastWrite(folder)! <= PRUNE_AFTER_MS) continue;
+      if (now - lastWrite(folder) <= PRUNE_AFTER_MS) continue;
       rmSync(folder, { recursive: true, force: true });
       gone.push(session);
     } catch (err) {

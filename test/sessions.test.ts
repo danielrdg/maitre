@@ -8,7 +8,7 @@ import type { OutsideSession } from '../src/outside.js';
 import type { RoomState } from '../src/room-state.js';
 import type { Place } from '../src/session-place.js';
 import { assistant, user, writeTranscript } from './transcript-fixtures.js';
-import { LiveSessions, ENDED_GRACE_MS, MAX_SESSIONS, MISSES_TO_LEAVE, NO_REGISTRY_MS, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
+import { LiveSessions, ENDED_GRACE_MS, MAX_SESSIONS, MISSES_TO_LEAVE, NO_REGISTRY_MS, NO_TRANSCRIPT_MS, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
 
 const ENV = { HOME: '/h/u', MAITRE_HOME: '/h/u/.maitre', XDG_CONFIG_HOME: '/h/u/.config', CLAUDE_CONFIG_DIR: '/h/u/.claude' };
 const flush = () => new Promise<void>((r) => setImmediate(r));
@@ -351,7 +351,33 @@ test('a late line after SessionEnd does not bring the figure back; a SessionStar
   assert.equal(r.store.view('s-a')?.state, 'coffee');
 });
 
-test('a session the registry lists after its SessionEnd is a resume once the grace has passed', () => {
+test('the same process listed after its SessionEnd stays ended, however long; a new process is a resume', () => {
+  const r = rig();
+  r.feed('s-a', 'SessionStart');
+  r.store.scanned(scan([fact('s-a', { pid: 101, procStart: '100' })]));
+  r.feed('s-a', 'SessionEnd');
+  assert.equal(r.store.view('s-a'), undefined);
+  const sent = r.emitted.length;
+  r.store.scanned(scan([fact('s-a', { pid: 101, procStart: '100' })]));
+  r.clock.t += ENDED_GRACE_MS * 10;
+  r.store.scanned(scan([fact('s-a', { pid: 101, procStart: '100' })]));
+  assert.equal(r.store.view('s-a'), undefined, 'a process slow to exit, or a /clear that left the old id listed, is not a second figure');
+  assert.equal(r.emitted.length, sent, 'nothing shown again, no flapping');
+  r.store.scanned(scan([fact('s-a', { pid: 202, procStart: '100' })]));
+  assert.equal(r.store.view('s-a')?.session, 's-a', 'another pid is a resume whose SessionStart was lost');
+  r.feed('s-a', 'PreToolUse', { tool: 'Bash', tool_use_id: 't1', input: { command: 'ls' } });
+  assert.equal(r.store.view('s-a')?.state, 'work');
+});
+
+test('the same pid with another start time is a resume too', () => {
+  const r = rig();
+  r.store.scanned(scan([fact('s-a', { pid: 101, procStart: '100' })]));
+  r.feed('s-a', 'SessionEnd');
+  r.store.scanned(scan([fact('s-a', { pid: 101, procStart: '999' })]));
+  assert.ok(r.store.view('s-a'));
+});
+
+test('a session that ended with no registry facts is a resume once the grace has passed', () => {
   const r = rig();
   r.feed('s-a', 'SessionStart');
   r.feed('s-a', 'SessionEnd');
@@ -360,13 +386,13 @@ test('a session the registry lists after its SessionEnd is a resume once the gra
   assert.equal(r.store.view('s-a'), undefined, 'a dying process still in the registry');
   r.clock.t += 1;
   r.store.scanned(scan([fact('s-a')]));
-  assert.equal(r.store.view('s-a')?.session, 's-a', 'a resume whose SessionStart was lost');
-  r.feed('s-a', 'PreToolUse', { tool: 'Bash', tool_use_id: 't1', input: { command: 'ls' } });
-  assert.equal(r.store.view('s-a')?.state, 'work');
+  assert.equal(r.store.view('s-a')?.session, 's-a');
 });
 
-test('a session never seen in the registry leaves after 30 quiet minutes, never while blocked', () => {
-  const r = rig({ interactive: () => true });
+test('a session the registry never listed leaves after 30 quiet minutes, blocked or not', () => {
+  const order: string[] = [];
+  const r = rig({ promptGone: (s, p) => order.push(`prompt ${s} ${p}`), sessionGone: (s) => order.push(`gone ${s}`) });
+  r.store.on((s) => s.state === 'exit' && order.push(`exit ${s.session}`));
   r.feed('s-a', 'SessionStart');
   const t0 = r.clock.t;
   r.feed('s-b', 'SessionStart');
@@ -376,18 +402,97 @@ test('a session never seen in the registry leaves after 30 quiet minutes, never 
   r.clock.t = t0 + NO_REGISTRY_MS - 1;
   r.store.scanned(scan([]));
   assert.ok(r.store.view('s-a'), '29 min 59 s: stays');
+  assert.equal(r.store.view('s-b')?.state, 'blocked');
+  assert.deepEqual(order, []);
   r.clock.t = t0 + NO_REGISTRY_MS;
   r.store.scanned(scan([]));
   assert.equal(r.store.view('s-a'), undefined, '30 min: leaves');
-  assert.equal(exits(r).filter((s) => s.session === 's-a').length, 1);
+  assert.equal(r.store.view('s-b')?.state, 'blocked', 'its last line is newer than a: 30 min have not passed since it');
   r.clock.t = t0 + NO_REGISTRY_MS + 1_000;
   r.store.scanned(scan([]));
-  assert.equal(r.store.view('s-b')?.state, 'blocked', 'blocked: stays, though quiet for over 30 minutes');
+  assert.equal(r.store.view('s-b'), undefined, 'blocked, but nobody can answer it: leaves');
   assert.ok(r.store.view('s-c'), 'a line since keeps it');
+  r.store.scanned(scan([]));
+  assert.equal(exits(r).filter((s) => s.session === 's-b').length, 1);
+  assert.deepEqual((order as string[]).filter((o) => o.includes('s-b')), ['prompt s-b p1', 'gone s-b', 'exit s-b'], 'each once, in that order');
+});
+
+test('replayed sessions that died go after 30 minutes, blocked or not; the show grace does not hold them back', () => {
+  const r = rig({ interactive: () => false });
+  const old = r.clock.t - NO_REGISTRY_MS - 60_000;
+  r.store.apply({ v: 1, ts: old, room: '@s-a', session: 's-a', event: 'SessionStart', entrypoint: 'cli', cwd: '/w/api' }, { replay: true });
+  r.store.apply({ v: 1, ts: old + 1, room: '@s-a', session: 's-a', event: 'PermissionRequest', entrypoint: 'cli', cwd: '/w/api', tool: 'Bash', input: { command: 'ls' }, prompt_id: 'p1' }, { replay: true });
+  assert.equal(r.store.view('s-a')?.state, 'blocked', 'old lines pass the show grace at once');
+  r.store.scanned(scan([]));
+  assert.equal(r.store.view('s-a'), undefined);
+  assert.equal(exits(r).length, 1);
+  assert.deepEqual(r.sessionGone, ['s-a']);
+});
+
+test('a live line is hidden until the grace, a replayed old one is not', () => {
+  const r = rig({ interactive: () => false });
+  r.feed('s-live', 'SessionStart');
+  r.store.apply({ v: 1, ts: r.clock.t - SHOW_GRACE_MS, room: '@s-old', session: 's-old', event: 'SessionStart', entrypoint: 'cli', cwd: '/w/api' }, { replay: true });
+  assert.equal(r.store.view('s-live'), undefined);
+  assert.ok(r.store.view('s-old'));
+});
+
+test('a blocked session the registry lists stays, however long it waits', () => {
+  const r = rig();
+  r.feed('s-a', 'SessionStart');
+  ask(r, 's-a');
+  for (let i = 0; i < 5; i++) {
+    r.clock.t += NO_REGISTRY_MS;
+    r.store.scanned(scan([fact('s-a', { status: 'waiting', waitingFor: 'permission prompt' })]));
+  }
+  assert.equal(r.store.view('s-a')?.state, 'blocked');
+  assert.equal(exits(r).length, 0);
+});
+
+test('an unblocked, never-listed session leaves too', () => {
+  const r = rig();
+  r.feed('s-b', 'SessionStart');
+  ask(r, 's-b');
   r.feed('s-b', 'PostToolUse', { tool: 'Bash', tool_use_id: 'nope' });
   r.clock.t += NO_REGISTRY_MS;
   r.store.scanned(scan([]));
-  assert.equal(r.store.view('s-b'), undefined, 'unblocked and quiet long enough: leaves');
+  assert.equal(r.store.view('s-b'), undefined);
+});
+
+test('registry going idle from waiting gives ready, busy gives work', () => {
+  const r = rig();
+  r.feed('s-a', 'SessionStart');
+  r.feed('s-b', 'SessionStart');
+  ask(r, 's-a');
+  ask(r, 's-b');
+  r.store.scanned(scan([fact('s-a', { status: 'waiting' }), fact('s-b', { status: 'waiting', pid: 102 })]));
+  r.store.scanned(scan([fact('s-a', { status: 'idle' }), fact('s-b', { status: 'busy', pid: 102 })]));
+  assert.equal(r.store.view('s-a')?.state, 'ready');
+  assert.equal(r.store.view('s-b')?.state, 'work');
+});
+
+test('a session with no transcript is looked up at most once per NO_TRANSCRIPT_MS', () => {
+  let lookups = 0;
+  const r = rig({ lastReply: () => (lookups++, undefined) });
+  r.store.scanned(scan([fact('s-a')]));
+  r.store.view('s-a');
+  r.store.states();
+  r.store.scanned(scan([fact('s-a', { status: 'idle' })]));
+  assert.equal(lookups, 1);
+  r.clock.t += NO_TRANSCRIPT_MS;
+  r.store.view('s-a');
+  assert.equal(lookups, 2);
+  r.store.view('s-a');
+  assert.equal(lookups, 2);
+});
+
+test('a reply found is not cached away: it is read at every view', () => {
+  let lookups = 0;
+  const r = rig({ lastReply: () => (lookups++, 'hello') });
+  r.store.scanned(scan([fact('s-a')]));
+  r.store.view('s-a');
+  r.store.view('s-a');
+  assert.ok(lookups >= 3);
 });
 
 test('a quiet session the registry once listed is not subject to the 30 minutes', () => {
@@ -600,10 +705,12 @@ test("the default lastReply is the transcript's last assistant turn, read again 
     const env = { HOME: home, MAITRE_HOME: join(home, '.maitre'), XDG_CONFIG_HOME: join(home, '.config'), CLAUDE_CONFIG_DIR: join(home, '.claude') };
     const projects = join(env.CLAUDE_CONFIG_DIR, 'projects');
     const say = (text: string) => ({ ...(assistant('claude-opus-5-5') as object), message: { role: 'assistant', content: [{ type: 'text', text }] } });
-    const store = new LiveSessions(env, { now: () => 1_000, place: async () => ({}) });
+    let t = 1_000;
+    const store = new LiveSessions(env, { now: () => t, place: async () => ({}) });
     store.scanned(scan([fact('s-a')]));
     assert.equal(store.view('s-a')?.reply, undefined, 'no transcript, no reply');
     writeTranscript(projects, 'p', 's-a', [user('hi'), say('first answer'), user('more'), say('second\nanswer'), user('and')]);
+    t += NO_TRANSCRIPT_MS;
     store.scanned(scan([fact('s-a')]));
     assert.equal(store.view('s-a')?.reply, 'second\nanswer');
     writeTranscript(projects, 'p', 's-a', [user('hi'), say('first answer'), user('more'), say('second\nanswer'), user('and'), say('third answer')]);

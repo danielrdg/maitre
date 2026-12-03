@@ -16,8 +16,10 @@ export const NO_REGISTRY_MS = 30 * 60_000;
 export const MISSES_TO_LEAVE = 2;
 export const SHOW_GRACE_MS = 5_000;
 export const MAX_SESSIONS = 200;
-// How long after its SessionEnd a session the registry still lists is taken for a dying process; later, for a resume.
+// A session that ended with no registry facts: how long the registry still listing it is taken for a dying process.
 export const ENDED_GRACE_MS = 10_000;
+// A session with no transcript is looked up again after this long, not at every view.
+export const NO_TRANSCRIPT_MS = 5_000;
 
 const TASK_MAX = 120;
 const LABEL_MAX = 40;
@@ -57,6 +59,8 @@ interface Entry {
   misses: number;
   // The registry showed 'waiting' since the current block opened: only then does leaving it mean the prompt is over.
   waitSeen: boolean;
+  // No transcript was found for the coarse reply: not looked for again before this time.
+  noReplyUntil?: number;
   coarse?: { state: LiveState; since: number };
   placeFor?: string;
   place?: Place;
@@ -95,9 +99,10 @@ function defaultLastReply(env: NodeJS.ProcessEnv): (session: string) => string |
 // Every Claude Code session that is no room's, folded from the plugin's lines and the registry scan.
 export class LiveSessions {
   private readonly entries = new Map<string, Entry>();
-  // Sessions that sent their SessionEnd, and when: a late line of theirs does not bring the figure back, a SessionStart
-  // does, and so does the registry listing them once ENDED_GRACE_MS has passed (a resume whose SessionStart was lost).
-  private readonly ended = new Map<string, number>();
+  // Sessions that sent their SessionEnd, when, and the registry's process for them: a late line of theirs does not bring
+  // the figure back, a SessionStart does, and so does the registry listing another process for the id (a resume whose
+  // SessionStart was lost). With no process known, the registry listing it ENDED_GRACE_MS later counts.
+  private readonly ended = new Map<string, { at: number; pid?: number; procStart?: string }>();
   private readonly listeners = new Set<(s: RoomState) => void>();
   private readonly now: () => number;
   private readonly home: string;
@@ -155,9 +160,10 @@ export class LiveSessions {
     const listed = new Set<string>();
     for (const f of scan.sessions) {
       if (!isSessionId(f.session) || this.deps.isRoomSession?.(f.session) === true) continue;
-      const endedAt = this.ended.get(f.session);
-      if (endedAt !== undefined) {
-        if (at - endedAt < ENDED_GRACE_MS) continue;
+      const gone = this.ended.get(f.session);
+      if (gone !== undefined) {
+        const same = gone.pid === undefined ? at - gone.at < ENDED_GRACE_MS : f.pid === gone.pid && f.procStart === gone.procStart;
+        if (same) continue;
         this.ended.delete(f.session);
       }
       let e = this.entries.get(f.session);
@@ -173,7 +179,7 @@ export class LiveSessions {
       const block = e.reduced?.block;
       if (block !== undefined) {
         if (f.status === 'waiting') e.waitSeen = true;
-        else if (e.waitSeen) this.registryClosed(e, at);
+        else if (e.waitSeen) this.registryClosed(e, at, f.status === 'idle');
       }
       const state = coarseState(f);
       if (e.coarse?.state !== state) e.coarse = { state, since: f.since ?? at };
@@ -183,7 +189,7 @@ export class LiveSessions {
       if (e.found) {
         if (e.facts !== undefined && unknown.has(e.facts.pid)) continue;
         if (++e.misses >= MISSES_TO_LEAVE) this.leave(e, at, false);
-      } else if (e.reduced !== undefined && e.reduced.block === undefined && e.lastLine !== undefined && at - e.lastLine >= NO_REGISTRY_MS) {
+      } else if (e.reduced !== undefined && e.lastLine !== undefined && at - e.lastLine >= NO_REGISTRY_MS) {
         this.leave(e, at, false);
       }
     }
@@ -255,9 +261,10 @@ export class LiveSessions {
     if (was?.promptId !== undefined && was.promptId !== now?.promptId) this.deps.promptGone?.(e.session, was.promptId);
   }
 
-  private registryClosed(e: Entry, at: number): void {
+  // The registry says the session is no longer waiting: idle means its turn ended, so a denial's outcome.
+  private registryClosed(e: Entry, at: number, idle: boolean): void {
     const was = e.reduced!.block;
-    e.reduced = dropBlock(e.reduced!, at, false);
+    e.reduced = dropBlock(e.reduced!, at, idle);
     e.waitSeen = false;
     this.blockMoved(e, was, undefined);
   }
@@ -298,7 +305,7 @@ export class LiveSessions {
     this.entries.delete(e.session);
     if (ended) {
       this.ended.delete(e.session);
-      this.ended.set(e.session, at);
+      this.ended.set(e.session, { at, ...(e.facts !== undefined ? { pid: e.facts.pid, procStart: e.facts.procStart } : {}) });
       if (this.ended.size > ENDED_KEPT) this.ended.delete(this.ended.keys().next().value!);
     }
     this.deps.sessionGone?.(e.session);
@@ -366,7 +373,13 @@ export class LiveSessions {
   private coarseView(e: Entry, key: string): RoomState {
     const f = e.facts;
     const coarse = e.coarse ?? { state: 'work' as const, since: this.now() };
-    const reply = this.lastReply(e.session);
+    const now = this.now();
+    let reply: string | undefined;
+    if (e.noReplyUntil === undefined || now >= e.noReplyUntil) {
+      reply = this.lastReply(e.session);
+      if (reply === undefined) e.noReplyUntil = now + NO_TRANSCRIPT_MS;
+      else delete e.noReplyUntil;
+    }
     return {
       room: key,
       session: e.session,

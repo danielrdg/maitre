@@ -1,13 +1,15 @@
 // The panel's live answers, per agent: { key, phase, lines, open?, needsYou?, unconfirmed? }, by block key.
 // Phases: busy, ok and moved keep the buttons disabled, notSent re-enables them. Every state is a new object,
 // so a fallback timer acts only on the state it was set for.
+// sticky(agent): a session's prompt is never re-asked. The server does not send a new state when the prompt goes
+// stale or is decided, so a 409 or an answer the session has not picked up stays locked until another prompt shows.
 
 export const UNCONFIRMED_MS = 15_000;
 export const MOVED_RETRY_MS = 4_000;
 
 export function answerStates({
   send, onChange = () => {}, onResult = () => {}, setTimer = (fn, ms) => setTimeout(fn, ms),
-  unconfirmedMs = UNCONFIRMED_MS, movedMs = MOVED_RETRY_MS,
+  unconfirmedMs = UNCONFIRMED_MS, movedMs = MOVED_RETRY_MS, sticky = () => false,
 } = {}) {
   const states = new WeakMap();
   // Bumped on every state the server sends for the agent: a 409 that raced one is retried on what it shows.
@@ -43,7 +45,8 @@ export function answerStates({
       if (r.kind === 'ok') note = { agent: a, key, lines: r.lines };
       if (r.kind === 'moved') note = { agent: a, key, lines: r.lines, moved: true };
       onResult(a, r);
-      if (r.kind === 'moved' && (versions.get(a) ?? 0) !== version) reopen(a, next);
+      if (sticky(a) && (r.kind === 'moved' || (r.kind === 'ok' && r.needsYou))) { /* locked for this prompt */ }
+      else if (r.kind === 'moved' && (versions.get(a) ?? 0) !== version) reopen(a, next);
       else if (r.kind === 'moved') fallback(a, next, movedMs);
       // Maybe delivered: never sent twice before the room had time to show it; the server refuses a stale id.
       else if (r.kind === 'ok' && r.needsYou) fallback(a, next, unconfirmedMs);
@@ -56,7 +59,7 @@ export function answerStates({
       for (const a of touched) {
         versions.set(a, (versions.get(a) ?? 0) + 1);
         const s = states.get(a);
-        if (s?.phase === 'moved') states.set(a, { ...s, phase: 'notSent' });
+        if (s?.phase === 'moved' && !sticky(a)) states.set(a, { ...s, phase: 'notSent' });
       }
     },
 

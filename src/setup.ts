@@ -7,8 +7,11 @@ import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, writeJsonAtomic } from './config.js';
 import { findBinary, unitFile } from './open-app.js';
+import { runtimeContent, runtimeFile } from './runtime-pointer.js';
 
 export const MARKER = '# Managed by maitre setup';
+export const PLUGIN_ID = 'maitre@maitre';
+export const MARKETPLACE = 'danielrdg/maitre';
 export const KEYBINDING_PATH = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/maitre/';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -24,7 +27,10 @@ const BINDING_SCHEMAS = ['org.gnome.desktop.wm.keybindings', TRAY_SCHEMA, 'org.g
 const ACCEL = /^(<[A-Za-z0-9_]+>)*[A-Za-z0-9_]+$/;
 const TOOL_MS = 10_000;
 const RUN_MS = 120_000;
-const SETUP_USAGE = 'usage: maitre setup [--roots <a,b>] [--shortcut <accel>] [--no-shortcut] [--no-service] [--yes] [--dry-run] [--uninstall]';
+const PLUGIN_LISTED = new RegExp(`(^|[^\\w@.-])${PLUGIN_ID}(?![\\w@.-])`, 'm');
+const PLUGIN_LATER = `install it later with: claude plugin marketplace add ${MARKETPLACE} && claude plugin install ${PLUGIN_ID} --scope user`;
+const PLUGIN_QUESTION = `Install maître's Claude Code plugin? It shows every Claude Code session you start from now on in the lounge, and lets you answer its prompts there. It runs: claude plugin marketplace add ${MARKETPLACE}, claude plugin install ${PLUGIN_ID} --scope user [y/N] `;
+const SETUP_USAGE = 'usage: maitre setup [--roots <a,b>] [--shortcut <accel>] [--no-shortcut] [--no-service] [--plugin | --no-plugin] [--yes] [--dry-run] [--uninstall]';
 
 export interface SetupOptions {
   roots?: string[];
@@ -34,12 +40,13 @@ export interface SetupOptions {
   yes: boolean;
   dryRun: boolean;
   uninstall: boolean;
+  plugin: 'ask' | 'yes' | 'no';
 }
 
 export type Action =
-  | { kind: 'write'; path: string; mode: number; content: string }
+  | { kind: 'write'; path: string; mode: number; content: string; hash?: true }
   | { kind: 'copy'; from: string; to: string }
-  | { kind: 'run'; argv: string[] }
+  | { kind: 'run'; argv: string[]; optional?: string }
   | { kind: 'gset'; schema: string; path?: string; key: string; value: string; previous?: string }
   | { kind: 'remove'; path: string }
   | { kind: 'note'; text: string };
@@ -49,6 +56,9 @@ export interface Probe {
   sha256(path: string): string | undefined;
   which(name: string): string | undefined;
   gsettings(args: string[]): string | undefined;
+  claudePlugins(): string | undefined;
+  // Owner and mode, following links as the hook does; undefined when there is no file.
+  stat?(path: string): { uid: number; mode: number } | undefined;
 }
 
 interface FileEntry {
@@ -76,6 +86,7 @@ interface Paths {
   desktop: string;
   data: string;
   manifest: string;
+  pointer: string;
 }
 
 function setupPaths(env: NodeJS.ProcessEnv): Paths {
@@ -90,6 +101,7 @@ function setupPaths(env: NodeJS.ProcessEnv): Paths {
     desktop: join(data, 'applications', 'maitre.desktop'),
     data,
     manifest: join(mh, 'installed.json'),
+    pointer: runtimeFile(env),
   };
   for (const p of [...Object.values(paths), process.execPath, REPO]) {
     if (/[\n\r]/.test(p)) throw new Error(`cannot set up with a line break in a path: ${JSON.stringify(p)}`);
@@ -100,7 +112,7 @@ function setupPaths(env: NodeJS.ProcessEnv): Paths {
 const splitRoots = (s: string): string[] => s.split(',').map((r) => r.trim()).filter((r) => r !== '');
 
 export function parseSetupArgs(argv: string[]): SetupOptions | { error: string } {
-  const out: SetupOptions = { shortcut: '<Super>m', noShortcut: false, noService: false, yes: false, dryRun: false, uninstall: false };
+  const out: SetupOptions = { shortcut: '<Super>m', noShortcut: false, noService: false, yes: false, dryRun: false, uninstall: false, plugin: 'ask' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--roots') {
@@ -116,6 +128,8 @@ export function parseSetupArgs(argv: string[]): SetupOptions | { error: string }
     else if (a === '--yes') out.yes = true;
     else if (a === '--dry-run') out.dryRun = true;
     else if (a === '--uninstall') out.uninstall = true;
+    else if (a === '--plugin') out.plugin = 'yes';
+    else if (a === '--no-plugin') out.plugin = 'no';
     else return { error: SETUP_USAGE };
   }
   return out;
@@ -302,7 +316,7 @@ function desktopContent(p: Paths): string {
   ].join('\n');
 }
 
-export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe): Action[] {
+export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe, answer?: boolean): Action[] {
   const p = setupPaths(env);
   const manifest = parseManifest(probe.read(p.manifest));
   const ours = (path: string): boolean => {
@@ -362,10 +376,59 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
   actions.push(ours(p.desktop) ? { kind: 'write', path: p.desktop, mode: 0o644, content: desktopContent(p) } : left(p.desktop, 'the app entry is not installed'));
 
   if (!opts.noShortcut) actions.push(...planShortcut(opts, env, probe, p));
+
+  actions.push(...planPointer(probe, p, manifest, left));
+  actions.push(...planPlugin(opts, probe, answer));
   return actions;
 }
 
-export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe: Probe): Action[] {
+// The runtime pointer, or a note when it cannot be written: the rest of setup does not depend on it.
+function planPointer(probe: Probe, p: Paths, manifest: Manifest, left: (path: string, why: string) => Action): Action[] {
+  let pointer: string;
+  try {
+    pointer = runtimeContent(process.execPath, p.mh);
+  } catch {
+    return [{ kind: 'note', text: `left ${p.pointer}: it cannot hold ${JSON.stringify(p.mh)} or ${JSON.stringify(process.execPath)} (a quote, backslash or control character), so the plugin cannot find the lounge; use plain paths and run setup again` }];
+  }
+  const current = probe.sha256(p.pointer);
+  const mine = current === undefined || current === sha256Of(pointer) || manifest.files.some((f) => f.path === p.pointer && f.sha256 === current);
+  const st = probe.stat?.(p.pointer);
+  const uid = process.getuid?.();
+  // A pointer of setup's own that group or others may write is rewritten at 0600; any other unsafe one is left.
+  if (st !== undefined && uid !== undefined && (st.uid !== uid || (!mine && (st.mode & 0o022) !== 0))) {
+    return [{ kind: 'note', text: `left ${p.pointer}: another user owns it or may write it, so the plugin's hook refuses it; remove it and run setup again` }];
+  }
+  return [mine ? { kind: 'write', path: p.pointer, mode: 0o600, content: pointer, hash: true } : left(p.pointer, 'remove it and run setup again to refresh it')];
+}
+
+const sha256Of = (s: string): string => createHash('sha256').update(s).digest('hex');
+
+export function pluginInstalled(probe: Probe): boolean {
+  return probe.which('claude') !== undefined && PLUGIN_LISTED.test(probe.claudePlugins() ?? '');
+}
+
+// The plugin is installed only on a yes (--plugin or the answer); an installed one is kept current. --no-plugin runs no claude command.
+function planPlugin(opts: SetupOptions, probe: Probe, answer: boolean | undefined): Action[] {
+  if (opts.plugin === 'no') return [];
+  if (probe.which('claude') === undefined) {
+    return [{ kind: 'note', text: `claude was not found on PATH, so the Claude Code plugin is not installed; ${PLUGIN_LATER}` }];
+  }
+  if (pluginInstalled(probe)) {
+    return [{ kind: 'run', argv: ['claude', 'plugin', 'update', PLUGIN_ID], optional: `update it later with: claude plugin update ${PLUGIN_ID}` }];
+  }
+  if (opts.plugin === 'yes' || (opts.plugin === 'ask' && answer === true)) {
+    return [
+      { kind: 'run', argv: ['claude', 'plugin', 'marketplace', 'add', MARKETPLACE], optional: PLUGIN_LATER },
+      { kind: 'run', argv: ['claude', 'plugin', 'install', PLUGIN_ID, '--scope', 'user'], optional: PLUGIN_LATER },
+    ];
+  }
+  if (opts.plugin === 'ask' && answer === undefined) {
+    return [{ kind: 'note', text: "maître's Claude Code plugin is not installed; run maitre setup --plugin to show every Claude Code session in the lounge" }];
+  }
+  return [];
+}
+
+export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe: Probe, plugin: SetupOptions['plugin'] = 'ask'): Action[] {
   const p = setupPaths(env);
   const actions: Action[] = [];
   const systemctl = probe.which('systemctl') !== undefined;
@@ -420,6 +483,7 @@ export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe:
     } else if (!current.some((v) => sameAccel(v, RELEASABLE))) actions.push({ kind: 'gset', schema: TRAY_SCHEMA, key: TRAY_KEY, value: tray.previous });
     else actions.push({ kind: 'note', text: `left ${TRAY_KEY} as it is: <Super>m is already back in it` });
   }
+  if (plugin !== 'no' && pluginInstalled(probe)) actions.push({ kind: 'note', text: `kept maître's Claude Code plugin; remove it with: claude plugin uninstall ${PLUGIN_ID}` });
   actions.push({ kind: 'note', text: `kept ${p.mh} (config, project index, rooms and requests); delete it by hand if you want it gone` });
   if (pending.length === 0) actions.push({ kind: 'remove', path: p.manifest });
   else {
@@ -445,6 +509,8 @@ export function describe(a: Action): string {
 const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException).code;
 
 export function systemProbe(env: NodeJS.ProcessEnv): Probe {
+  // claude plugin list is slow and the same for the question and the plan, so it runs once.
+  let listed: { out: string | undefined } | undefined;
   const bytes = (path: string): Buffer | undefined => {
     try {
       return readFileSync(path);
@@ -460,6 +526,23 @@ export function systemProbe(env: NodeJS.ProcessEnv): Probe {
       return b === undefined ? undefined : createHash('sha256').update(b).digest('hex');
     },
     which: (name) => findBinary(name, env),
+    stat: (path) => {
+      try {
+        const st = statSync(path);
+        return { uid: st.uid, mode: st.mode };
+      } catch (err) {
+        if (errCode(err) === 'ENOENT' || errCode(err) === 'ENOTDIR') return undefined;
+        throw err;
+      }
+    },
+    claudePlugins: () => {
+      if (listed === undefined) {
+        const bin = findBinary('claude', env);
+        const r = bin === undefined ? undefined : spawnSync(bin, ['plugin', 'list'], { env, encoding: 'utf8', timeout: TOOL_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+        listed = { out: r?.status === 0 ? r.stdout : undefined };
+      }
+      return listed.out;
+    },
     gsettings: (args) => {
       const bin = findBinary('gsettings', env);
       if (bin === undefined) return undefined;
@@ -504,7 +587,7 @@ function apply(actions: Action[], env: NodeJS.ProcessEnv, record: boolean, log: 
   for (const a of actions) {
     log(describe(a));
     if (a.kind === 'write') {
-      keep({ path: a.path });
+      keep(a.hash ? { path: a.path, sha256: sha256Of(a.content) } : { path: a.path });
       writeFile(a.path, a.content, a.mode, p.mh);
     } else if (a.kind === 'copy') {
       const content = readFileSync(a.from);
@@ -517,7 +600,12 @@ function apply(actions: Action[], env: NodeJS.ProcessEnv, record: boolean, log: 
       keep(undefined, setting);
       runArgv(['gsettings', 'set', a.path !== undefined ? `${a.schema}:${a.path}` : a.schema, a.key, a.value], env);
     } else if (a.kind === 'run') {
-      runArgv(a.argv, env);
+      try {
+        runArgv(a.argv, env);
+      } catch (err) {
+        if (a.optional === undefined) throw err;
+        log(`maitre: ${a.argv.join(' ')} failed; ${a.optional}`);
+      }
     } else if (a.kind === 'remove') {
       rmSync(a.path, { force: true });
     }
@@ -560,6 +648,17 @@ async function chooseRoots(opts: SetupOptions, env: NodeJS.ProcessEnv): Promise<
   return chosen;
 }
 
+async function askPlugin(opts: SetupOptions, probe: Probe): Promise<boolean | undefined> {
+  if (opts.plugin !== 'ask' || opts.yes || opts.dryRun || !process.stdin.isTTY || !process.stdout.isTTY) return undefined;
+  if (probe.which('claude') === undefined || pluginInstalled(probe)) return undefined;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return /^\s*y(es)?\s*$/i.test(await rl.question(PLUGIN_QUESTION));
+  } finally {
+    rl.close();
+  }
+}
+
 export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   try {
     const probe = systemProbe(env);
@@ -571,9 +670,10 @@ export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = proc
         console.log(`maitre: nothing to uninstall (${manifest} not found)`);
         return 0;
       }
-      actions = planUninstall(parseManifest(text), env, probe);
+      actions = planUninstall(parseManifest(text), env, probe, opts.plugin);
     } else {
-      actions = planSetup({ ...opts, roots: await chooseRoots(opts, env) }, env, probe);
+      const roots = await chooseRoots(opts, env);
+      actions = planSetup({ ...opts, roots }, env, probe, await askPlugin(opts, probe));
     }
     if (opts.dryRun) {
       console.log('maitre setup --dry-run: nothing is changed; this is what setup would do');

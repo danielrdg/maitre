@@ -2,10 +2,12 @@ import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { cleanEnv } from './env.js';
 import { answerBlock, displayEnv, offersChoice, type AnswerReply } from './lounge-reception.js';
 import { shownText } from './pending.js';
+import { answerOptions } from './session-decisions.js';
 import { DECLARED_TOOL, type Block, type RoomState } from './room-state.js';
 
-// A desktop notification for a room that needs you, with a button per option it can answer from there. A
-// button goes through answerBlock, the answer route's own checks, so a block that moved on is refused.
+// A desktop notification for a room or session that needs you, with a button per option it can answer from there.
+// A button goes through the answer route's own checks (answerBlock for a room, answerSession for a session), so a
+// block that moved on is refused.
 export interface NotifierDeps {
   spawn?: typeof spawn;
   // Whether this notify-send takes --action (default: its --help mentions it). A yes is kept; a no or a
@@ -13,6 +15,7 @@ export interface NotifierDeps {
   actions?: (env: NodeJS.ProcessEnv) => Promise<boolean>;
   displayEnv?: (env: NodeJS.ProcessEnv) => Promise<NodeJS.ProcessEnv | undefined>;
   answer?: (room: string, body: Record<string, unknown>) => Promise<AnswerReply>;
+  answerSession?: (session: string, body: Record<string, unknown>) => Promise<AnswerReply>;
   // A notification without buttons; the body is ready to show.
   plain?: (title: string, body: string, env: NodeJS.ProcessEnv) => void;
   // The "Open lounge" button, with the desktop's environment.
@@ -54,14 +57,22 @@ const label = (s: string) => shownText(flat(s), LABEL_MAX);
 // Notification servers read the body as markup.
 const bodyText = (s: string) => shownText(flat(s), BODY_MAX).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-function identity(room: string, block: Block): string {
+function blockIdentity(room: string, block: Block): string {
   if (block.tool === DECLARED_TOOL && block.since !== undefined) return `${room}\0declared\0${block.since}`;
   if (block.toolUseId !== undefined) return `${room}\0tool\0${block.toolUseId}`;
   return `${room}\0other\0${block.kind}\0${block.tool}\0${block.detail}`;
 }
 
+// A session's prompt, or its coarse block when it has none; r.block is set.
+function identity(r: RoomState): string {
+  const block = r.block!;
+  if (r.outside === undefined) return blockIdentity(r.room, block);
+  return block.promptId !== undefined ? `${r.room}\0prompt\0${block.promptId}` : `${r.room}\0coarse\0${r.since}`;
+}
+
 interface Shown {
   body: string;
+  send: (body: Record<string, unknown>) => Promise<AnswerReply>;
   // Per button key: its label and the answer it sends.
   choices: Map<string, { label: string; answer: Record<string, unknown> }>;
 }
@@ -72,7 +83,7 @@ const TRUST_NO = 'No (Claude exits)';
 // Options only for a block the answer route takes one for: a single question asked by the hook, or a declared
 // block of the room's Claude, or maître's folder-trust note, in a registered room. Permissions, multiSelect,
 // several questions, maître's other notes and rooms run by hand: the tab.
-function describe(block: Block, registered: boolean): Shown {
+function describe(block: Block, registered: boolean, send: Shown['send']): Shown {
   const qs = block.questions ?? [];
   const single = qs.length === 1 ? qs[0]! : undefined;
   const choices: Shown['choices'] = new Map();
@@ -82,7 +93,7 @@ function describe(block: Block, registered: boolean): Shown {
       choices.set('trust', { label: TRUST_YES, answer: { blockSince: block.since, trust: 'yes' } });
       choices.set('no', { label: TRUST_NO, answer: { blockSince: block.since, trust: 'no' } });
     }
-    return { body, choices };
+    return { body, send, choices };
   }
   const body = bodyText(single?.question ?? block.detail);
   const declared = block.tool === DECLARED_TOOL;
@@ -96,7 +107,45 @@ function describe(block: Block, registered: boolean): Shown {
       if (choices.size < MAX_CHOICES && offersChoice(o.label, declared) && shown.indexOf(shown[i]!) === shown.lastIndexOf(shown[i]!)) choices.set(`o${i + 1}`, { label: o.label, answer: { ...id, choice: o.label } });
     });
   }
-  return { body, choices };
+  return { body, send, choices };
+}
+
+// A notification approves only what its body shows in full: a one-line Bash command with nothing else that changes
+// what runs (the reducer sets `command` only then), whole within the body.
+function shownWhole(block: Block): boolean {
+  if (block.tool !== 'Bash' || block.command === undefined || block.sandboxOff === true || block.truncated === true) return false;
+  const text = `Bash: ${block.command}`;
+  return block.detail === block.command && !/[\r\n]/.test(block.command) && shownText(flat(text), BODY_MAX) === text;
+}
+
+// Buttons for a session's prompt come from answerOptions, and yes only when shownWhole; this turns them into notification actions.
+function describeSession(r: RoomState, block: Block, send: Shown['send'] | undefined): Shown {
+  const qs = block.questions ?? [];
+  const body = bodyText(
+    block.tool === ''
+      ? `needs you (${block.kind})`
+      : block.kind === 'question' && qs.length === 1 && qs[0]!.question !== ''
+        ? qs[0]!.question
+        : block.detail !== ''
+          ? `${block.tool}: ${block.detail}`
+          : block.tool,
+  );
+  const choices: Shown['choices'] = new Map();
+  const prompt = block.promptId;
+  if (prompt !== undefined && r.outside?.plugin === true && send !== undefined) {
+    const options = answerOptions(block);
+    if (options.kind === 'permission') {
+      if (options.choices.includes('yes-once') && shownWhole(block)) choices.set('yes', { label: 'Yes, this time', answer: { prompt, choice: 'yes-once' } });
+      if (options.choices.includes('no')) choices.set('no', { label: 'No', answer: { prompt, choice: 'no' } });
+    } else if (options.kind === 'question') {
+      // Two options whose clipped buttons read the same cannot be told apart: neither is offered.
+      const shown = options.labels.map(label);
+      options.labels.forEach((l, i) => {
+        if (choices.size < MAX_CHOICES && shown.indexOf(shown[i]!) === shown.lastIndexOf(shown[i]!)) choices.set(`o${i + 1}`, { label: l, answer: { prompt, choice: l } });
+      });
+    }
+  }
+  return { body, send: send ?? (async () => ({ status: 400, error: 'not available' })), choices };
 }
 
 function probeActions(env: NodeJS.ProcessEnv, timeout: number): Promise<boolean> {
@@ -132,6 +181,12 @@ export function blockNotifier(env: NodeJS.ProcessEnv, deps: NotifierDeps): Block
   const remember = (id: string) => {
     notified.add(id);
     if (notified.size > MAX_NOTIFIED) notified.delete(notified.values().next().value!);
+  };
+
+  // A prompt whose id went stale keeps its block: it must not come back as a coarse one.
+  const rememberBlock = (r: RoomState) => {
+    remember(identity(r));
+    if (r.outside !== undefined && r.block?.promptId !== undefined) remember(identity({ ...r, block: { ...r.block, promptId: undefined } }));
   };
 
   const hold = (p: Promise<void>) => {
@@ -188,9 +243,7 @@ export function blockNotifier(env: NodeJS.ProcessEnv, deps: NotifierDeps): Block
       hold(track(run('notify-send', [APP, '--', title, body], { env: e, stdio: 'ignore' })).then(() => {}));
     });
 
-  const show = async (room: string, block: Block, registered: boolean) => {
-    const { body, choices } = describe(block, registered);
-    const title = `maître · ${bodyText(room)}`;
+  const show = async (title: string, { body, send, choices }: Shown) => {
     const e = cleanEnv((await display(env)) ?? env);
     if (stopped) return;
     if (!(await supports(e))) return plain(title, body, e);
@@ -205,20 +258,34 @@ export function blockNotifier(env: NodeJS.ProcessEnv, deps: NotifierDeps): Block
     if (key === OPEN) return deps.open(e);
     const choice = key === undefined ? undefined : choices.get(key);
     if (choice === undefined) return;
-    plain(title, bodyText(resultLine(await answer(room, choice.answer))), e);
+    plain(title, bodyText(resultLine(await send(choice.answer))), e);
   };
 
   const notifyBlock = (room: string, block: Block, registered: boolean): void => {
     if (stopped || block.answered === true) return;
-    const id = identity(room, block);
+    const id = blockIdentity(room, block);
     if (notified.has(id)) return;
     remember(id);
-    hold(show(room, block, registered).catch((err: unknown) => warn(`maitre: notification for ${room}: ${(err instanceof Error ? err.message : String(err)).split('\n')[0]}`)));
+    fire(room, `maître · ${bodyText(room)}`, describe(block, registered, (b) => answer(room, b)));
+  };
+
+  const fire = (name: string, title: string, shown: Shown): void => {
+    hold(show(title, shown).catch((err: unknown) => warn(`maitre: notification for ${name}: ${(err instanceof Error ? err.message : String(err)).split('\n')[0]}`)));
+  };
+
+  const sessionUpdate = (r: RoomState, outside: NonNullable<RoomState['outside']>): void => {
+    const block = r.block;
+    if (stopped || r.state !== 'blocked' || block === undefined) return;
+    if (notified.has(identity(r))) return;
+    rememberBlock(r);
+    const answerSession = deps.answerSession;
+    fire(r.room, `maître · ${bodyText(outside.label)}`, describeSession(r, block, answerSession && ((b) => answerSession(r.session, b))));
   };
 
   // A room sent with no kind and no record is still starting: maître may not have written its record yet. Its
   // block waits, unremembered, for the next send, once the record lands or the lounge's start grace ends.
   const roomUpdate = (room: RoomState): void => {
+    if (room.outside !== undefined) return sessionUpdate(room, room.outside);
     if (room.registered !== true && room.kind === undefined) return;
     if (room.state === 'blocked' && room.block !== undefined) notifyBlock(room.room, room.block, room.registered === true);
   };
@@ -227,7 +294,7 @@ export function blockNotifier(env: NodeJS.ProcessEnv, deps: NotifierDeps): Block
     notifyBlock,
     roomUpdate,
     watch(rooms) {
-      for (const r of rooms.snapshot()) if (r.block !== undefined) remember(identity(r.room, r.block));
+      for (const r of rooms.snapshot()) if (r.block !== undefined) rememberBlock(r);
       unwatch?.();
       unwatch = rooms.on((r) => {
         try {

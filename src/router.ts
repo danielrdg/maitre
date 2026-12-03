@@ -234,7 +234,7 @@ export function parseRoute(raw: string, projects: Project[], openRooms: string[]
 }
 
 function callClaude(prompt: string, env: NodeJS.ProcessEnv, timeoutMs: number, args: string[] = routerArgs(prompt)): Promise<string> {
-  const childEnv = cleanEnv(env);
+  const childEnv = { ...cleanEnv(env), MAITRE_ROUTER: '1' };
   return new Promise((done, fail) => {
     const child = execFile(
       'claude',

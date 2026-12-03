@@ -1504,7 +1504,7 @@ test('conversation: the last turns of the transcript, newest last, filtered, eac
     said('user', 'a command caveat', { isMeta: true }),
     said('assistant', 'a subagent turn', { isSidechain: true }),
     said('user', [{ type: 'tool_result', content: 'file contents' }]),
-    said('assistant', [{ type: 'text', text: 'all <b>done</b>‮ here\u0007' }, { type: 'tool_use', name: 'Bash', input: {} }]),
+    said('assistant', [{ type: 'text', text: 'all <b>done</b>‮ here\u0007' }, { type: 'tool_use', name: 'Bash', input: { command: 'npm test\n--bail' } }]),
     said('user', `${'x'.repeat(5000)} the end`),
   ]);
   const port = await startAnswer();
@@ -1513,13 +1513,14 @@ test('conversation: the last turns of the transcript, newest last, filtered, eac
   assert.equal(res.headers['cache-control'], 'no-store');
   assert.deepEqual(Object.keys(res.json), ['turns']);
   const turns: { who: string; text: string }[] = res.json.turns;
-  assert.ok(turns.every((t) => Object.keys(t).join() === 'who,text' && (t.who === 'user' || t.who === 'assistant')));
+  assert.ok(turns.every((t) => Object.keys(t).join() === 'who,text' && (t.who === 'user' || t.who === 'assistant' || t.who === 'tool')));
   const last = turns.at(-1)!;
   assert.equal(last.who, 'user');
   assert.ok(last.text.startsWith('…') && last.text.endsWith(' the end'), 'a long turn keeps its newest part');
   assert.ok(Buffer.byteLength(last.text) <= 2048);
-  assert.deepEqual(turns.at(-2), { who: 'assistant', text: 'all <b>done</b>? here?' });
-  assert.ok(turns.at(-3)!.text.startsWith('turn 39 '));
+  assert.deepEqual(turns.at(-2), { who: 'tool', text: 'Bash npm test' }, 'a tool call is one line after the turn that made it, a command only its program and first word');
+  assert.deepEqual(turns.at(-3), { who: 'assistant', text: 'all <b>done</b>? here?' });
+  assert.ok(turns.at(-4)!.text.startsWith('turn 39 '));
   const total = turns.reduce((n, t) => n + Buffer.byteLength(t.text), 0);
   assert.ok(total <= 8192 && total > 6000, `${total} bytes`);
   assert.ok(!turns.some((t) => /first ask|caveat|subagent|file contents/.test(t.text)));

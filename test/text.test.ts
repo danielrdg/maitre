@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { fencedData } from '../src/minutes.js';
 import { shownText } from '../src/pending.js';
 import { blockHidden, shownBlock, type Block } from '../src/room-state.js';
-import { safeBody, safeLine, unsafeBody, unsafeLine } from '../src/text.js';
+import { isSessionId, safeBody, safeLine, unsafeBody, unsafeLine } from '../src/text.js';
+import { isSessionId as isSessionIdFromWake } from '../src/wake.js';
 
 const INVISIBLE = ['​', '‌', '‍', '‎', '‏', '؜', ' ', ' ', '\u2060', '\u2061', '\u2064', '\ufeff', '\u00ad', '\u180e', '\u{E0001}', '\u{E0041}', '\u{E007F}'];
 
@@ -146,4 +147,11 @@ test('a string is flagged hidden exactly when its shown form holds a ?, variatio
     assert.equal(unsafeLine(t), safeLine(t).includes('?'), JSON.stringify(t));
     assert.equal(unsafeBody(t), safeBody(t).includes('?'), JSON.stringify(t));
   }
+});
+
+test('isSessionId accepts what Claude Code writes and nothing that could pass as a flag or a path', () => {
+  for (const ok of ['a', 'abc-123', '0e9d3c1a-1111-4222-8333-444455556666', 'a.b_c-d', 'A'.repeat(128)]) assert.equal(isSessionId(ok), true, ok);
+  for (const bad of ['', '-x', '.x', 'a b', 'a/b', 'a\nb', 'A'.repeat(129), 'ä']) assert.equal(isSessionId(bad), false, JSON.stringify(bad));
+  for (const bad of [undefined, null, 7, {}, ['a']]) assert.equal(isSessionId(bad), false, String(bad));
+  assert.equal(isSessionIdFromWake, isSessionId, 'wake re-exports the same function');
 });

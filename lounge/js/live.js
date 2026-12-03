@@ -21,8 +21,25 @@ function noticeOf(n) {
   return { kind: n.kind, text: n.text, ...(typeof n.url === 'string' && PR_LINK.test(n.url) ? { url: n.url } : {}) };
 }
 
-const whereOf = (room, id) => {
+const HOSTS = ['desktop', 'herdr', 'tmux', 'terminal', 'unknown'];
+
+// What the server says of a Claude Code session that is no room's, cut down to what the page uses: the rest is dropped.
+function outsideOf(o) {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return undefined;
+  return {
+    host: HOSTS.includes(o.host) ? o.host : 'unknown',
+    ...(o.plugin === true ? { plugin: true } : {}),
+    label: typeof o.label === 'string' ? o.label : '',
+    folder: typeof o.folder === 'string' ? o.folder : '',
+    ...(o.open === 'herdr' || o.open === 'tmux' ? { open: o.open } : {}),
+    ...(o.message === true ? { message: true } : {}),
+    ...(o.outdated === true ? { outdated: true } : {}),
+  };
+}
+
+const whereOf = (room, id, outside) => {
   if (typeof room.project === 'string' && room.project) return typeof room.branch === 'string' && room.branch ? `${room.project} · ${room.branch}` : room.project;
+  if (outside?.folder) return outside.folder;
   return room.kind === 'scratch' ? 'scratch' : id;
 };
 
@@ -35,10 +52,15 @@ function projectOf(room) {
 
 export function roomToAgents(room) {
   const id = String(room.room);
-  const where = whereOf(room, id);
+  const outside = outsideOf(room.outside);
+  const where = whereOf(room, id, outside);
   const project = projectOf(room);
   const home = project ? { project, kind: room.kind } : {};
   const info = { task: room.task, steps: [...(room.steps || [])], where, since: room.since, live: true, ...home };
+  if (outside) {
+    info.outside = outside;
+    if (typeof room.session === 'string') info.session = room.session;
+  }
   if (typeof room.reply === 'string' && room.reply) info.reply = room.reply;
   if (room.block) info.block = structuredClone(room.block);
   if (Number.isInteger(room.queuePosition)) info.queuePosition = room.queuePosition;
@@ -49,11 +71,11 @@ export function roomToAgents(room) {
   const notice = noticeOf(room.notice);
   if (notice) info.notice = notice;
   return {
-    main: { id, label: id, model: colorKey(room.model), state: liveState(room.state), info },
+    main: { id, label: outside?.label || id, model: colorKey(room.model), state: liveState(room.state), info },
     subagents: (room.subagents || []).map(s => {
       // A subagent seen only through its Agent tool result has no type yet.
       const type = s.type || 'subagent';
-      return { id: `${id}/${s.id}`, label: `${id} ↳ ${type}`, model: colorKey(s.model), state: 'slot', info: { task: type, steps: [], where, live: true, ...home } };
+      return { id: `${id}/${s.id}`, label: `${outside?.label || id} ↳ ${type}`, model: colorKey(s.model), state: 'slot', info: { task: type, steps: [], where, live: true, ...home } };
     }),
   };
 }

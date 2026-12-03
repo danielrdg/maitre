@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { VERSION } from './version.js';
 import { EventTail } from './event-tail.js';
-import { LiveRooms, liveRoutes } from './live-api.js';
+import { LiveRooms, forTicks, liveRoutes } from './live-api.js';
 import { startTicks, type Ticks } from './lounge-ticks.js';
 import { blockNotifier, type BlockNotifier } from './notify.js';
 import { ReceptionQueue, receptionRoutes } from './lounge-reception.js';
@@ -15,11 +15,18 @@ import { configPath, loadConfig, saveConfig } from './config.js';
 import { maitreHome, roomSlug } from './paths.js';
 import { readIndex, scanProjects, writeIndex } from './projects.js';
 import { closeRoom, formatDecisions, janitorTick } from './janitor.js';
+import { defaultScanDeps, scanOutside } from './outside.js';
 import { reserve } from './queue.js';
 import { deliverToRoom, describeDelivery, describeOpen, listRoomRows, openRoom, type RoomRow } from './room-open.js';
 import { attach, runReception, startMaitre } from './reception.js';
 import { parseSetupArgs, runSetup, type SetupOptions } from './setup.js';
 import { recordRoomExit, reservedFlag, runRoom } from './room-run.js';
+import { pruneSessions, replaySessions } from './session-files.js';
+import { DecisionBoard, answerSession } from './session-decisions.js';
+import { actionsFor } from './session-actions.js';
+import { interactive, sessionRoutes } from './session-routes.js';
+import { LiveSessions } from './sessions.js';
+import { warnOnce } from './floors.js';
 import { wakeRoom } from './wake.js';
 import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './router.js';
 import { loadTable } from './routing-table.js';
@@ -256,7 +263,7 @@ Usage:
   maitre serve [--port <n>]
   maitre open
   maitre prompt
-  maitre setup [--roots <a,b>] [--shortcut <accel>] [--no-shortcut] [--no-service] [--yes] [--dry-run] [--uninstall]
+  maitre setup [--roots <a,b>] [--shortcut <accel>] [--no-shortcut] [--no-service] [--plugin | --no-plugin] [--yes] [--dry-run] [--uninstall]
   maitre room open <name> [--project <p>] --model <m> --task <type> (--brief "<text>" | --brief-file <path>)
   maitre room send <room> "<text>"
   maitre room list
@@ -280,7 +287,7 @@ Commands:
   serve         Run the live lounge without opening a window (for the login service)
   open          Open the lounge window, starting the lounge first if needed
   prompt        Open the small prompt window, starting the lounge first if needed
-  setup         Install the command, the login service, the app icon and the GNOME shortcut (--uninstall undoes it)
+  setup         Install the command, the login service, the app icon and the GNOME shortcut, and offer the Claude Code plugin (--uninstall undoes it)
   room open     Open a room in its own herdr tab (a git worktree with --project, else a scratch dir)
   room send     Send a message to a running room without waiting for its turn
   room list     List rooms with their herdr status and lounge state
@@ -383,6 +390,9 @@ async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-sen
 }
 
 const STOP_WAIT_MS = 60_000;
+// The registry is read every 5 s; session folders older than 24 h are pruned every hour.
+const SESSION_SCAN_MS = 5_000;
+const SESSION_PRUNE_MS = 3_600_000;
 
 export async function runHistoryImport(run: () => Promise<unknown>, err: (line: string) => void = (l) => console.error(l)): Promise<number> {
   try {
@@ -577,11 +587,60 @@ export async function main(argv: string[]): Promise<void> {
   const rooms = live ? new LiveRooms() : undefined;
   const tickets = new TicketStore();
   const reception = rooms && receptionRoutes({ queue: new ReceptionQueue(), env: process.env, floorsChanged: () => rooms.refresh() });
-  const server = await startLoungeServer({ root, port: args.port, token, tickets, routes: rooms && liveRoutes(rooms, { tickets, reception }) });
+  const scanDeps = defaultScanDeps(process.env);
+  const board = new DecisionBoard();
+  const sessions =
+    rooms &&
+    new LiveSessions(process.env, {
+      isRoomSession: (s) => rooms.knowsSession(s),
+      interactive: (s) => interactive(s, scanDeps),
+      actions: (f) => actionsFor(f),
+      openPrompt: (s, p) => board.isOpen(s, p),
+      promptGone: (s, p) => board.close(s, p),
+      sessionGone: (s) => board.closeSession(s),
+    });
+  board.onDelivered((s, p, d) => sessions?.answered(s, p, d.behavior === 'deny'));
+  const hookRoutes = rooms && sessions && sessionRoutes({ sessions, env: process.env, scan: scanDeps, board });
+  const loungeRoutes = rooms && liveRoutes(rooms, { tickets, reception });
+  const server = await startLoungeServer({
+    root,
+    port: args.port,
+    token,
+    tickets,
+    routes: loungeRoutes && ((req, res, url, auth) => hookRoutes?.(req, res, url, auth) === true || loungeRoutes(req, res, url, auth)),
+  });
   if (live) claimLounge(server.port);
   const tail = rooms && new EventTail(join(maitreHome(), 'state'), (line) => rooms.apply(line));
   // The first scan is synchronous: existing rooms are replayed before the URL is printed.
   tail?.start();
+  // Nothing awaits from here to the first scan: no request is served between the replay and the routes being live.
+  // Rooms come first, so knowsSession already holds their sessions when the replay judges each session's lines.
+  let scanTimer: NodeJS.Timeout | undefined;
+  let pruneTimer: NodeJS.Timeout | undefined;
+  if (rooms && sessions) {
+    replaySessions(process.env, (line) => sessions.apply(line, { replay: true }));
+    rooms.attach(sessions);
+    const scan = (): void => {
+      try {
+        sessions.scanned(scanOutside(process.env, scanDeps));
+      } catch (err) {
+        warnOnce(`session scan: ${(err as Error).message.split('\n')[0]}`);
+      }
+    };
+    const prune = (): void => {
+      try {
+        pruneSessions(process.env, (s) => sessions.live(s), Date.now());
+      } catch (err) {
+        warnOnce(`session prune: ${(err as Error).message.split('\n')[0]}`);
+      }
+    };
+    scan();
+    prune();
+    scanTimer = setInterval(scan, SESSION_SCAN_MS);
+    scanTimer.unref();
+    pruneTimer = setInterval(prune, SESSION_PRUNE_MS);
+    pruneTimer.unref();
+  }
   const unwatch = rooms?.watch();
   let ticks: Ticks | undefined;
   let notes: BlockNotifier | undefined;
@@ -596,6 +655,8 @@ export async function main(argv: string[]): Promise<void> {
       // Not forever: a tick stuck on a call that never returns must not keep the service from stopping.
       await Promise.race([Promise.all([ticks?.stop(), notes?.idle()]), new Promise((r) => setTimeout(r, STOP_WAIT_MS).unref())]);
       unwatch?.();
+      clearInterval(scanTimer);
+      clearInterval(pruneTimer);
       tail?.stop();
       if (live) releaseLounge();
       await server.close();
@@ -604,6 +665,8 @@ export async function main(argv: string[]): Promise<void> {
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  // A closed terminal sends SIGHUP: without a handler the lounge dies holding lounge.json's pid.
+  process.on('SIGHUP', stop);
   if (args.cmd === 'serve') {
     console.log(`maitre serve: http://127.0.0.1:${server.port}/`);
   } else {
@@ -619,9 +682,12 @@ export async function main(argv: string[]): Promise<void> {
     const t = startTicks(process.env, { after: () => rooms.refresh() });
     ticks = t;
     // After the replay above, so only changes from here on wake the doorman.
-    rooms.on((room) => t.roomUpdate(room));
+    rooms.on((room) => {
+      if (forTicks(room)) t.roomUpdate(room);
+    });
     // The lounge has no page for one room: its button opens the lounge.
     notes = blockNotifier(process.env, {
+      ...(sessions !== undefined ? { answerSession: (session: string, body: Record<string, unknown>) => answerSession(sessions, board, session, body) } : {}),
       open: (denv) => {
         const lang = uiLang(process.env);
         openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${lang === 'en' ? '' : `&lang=${lang}`}`, denv);

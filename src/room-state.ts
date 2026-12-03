@@ -31,6 +31,12 @@ export interface Block {
   // Set on the wire by LiveRooms when the question, a label or a description holds hidden, bidi or control
   // characters (blockHidden): it is sent filtered, and gets no buttons.
   hidden?: true;
+  // A session's prompt: the id the lounge issued for it, copied from the PermissionRequest line.
+  promptId?: string;
+  // A session's Bash prompt whose input holds only command, description and timeout, whole: its command.
+  command?: string;
+  // A session's Bash prompt that asks to run outside the sandbox.
+  sandboxOff?: true;
 }
 
 // Joiners and variation selectors: kept between emoji, yet a joiner that forms no known emoji draws as the two alone.
@@ -77,6 +83,18 @@ export function shownBlock(b: Block): Block {
   return { ...b, detail, ...(folder !== undefined ? { folder } : {}), questions, hidden: true };
 }
 
+// What the lounge knows of a Claude Code session that is no room's: where it runs and what can be done with it.
+// Not HookLine.outside, which marks a room's hook line from a Claude outside the room.
+export interface OutsideInfo {
+  host: 'desktop' | 'herdr' | 'tmux' | 'terminal' | 'unknown';
+  plugin: boolean;
+  label: string;
+  folder: string;
+  open?: 'herdr' | 'tmux';
+  message?: true;
+  outdated?: true;
+}
+
 export interface RoomState {
   room: string;
   session: string;
@@ -103,6 +121,8 @@ export interface RoomState {
   registered?: true;
   // Set on another Claude session's figure: the room whose marker it inherited (see RoomSessions).
   guestOf?: string;
+  // Set by LiveSessions on a session's figure (never a room's).
+  outside?: OutsideInfo;
   // From pr.json: url only when it is a GitHub PR URL.
   notice?: { kind: 'ci' | 'review' | 'merged' | 'closed'; text: string; url?: string };
 }
@@ -217,13 +237,62 @@ function inputText(tool: string, input: unknown): string | undefined {
 // What a permission would run, in full up to INPUT_MAX. The hook sends an input it could not keep whole
 // as a plain string, or with input_truncated.
 function blockInput(tool: string, ev: HookLine): { input: string; truncated: boolean } {
-  const raw = safeBody(inputText(tool, ev.input) ?? json(ev.input));
+  return cappedInput(inputText(tool, ev.input) ?? json(ev.input), ev);
+}
+
+function cappedInput(text: string, ev: HookLine): { input: string; truncated: boolean } {
+  const raw = safeBody(text);
   let input = raw;
   if (raw.length > INPUT_MAX) {
     input = raw.slice(0, INPUT_MAX);
     if (/[\ud800-\udbff]$/.test(input)) input = input.slice(0, -1);
   }
   return { input, truncated: input !== raw || ev.input_truncated === true || typeof ev.input === 'string' };
+}
+
+const valueText = (v: unknown): string => (typeof v === 'string' ? v : json(v));
+
+// Every key of the input: the ones inputText draws, then each other one as its own labelled part.
+function fullInputText(tool: string, input: unknown): string | undefined {
+  if (!isObject(input)) return undefined;
+  let parts: Part[];
+  let drawn: string[];
+  if (tool === 'Bash') {
+    parts = [['command', field(input, 'command')]];
+    drawn = ['command'];
+  } else if (tool === 'Edit') {
+    parts = [['file_path', field(input, 'file_path')], ...editParts(input, '')];
+    drawn = ['file_path', 'old_string', 'new_string', ...(input.replace_all === true ? ['replace_all'] : [])];
+  } else if (tool === 'MultiEdit') {
+    const edits = Array.isArray(input.edits) ? input.edits : [];
+    if (edits.length === 0) return undefined;
+    parts = [['file_path', field(input, 'file_path')], ...edits.flatMap((e, i) => editParts(e, `edit ${i + 1} `))];
+    drawn = ['file_path', 'edits'];
+  } else if (tool === 'Write') {
+    parts = [['file_path', field(input, 'file_path')], ['content', field(input, 'content')]];
+    drawn = ['file_path', 'content'];
+  } else return undefined;
+  const rest = Object.keys(input).filter((k) => !drawn.includes(k));
+  if (tool === 'Bash' && rest.length === 0) return field(input, 'command');
+  return labelled([...parts, ...rest.map((k): Part => [k, valueText(input[k])])]);
+}
+
+const PLAIN_BASH = new Set(['command', 'description', 'timeout']);
+
+// A session's permission is answered from what its card shows, so the card shows every key of the input, and the
+// facts the answer rules read are taken from the raw input here. Rooms keep blockInput: their answer is matched on screen.
+export function sessionPrompt(block: Block, ev: HookLine): Block {
+  if (block.kind !== 'permission') return block;
+  const out: Block = { ...block };
+  const text = fullInputText(block.tool, ev.input);
+  if (text !== undefined) Object.assign(out, cappedInput(text, ev));
+  const input = ev.input;
+  if (block.tool === 'Bash' && isObject(input)) {
+    if (input.dangerouslyDisableSandbox === true) out.sandboxOff = true;
+    const command = field(input, 'command');
+    if (out.truncated !== true && command !== undefined && Object.keys(input).every((k) => PLAIN_BASH.has(k))) out.command = command;
+  }
+  return out;
 }
 
 function shortInput(input: unknown): string {
@@ -423,7 +492,13 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
         tool === 'AskUserQuestion'
           ? (() => {
               const questions = parseQuestions(ev.input);
-              return { kind: 'question', tool, detail: clip(questions[0]?.question ?? '', DETAIL_MAX), questions };
+              return {
+                kind: 'question',
+                tool,
+                detail: clip(questions[0]?.question ?? '', DETAIL_MAX),
+                questions,
+                ...(ev.input_truncated === true ? { truncated: true } : {}),
+              };
             })()
           : {
               kind: 'permission',
@@ -432,6 +507,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
               ...blockInput(tool, ev),
             };
       if (match) block.toolUseId = match.id;
+      if (typeof ev.prompt_id === 'string') block.promptId = ev.prompt_id;
       const asker = match ? match.agentId : agentId;
       if (asker !== undefined) block.agentId = asker;
       s.block = block;
@@ -546,6 +622,16 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
   s[TRACK] = track;
   s.since = !reset && prev !== undefined && prev.state === s.state ? prev.since : ev.ts;
   return s;
+}
+
+// The block gone without a line of its own saying so (an answer, or the registry leaving 'waiting'). The state is
+// what the reducer would give the same block's end: a denied main prompt interrupts the turn, anything else goes on.
+export function dropBlock(s: RoomState, ts: number, denied: boolean): RoomState {
+  if (s.block === undefined) return s;
+  const main = s.block.agentId === undefined;
+  const { block: _gone, ...rest } = s;
+  const state: LiveState = s.waitingOn !== undefined ? 'smoke' : denied && main ? (s.prUrl ? 'whisky' : 'ready') : 'work';
+  return { ...rest, state, updatedAt: ts, since: s.state === state ? s.since : ts };
 }
 
 // A session that started (a spare, claimed or not) or only stopped shows nothing yet: it has done no work we saw.

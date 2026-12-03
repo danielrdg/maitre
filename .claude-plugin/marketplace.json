@@ -1,0 +1,13 @@
+{
+  "name": "maitre",
+  "owner": {
+    "name": "maitre"
+  },
+  "plugins": [
+    {
+      "name": "maitre",
+      "source": "./plugin",
+      "description": "Shows every Claude Code session in the maître lounge and answers its prompts from there."
+    }
+  ]
+}

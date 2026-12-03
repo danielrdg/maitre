@@ -68,6 +68,12 @@ test('the lift buttons and the facade name the roof and the lobby with the same 
   }
 });
 
+test('the peer-socket strings are gone', () => {
+  for (const lang of ['en', 'pt-BR']) {
+    for (const k of ['panel.peerNote', 'panel.mayHold', 'session.peerSent', 'session.peerMayHold', 'session.notDelivered', 'session.whyUntrusted', 'session.whyTimedOut', 'session.whyClosed', 'session.whyConnect']) assert.equal(k in STRINGS[lang], false, `${lang} ${k}`);
+  }
+});
+
 test('the en and pt-BR tables have the same keys', () => {
   assert.deepEqual(Object.keys(STRINGS['pt-BR']).sort(), Object.keys(STRINGS.en).sort());
 });
@@ -84,4 +90,26 @@ test('the answer strings exist and are translated in both languages', () => {
   assert.equal(t('panel.yesOnce'), 'Yes, this time');
   assert.equal(t('panel.typeSomething'), 'Type something');
   assert.equal(t('panel.answerSent'), 'answer sent; waiting for the room');
+});
+
+test('the session strings exist in both languages and pt-BR is translated', () => {
+  const keys = [
+    'panel.noPlugin', 'panel.outdated', 'panel.answerInSession', 'panel.appNote', 'panel.terminalNote', 'panel.waitsPermission', 'panel.waitsQuestion',
+    'panel.denyReason', 'panel.typedNote', 'panel.checkSession', 'panel.followPlaceholder', 'panel.inputCutSession',
+    'session.moved', 'session.notPicked', 'session.approveInSession', 'session.answerInSession', 'session.answered',
+  ];
+  for (const k of keys) {
+    for (const lang of ['en', 'pt-BR']) assert.ok(typeof STRINGS[lang][k] === 'string' && STRINGS[lang][k].trim(), `${lang} ${k}`);
+    assert.notEqual(STRINGS['pt-BR'][k], STRINGS.en[k], `${k} is translated`);
+  }
+});
+
+test('the session conversation strings exist in both languages and are translated', () => {
+  for (const k of ['convo.emptySession']) {
+    for (const lang of ['en', 'pt-BR']) {
+      assert.equal(typeof STRINGS[lang][k], 'string', `${lang} ${k}`);
+      assert.ok(STRINGS[lang][k].trim().length > 0, `${lang} ${k}`);
+    }
+    assert.notEqual(t(k, 'pt-BR'), t(k, 'en'), `${k} is translated`);
+  }
 });

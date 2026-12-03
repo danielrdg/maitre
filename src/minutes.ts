@@ -12,6 +12,7 @@ import { roomSlug } from './paths.js';
 import { roomPr } from './pr-state.js';
 import { ownState, type RoomState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
+import { openRegular } from './jsonl-file.js';
 import { safeBody } from './text.js';
 import { claudeProjectsDir } from './transcripts.js';
 import { ownFolder } from './vault.js';
@@ -40,7 +41,7 @@ export function textOf(content: unknown): string {
 
 // The transcript path a room's events give, only when it is that session's own file in Claude Code's projects
 // folder (links resolved): a room's events must not point maître at any other file.
-function ownTranscript(path: string, session: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+export function ownTranscript(path: string, session: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
   if (session === undefined || session === '' || basename(path) !== `${session}.jsonl`) return undefined;
   try {
     const real = realpathSync(path);
@@ -70,10 +71,8 @@ function readTail(path: string, bytes: number, session: string | undefined, env:
   if (own === undefined) return '';
   let fd: number | undefined;
   try {
-    fd = openSync(own, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
-    const st = fstatSync(fd);
-    if (!st.isFile()) return '';
-    const size = st.size;
+    fd = openRegular(own, constants.O_RDONLY);
+    const size = fstatSync(fd).size;
     const start = Math.max(0, size - bytes);
     const buf = Buffer.alloc(size - start);
     let got = 0;
@@ -96,9 +95,56 @@ export interface Turn {
   text: string;
 }
 
-// The session's own words, oldest first, from the newest `bytes` of the session's transcript.
-export function transcriptTurns(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, bytes = READ_BYTES): Turn[] {
-  const turns: Turn[] = [];
+export type Voice = Turn['who'] | 'tool';
+
+export interface Step {
+  who: Voice;
+  text: string;
+}
+
+const TOOL_LINE_CHARS = 80;
+const TOOL_NAME_CHARS = 64;
+const TOOL_ARGS = ['command', 'file_path', 'notebook_path', 'pattern', 'url', 'query', 'path', 'description'];
+
+function oneLine(s: string, max: number): string {
+  const chars = Array.from(s.replace(/\s+/g, ' ').trim());
+  return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
+}
+
+// What would hand a credential to whoever reads the panel: the value goes, the name stays.
+const SECRETS: [RegExp, string][] = [
+  [/\b(authorization)\s*:\s*\S+(?:\s+\S+)?/gi, '$1: …'],
+  [/\bbearer\s+\S+/gi, 'Bearer …'],
+  [/\b([A-Za-z0-9_]*?(?:token|key|secret|password))=(?:"[^"]*"|'[^']*'|[^\s&;"']+)/gi, '$1=…'],
+];
+const redact = (s: string): string => SECRETS.reduce((t, [re, by]) => t.replace(re, by), s);
+const PLAIN_WORD = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,39}$/;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+// A shell command as the panel shows it: the program and its first argument when that is a plain word. The rest
+// (paths, flags, quoted text, a pipe) can hold anything.
+function shellLine(command: string): string {
+  const words = command.trim().split(/\s+/);
+  while (words.length > 0 && ASSIGNMENT.test(words[0]!)) words.shift();
+  const program = words[0]?.split('/').pop() ?? '';
+  if (!PLAIN_WORD.test(program)) return '…';
+  const arg = words[1];
+  return arg === undefined ? program : PLAIN_WORD.test(arg) ? `${program} ${arg}` : `${program} …`;
+}
+
+// "Read <path>", "Bash git status": the tool's name and the one argument that says what it did, on one short line.
+function toolLine(block: Record<string, unknown>): string | undefined {
+  if (typeof block.name !== 'string' || block.name.trim() === '') return undefined;
+  const name = oneLine(block.name, TOOL_NAME_CHARS);
+  const input = isObject(block.input) ? block.input : {};
+  const key = TOOL_ARGS.find((k) => typeof input[k] === 'string' && (input[k] as string).trim() !== '');
+  if (key === undefined) return name;
+  const arg = input[key] as string;
+  return `${name} ${oneLine(redact(block.name === 'Bash' && key === 'command' ? shellLine(arg) : arg), TOOL_LINE_CHARS)}`;
+}
+
+function parseTranscript(path: string, session: string | undefined, env: NodeJS.ProcessEnv, bytes: number, tools: boolean): Step[] {
+  const turns: Step[] = [];
   for (const line of readTail(path, bytes, session, env).split('\n')) {
     if (line.trim() === '') continue;
     let obj: unknown;
@@ -110,11 +156,39 @@ export function transcriptTurns(path: string, session: string | undefined, env: 
     if (!isObject(obj) || (obj.type !== 'user' && obj.type !== 'assistant') || !isObject(obj.message)) continue;
     // Claude Code's own lines (a command, a caveat) and a subagent's turns are not the session's words.
     if (obj.isMeta === true || obj.isSidechain === true) continue;
-    const text = textOf(obj.message.content).trim();
+    const content = obj.message.content;
+    if (tools && obj.type === 'assistant' && Array.isArray(content)) {
+      let said: unknown[] = [];
+      const flush = (): void => {
+        const text = textOf(said).trim();
+        if (text !== '') turns.push({ who: 'assistant', text });
+        said = [];
+      };
+      for (const block of content) {
+        if (isObject(block) && block.type === 'tool_use') {
+          flush();
+          const text = toolLine(block);
+          if (text !== undefined) turns.push({ who: 'tool', text });
+        } else said.push(block);
+      }
+      flush();
+      continue;
+    }
+    const text = textOf(content).trim();
     if (text === '') continue;
     turns.push({ who: obj.type, text });
   }
   return turns;
+}
+
+// The session's own words, oldest first, from the newest `bytes` of the session's transcript.
+export function transcriptTurns(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, bytes = READ_BYTES): Turn[] {
+  return parseTranscript(path, session, env, bytes, false) as Turn[];
+}
+
+// The same, with one line per tool call (`who: 'tool'`) where the assistant made it.
+export function transcriptConversation(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, bytes = READ_BYTES): Step[] {
+  return parseTranscript(path, session, env, bytes, true);
 }
 
 export function transcriptExcerpt(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, maxChars = 40_000): string {
@@ -151,7 +225,7 @@ function callHaiku(prompt: string, env: NodeJS.ProcessEnv): Promise<string> {
     const child = execFile(
       'claude',
       minutesArgs(prompt),
-      { env: cleanEnv(env), cwd: tmpdir(), timeout, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' },
+      { env: { ...cleanEnv(env), MAITRE_ROUTER: '1' }, cwd: tmpdir(), timeout, killSignal: 'SIGKILL', maxBuffer: 4 * 1024 * 1024, encoding: 'utf8' },
       (err, stdout) => (err === null ? done(stdout) : fail(err)),
     );
     child.stdin?.end();

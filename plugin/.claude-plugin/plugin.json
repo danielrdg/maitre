@@ -1,0 +1,5 @@
+{
+  "name": "maitre",
+  "version": "0.1.0",
+  "description": "Shows every Claude Code session in the maître lounge and answers its prompts from there."
+}

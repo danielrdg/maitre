@@ -82,10 +82,18 @@ export function receptionSession({ lang = 'en', fetchImpl } = {}) {
   };
 }
 
-export async function openTerminal(room, fetchImpl = fetch, lang = 'en') {
+export const openTerminal = (room, fetchImpl, lang) => openAt(`api/rooms/${encodeURIComponent(room)}/terminal`, fetchImpl, lang);
+
+// A session's own terminal pane, from the registry's facts only: the id is all the page sends.
+export async function openSession(session, fetchImpl, lang = 'en') {
+  const r = await openAt(`api/sessions/${encodeURIComponent(session)}/open`, fetchImpl, lang);
+  return r.ok ? r : { ...r, message: said(lang, r.message) };
+}
+
+async function openAt(url, fetchImpl = fetch, lang = 'en') {
   let res;
   try {
-    res = await post(`api/rooms/${encodeURIComponent(room)}/terminal`, {}, fetchImpl);
+    res = await post(url, {}, fetchImpl);
   } catch {
     return { ok: false, message: t('reception.offline', lang) };
   }
@@ -121,12 +129,73 @@ export function sendAnswer(room, body, fetchImpl = fetch, lang = 'en', { timeout
   return deliver(`api/rooms/${encodeURIComponent(room)}/answer`, body, fetchImpl, lang, timeoutMs, true);
 }
 
+// What the lounge says to a session, word for word the server's (src/session-decisions.ts, session-actions.ts,
+// session-routes.ts, lounge-reception.ts; a test pins each): said() shows them in the page's language, and anything
+// else as the server sent it.
+export const SERVER_TEXT = new Map([
+  ['this prompt moved on; look again', 'session.moved'],
+  ['sent, but the session has not picked it up yet; check it', 'session.notPicked'],
+  ['approve it in the session', 'session.approveInSession'],
+  ['answer it in the session', 'session.answerInSession'],
+  ['answered', 'session.answered'],
+  ['not running', 'session.notRunning'],
+  ['cannot open this session from the lounge', 'session.cannotOpen'],
+  ['cannot message this session from the lounge', 'session.cannotMessage'],
+  ['could not start a terminal', 'session.noTerminalStart'],
+  ['the request must be an empty JSON object', 'session.emptyObject'],
+  ['no display; run maitre in a terminal', 'session.noDisplay'],
+  ['no terminal found; install x-terminal-emulator or gnome-terminal', 'session.noTerminal'],
+  ['the request must be a JSON object with a text', 'session.textNotObject'],
+  ['the request holds an unknown field', 'session.textUnknownField'],
+  ['the text must be a non-empty string', 'session.textEmpty'],
+  ['the text is too long (at most 2000 characters)', 'session.textTooLong'],
+  ['the text holds hidden or control characters; type it in the tab', 'session.textHidden'],
+  ['typed into the terminal as you; the session received it', 'session.typed'],
+  ['typed into the terminal, but the session has not shown it yet; check the session', 'session.typedUnconfirmed'],
+  ['could not type into the terminal', 'session.notTyped'],
+  ['the text is in the terminal but Enter failed; check the session', 'session.notSubmitted'],
+  ["the text is in the session's input box but was not submitted; check the session", 'session.notSubmittedCheck'],
+  ["the text may be in the session's input box; check it", 'session.maybeTyped'],
+  ["cannot find the session's transcript to confirm it; nothing was sent", 'session.noTranscript'],
+  ['a text that starts with # or ? switches the session prompt to another mode; type it in the terminal', 'session.refuseModeKey'],
+  ['a text that starts with - is not typed into a herdr pane yet; type it in the terminal', 'session.refuseDash'],
+  ['cannot tell that the terminal pane belongs to this session; type it in the terminal', 'session.refusePane'],
+  ['the session does not hold its terminal right now (suspended, or another program in front); check the session', 'session.refuseForeground'],
+  ['the session is busy; send it when it is idle', 'session.refuseBusy'],
+  ['the session is waiting for an answer; answer it first', 'session.refuseWaiting'],
+  ['the terminal pane is in scroll or copy mode; leave that mode first', 'session.refuseInMode'],
+  ['something is already typed at the session prompt; send or clear it first', 'session.refuseDraft'],
+  ['cannot tell whether the session prompt is empty; type it in the terminal', 'session.refuseUnknownPrompt'],
+  ['a text that starts with ! runs a shell command; type it in the terminal', 'session.refuseBang'],
+  ['a text that starts with / is a command; type it in the terminal', 'session.refuseSlash'],
+  ['the text holds a carriage return; remove it', 'session.refuseCr'],
+  ['a text that ends with a backslash would not be sent; remove it', 'session.refuseBackslash'],
+  ['the text holds hidden or control characters; type it in the terminal', 'session.refuseHidden'],
+  ['a message is already on its way to this session', 'session.twoAtOnce'],
+]);
+
+export function said(lang, line) {
+  return SERVER_TEXT.has(line) ? t(SERVER_TEXT.get(line), lang) : line;
+}
+
+// A session's prompt, answered like a room's block: a 409 is "moved", and the reply may say the session has not
+// picked the answer up (needsYou).
+export async function sendSessionAnswer(session, body, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+  const r = await deliver(`api/sessions/${encodeURIComponent(session)}/answer`, body, fetchImpl, lang, timeoutMs, true, t('session.moved', lang));
+  return { ...r, lines: r.lines.map(l => said(lang, l)) };
+}
+
+export async function sendSessionMessage(session, text, fetchImpl = fetch, lang = 'en', { timeoutMs = MESSAGE_TIMEOUT_MS } = {}) {
+  const r = await deliver(`api/sessions/${encodeURIComponent(session)}/message`, { text }, fetchImpl, lang, timeoutMs, false);
+  return { ...r, lines: r.lines.map(l => said(lang, l)) };
+}
+
 // The message field's text for the room, answered like sendAnswer; there is no block to move on from.
 export function sendMessage(room, text, fetchImpl = fetch, lang = 'en', { timeoutMs = MESSAGE_TIMEOUT_MS } = {}) {
   return deliver(`api/rooms/${encodeURIComponent(room)}/message`, { text }, fetchImpl, lang, timeoutMs, false);
 }
 
-async function deliver(url, body, fetchImpl, lang, timeoutMs, moves) {
+async function deliver(url, body, fetchImpl, lang, timeoutMs, moves, movedText = t('panel.movedOn', lang)) {
   const signal = timeoutSignal(timeoutMs);
   let res;
   try {
@@ -135,7 +204,7 @@ async function deliver(url, body, fetchImpl, lang, timeoutMs, moves) {
     return { kind: 'notSent', lines: [t('reception.offline', lang)], unconfirmed: true };
   }
   const b = res.body;
-  if (moves && res.status === 409) return { kind: 'moved', lines: [isStr(b?.message) ? b.message : t('panel.movedOn', lang)] };
+  if (moves && res.status === 409) return { kind: 'moved', lines: [isStr(b?.message) ? b.message : movedText] };
   if (res.ok && (b?.kind === 'ok' || b?.kind === 'notSent') && Array.isArray(b.lines) && b.lines.every(isStr)) {
     return { kind: b.kind, lines: [...b.lines], ...(b.needsYou === true ? { needsYou: true } : {}), ...(b.open === true ? { open: true } : {}) };
   }
@@ -143,12 +212,13 @@ async function deliver(url, body, fetchImpl, lang, timeoutMs, moves) {
   return { kind: 'notSent', lines: [message] };
 }
 
-// Resolves to { ok: true, turns: [{ who: 'user' | 'assistant', text }] }, or { ok: false, message }.
-export async function fetchConversation(room, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+const VOICES = new Set(['user', 'assistant', 'tool']);
+
+async function readConversation(url, fetchImpl, lang, timeoutMs) {
   const signal = timeoutSignal(timeoutMs);
   let res, body = null;
   try {
-    res = await fetchImpl(`api/rooms/${encodeURIComponent(room)}/conversation`, {
+    res = await fetchImpl(url, {
       method: 'GET', credentials: 'same-origin', headers: { 'x-maitre-request': '1' }, ...(signal ? { signal } : {}),
     });
     try { body = await res.json(); } catch { /* the server's own 403/404 answers are plain text */ }
@@ -156,9 +226,19 @@ export async function fetchConversation(room, fetchImpl = fetch, lang = 'en', { 
     return { ok: false, message: t('reception.offline', lang) };
   }
   if (res.ok && Array.isArray(body?.turns)) {
-    return { ok: true, turns: body.turns.filter(x => (x?.who === 'user' || x?.who === 'assistant') && isStr(x.text)).map(x => ({ who: x.who, text: x.text })) };
+    return { ok: true, turns: body.turns.filter(x => VOICES.has(x?.who) && isStr(x.text)).map(x => ({ who: x.who, text: x.text })) };
   }
   return { ok: false, message: !res.ok && isStr(body?.message) ? body.message : t('reception.badReply', lang, { status: res.status }) };
+}
+
+// Resolves to { ok: true, turns: [{ who: 'user' | 'assistant' | 'tool', text }] }, or { ok: false, message }.
+export function fetchConversation(room, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+  return readConversation(`api/rooms/${encodeURIComponent(room)}/conversation`, fetchImpl, lang, timeoutMs);
+}
+
+// A session's turns, by its id alone: the server finds the transcript.
+export function fetchSessionConversation(session, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+  return readConversation(`api/sessions/${encodeURIComponent(session)}/conversation`, fetchImpl, lang, timeoutMs);
 }
 
 // Resolves to { ok: true, lines } with the wake's own lines, or { ok: false, message }.

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -12,6 +12,7 @@ import { HELP, parseArgs, runHistoryImport } from '../src/cli.js';
 import { loungeFile } from '../src/lounge-file.js';
 import { roomDir } from '../src/paths.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
+import { CLAUDE_EXE, writeEntry } from './outside-fixtures.js';
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 
@@ -216,7 +217,7 @@ test('maitre lounge serves the live state of real rooms', async () => {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'events.jsonl'), JSON.stringify({ v: 1, ts: 1, room: 't1', session: 's1', event: 'SessionStart', model: 'claude-haiku-4-5' }) + '\n');
   const child = spawn(process.execPath, [MAITRE, 'lounge', '--no-open', '--port', '0'], {
-    env: { PATH: process.env.PATH ?? '', MAITRE_HOME: home },
+    env: { PATH: process.env.PATH ?? '', MAITRE_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude-config') },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = new Promise<number | null>((res) => child.on('exit', (c) => res(c)));
@@ -259,7 +260,7 @@ interface Running {
 
 function run(home: string, args: string[], extra: NodeJS.ProcessEnv = {}): Running {
   const child = spawn(process.execPath, [MAITRE, ...args], {
-    env: { PATH: process.env.PATH ?? '', MAITRE_HOME: home, ...extra },
+    env: { PATH: process.env.PATH ?? '', MAITRE_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude-config'), ...extra },
     stdio: ['pipe', 'pipe', 'pipe'],
   });
   let out = '';
@@ -336,6 +337,23 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
   } finally {
     first.child.kill('SIGTERM');
     await first.exited;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('maitre serve releases lounge.json on SIGHUP', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-serve-'));
+  const s = run(home, ['serve', '--port', '0'], { HOME: home, XDG_CONFIG_HOME: join(home, 'cfg') });
+  try {
+    await s.line(/maitre serve: \S+:(\d+)\S*\n/);
+    const info = readInfo(home);
+    assert.equal(info.pid, s.child.pid);
+    s.child.kill('SIGHUP');
+    assert.equal(await s.exited, 0);
+    assert.deepEqual(readInfo(home), { ...info, pid: 0 });
+  } finally {
+    s.child.kill('SIGTERM');
+    await s.exited;
     rmSync(home, { recursive: true, force: true });
   }
 });
@@ -613,4 +631,100 @@ test('parseArgs parses history import and its flags; bad values are usage; HELP 
   for (const argv of bad) assert.deepEqual(parseArgs(argv), { cmd: 'usage', error: 'usage: maitre history import [--days <n>] [--dry-run] [--yes]' }, argv.join(' '));
   assert.ok(HELP.includes('  maitre history import [--days <n>] [--dry-run] [--yes]'));
   assert.ok(HELP.includes('  history import Import your own Claude Code sessions as context for stats (one Haiku call per new session)'));
+});
+
+const SESSION = '0a1b2c3d-0000-4000-8000-0000000000aa';
+const LATER = '0a1b2c3d-0000-4000-8000-0000000000bb';
+
+function fakeClaudeProc(root: string, pid: number, start: string): void {
+  const p = join(root, String(pid));
+  mkdirSync(join(p, 'fd'), { recursive: true });
+  const fields = ['S', '1', ...Array.from({ length: 17 }, () => '0'), start, '0', '0'];
+  writeFileSync(join(p, 'stat'), `${pid} (claude) ${fields.join(' ')}\n`);
+  writeFileSync(join(p, 'status'), `Name:\tclaude\nUid:\t${process.getuid!()}\t${process.getuid!()}\t${process.getuid!()}\t${process.getuid!()}\n`);
+  writeFileSync(join(p, 'cmdline'), 'claude\0');
+  writeFileSync(join(p, 'environ'), 'PATH=/bin\0');
+  symlinkSync(CLAUDE_EXE, join(p, 'exe'));
+  symlinkSync('/dev/pts/9', join(p, 'fd', '0'));
+}
+
+test('maitre serve shows every Claude Code session: the registry scan at once and every 5 s, the hook route, and a replay after a restart', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-serve-sessions-'));
+  const registry = join(home, 'claude-sessions');
+  const proc = join(home, 'proc');
+  fakeClaudeProc(proc, 4242, '555');
+  writeEntry(registry, { pid: 4242, procStart: '555', sessionId: SESSION, cwd: '/w/api', status: 'busy', name: 'refactor the api' });
+  const extra = { MAITRE_CLAUDE_SESSIONS_DIR: registry, MAITRE_PROC_DIR: proc };
+  const state = async (port: number, token: string): Promise<{ room: string; state: string; outside?: { plugin: boolean } }[]> =>
+    ((await (await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { 'x-maitre-token': token } })).json()) as { rooms: { room: string; state: string; outside?: { plugin: boolean } }[] }).rooms;
+  const until = async (cond: () => Promise<boolean>, ms: number): Promise<void> => {
+    const end = Date.now() + ms;
+    while (!(await cond())) {
+      if (Date.now() > end) throw new Error('timed out');
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
+  const first = run(home, ['serve', '--port', '0'], extra);
+  let second: Running | undefined;
+  try {
+    const port = Number((await first.line(/maitre serve: \S+:(\d+)\S*\n/))[1]);
+    const { token } = readInfo(home);
+    const fig = (await state(port, token)).find((r) => r.room === `@${SESSION}`);
+    assert.equal(fig?.state, 'work', 'listed by the first scan, before any hook line');
+    assert.equal(fig?.outside?.plugin, false);
+
+    const line = { session: SESSION, event: 'SessionStart', entrypoint: 'cli', cwd: '/w/api' };
+    const hook = await postJson(port, '/api/hook', { 'x-maitre-token': token }, JSON.stringify({ v: 1, line }));
+    assert.deepEqual(JSON.parse(hook.body), { kind: 'ok' });
+    assert.equal((await state(port, token)).find((r) => r.room === `@${SESSION}`)?.outside?.plugin, true);
+    assert.equal(readFileSync(join(home, 'state', 'sessions', SESSION, 'events.jsonl'), 'utf8').split('\n').filter((l) => l !== '').length, 1);
+
+    fakeClaudeProc(proc, 4243, '777');
+    writeEntry(registry, { pid: 4243, procStart: '777', sessionId: LATER, cwd: '/w/api', status: 'waiting', waitingFor: 'permission prompt' });
+    await until(async () => (await state(port, token)).find((r) => r.room === `@${LATER}`)?.state === 'blocked', 20_000);
+
+    first.child.kill('SIGTERM');
+    assert.equal(await first.exited, 0);
+    writeEntry(registry, { pid: 4242, procStart: '555', sessionId: SESSION, cwd: '/w/api', status: 'idle' });
+    second = run(home, ['serve', '--port', '0'], extra);
+    const port2 = Number((await second.line(/maitre serve: \S+:(\d+)\S*\n/))[1]);
+    const again = (await state(port2, readInfo(home).token)).find((r) => r.room === `@${SESSION}`);
+    assert.equal(again?.outside?.plugin, true, 'the replayed line is folded again');
+    assert.equal(again?.state, 'coffee');
+  } finally {
+    first.child.kill('SIGTERM');
+    second?.child.kill('SIGTERM');
+    await first.exited;
+    await second?.exited;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('maitre serve wires the decision board: a lounge answer reaches the hook’s poll and closes the card', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-serve-decisions-'));
+  const registry = join(home, 'claude-sessions');
+  const proc = join(home, 'proc');
+  fakeClaudeProc(proc, 4242, '555');
+  writeEntry(registry, { pid: 4242, procStart: '555', sessionId: SESSION, cwd: '/w/api', status: 'busy' });
+  const serve = run(home, ['serve', '--port', '0'], { MAITRE_CLAUDE_SESSIONS_DIR: registry, MAITRE_PROC_DIR: proc });
+  try {
+    const port = Number((await serve.line(/maitre serve: \S+:(\d+)\S*\n/))[1]);
+    const auth = { 'x-maitre-token': readInfo(home).token };
+    const block = async (): Promise<{ promptId?: string } | undefined> =>
+      ((await (await fetch(`http://127.0.0.1:${port}/api/state`, { headers: auth })).json()) as { rooms: { room: string; block?: { promptId?: string } }[] }).rooms.find((r) => r.room === `@${SESSION}`)?.block;
+    const line = { session: SESSION, event: 'PermissionRequest', entrypoint: 'cli', cwd: '/w/api', tool: 'Bash', input: { command: 'ls' } };
+    const asked = JSON.parse((await postJson(port, '/api/hook', auth, JSON.stringify({ v: 1, line }))).body) as { kind: string; prompt?: string };
+    assert.equal(asked.kind, 'ok');
+    assert.ok(asked.prompt, 'a prompt id for a registry-listed session');
+    assert.equal((await block())?.promptId, asked.prompt, 'the card offers the buttons while the prompt is open');
+    const poll = fetch(`http://127.0.0.1:${port}/api/hook/decision?session=${SESSION}&prompt=${asked.prompt}`, { headers: auth }).then((r) => r.json());
+    const answered = await postJson(port, `/api/sessions/${SESSION}/answer`, auth, JSON.stringify({ prompt: asked.prompt, choice: 'yes-once' }));
+    assert.deepEqual(JSON.parse(answered.body), { kind: 'ok', lines: ['answered'] });
+    assert.deepEqual(await poll, { kind: 'decision', decision: { behavior: 'allow' } });
+    assert.equal(await block(), undefined, 'delivered: the card is closed');
+  } finally {
+    serve.child.kill('SIGTERM');
+    await serve.exited;
+    rmSync(home, { recursive: true, force: true });
+  }
 });

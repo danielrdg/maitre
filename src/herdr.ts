@@ -9,6 +9,8 @@ export class HerdrError extends Error {
     readonly code: string,
     message: string,
     readonly argv: string[],
+    // Killed at maître's own timeout: the call may have done its work before it was killed.
+    readonly timedOut = false,
   ) {
     super(message);
     this.name = 'HerdrError';
@@ -55,7 +57,7 @@ function execFailed(args: string[], argv: string[], err: { code?: unknown; signa
       : err.killed === true && timeoutMs !== undefined
         ? `timed out after ${timeoutMs / 1000} s`
         : String(err.code ?? err.signal ?? 'failed');
-  return new HerdrError('exec_failed', `herdr ${args.slice(0, 2).join(' ')}: ${why}`, argv);
+  return new HerdrError('exec_failed', `herdr ${args.slice(0, 2).join(' ')}: ${why}`, argv, err.killed === true && timeoutMs !== undefined);
 }
 
 // timeoutMs 0: no limit, for a call that waits on purpose.
@@ -143,9 +145,9 @@ function mapStatus(s: unknown): PaneStatus {
 }
 
 // `agent get` answers agent_not_found for both a bare shell and a missing pane; `pane get` tells them apart.
-export async function agentInfo(paneId: string): Promise<AgentInfo> {
+export async function agentInfo(paneId: string, env: NodeJS.ProcessEnv = process.env): Promise<AgentInfo> {
   try {
-    const json = await herdr(['agent', 'get', paneId]);
+    const json = await herdr(['agent', 'get', paneId], env);
     const agent = json?.result?.agent;
     const info: AgentInfo = { status: mapStatus(agent?.agent_status) };
     if (typeof agent?.agent === 'string') info.agent = agent.agent;
@@ -154,7 +156,7 @@ export async function agentInfo(paneId: string): Promise<AgentInfo> {
     if (!(e instanceof HerdrError) || e.code !== 'agent_not_found') throw e;
   }
   try {
-    await herdr(['pane', 'get', paneId]);
+    await herdr(['pane', 'get', paneId], env);
     return { status: 'unknown' };
   } catch (e) {
     if (e instanceof HerdrError && e.code === 'pane_not_found') return { status: 'gone' };
@@ -218,11 +220,11 @@ export async function runInPane(paneId: string, command: string): Promise<void> 
 }
 
 // ansi: keeps the escape codes, e.g. to tell Claude Code's dim placeholder from typed text.
-export async function readPane(paneId: string, lines?: number, opts: { ansi?: boolean } = {}): Promise<string> {
+export async function readPane(paneId: string, lines?: number, opts: { ansi?: boolean; env?: NodeJS.ProcessEnv } = {}): Promise<string> {
   const args = ['pane', 'read', paneId, '--source', 'visible'];
   if (lines !== undefined) args.push('--lines', String(lines));
   if (opts.ansi === true) args.push('--format', 'ansi');
-  const raw = await rawHerdr(args);
+  const raw = await rawHerdr(args, opts.env);
   if (raw.code !== 0) throw toError(raw, parseJson(raw.stdout));
   return raw.stdout;
 }
@@ -232,26 +234,44 @@ export async function sendKeys(paneId: string, ...keys: string[]): Promise<void>
 }
 
 // Types text into the pane without pressing Enter. The text is one argv item, right after the pane id.
-export async function sendText(paneId: string, text: string): Promise<void> {
+// `newlines`: a LF goes through as a LF byte (measured), which Claude Code takes as a new line, not Enter.
+export async function sendText(paneId: string, text: string, opts: { env?: NodeJS.ProcessEnv; newlines?: boolean } = {}): Promise<void> {
   const args = ['pane', 'send-text', paneId, text];
   // A newline may reach Claude Code as Enter and submit half the text; bidi and invisible characters hide it.
-  if (unsafeLine(text)) throw new HerdrError('bad_text', 'pane send-text: the text holds control or invisible characters', args);
-  await herdr(args);
+  if (unsafeLine(opts.newlines === true ? text.replace(/\n/g, '') : text)) throw new HerdrError('bad_text', 'pane send-text: the text holds control or invisible characters', args);
+  await herdr(args, opts.env);
+}
+
+// `pane send-keys <pane> enter` writes a CR to the pane (measured), the key Claude Code submits on.
+export async function paneEnter(paneId: string, env: NodeJS.ProcessEnv): Promise<void> {
+  await herdr(['pane', 'send-keys', paneId, 'enter'], env);
+}
+
+// Which process a pane runs and which process group holds its terminal. Only the pids: `foreground_processes`
+// named a running `od` "bash" when measured, so its names are not trusted.
+export async function paneProcess(paneId: string, env: NodeJS.ProcessEnv): Promise<{ shellPid: number; foreground: number }> {
+  const args = ['pane', 'process-info', '--pane', paneId];
+  const info = (await herdr(args, env))?.result?.process_info;
+  const shellPid = info?.shell_pid;
+  const foreground = info?.foreground_process_group_id;
+  if (!Number.isSafeInteger(shellPid) || shellPid <= 0 || !Number.isSafeInteger(foreground) || foreground <= 0) throw new HerdrError('bad_response', 'pane process-info returned no pids', args);
+  return { shellPid, foreground };
 }
 
 export async function prompt(
   paneId: string,
   text: string,
-  opts: { wait?: boolean; timeoutMs?: number } = {},
+  opts: { wait?: boolean; timeoutMs?: number; session?: string } = {},
 ): Promise<'idle' | 'blocked' | 'sent'> {
   const wait = opts.wait ?? true;
+  const env = opts.session !== undefined ? sessionEnv(opts.session, paneId, 'agent prompt') : process.env;
   // herdr's parser takes the first two positionals as target and text, so a dash-leading text is safe
   // only before the options; `--` is rejected ("unknown option") by herdr 0.8.2.
   const args = ['agent', 'prompt', paneId, text];
   if (wait) args.push('--wait');
   if (opts.timeoutMs !== undefined) args.push('--timeout', String(opts.timeoutMs));
   // --wait answers when the turn ends: herdr's own --timeout, plus the usual margin, or no limit.
-  const json = await herdr(args, process.env, wait ? (opts.timeoutMs !== undefined ? opts.timeoutMs + callTimeout(process.env) : 0) : undefined);
+  const json = await herdr(args, env, wait ? (opts.timeoutMs !== undefined ? opts.timeoutMs + callTimeout(env) : 0) : undefined);
   if (json?.result?.type !== 'agent_prompted') {
     throw new HerdrError('bad_response', 'agent prompt returned an unexpected response', args);
   }
@@ -268,6 +288,32 @@ export async function closeWorkspace(workspaceId: string): Promise<void> {
 
 export async function focusWorkspace(workspaceId: string): Promise<void> {
   await herdr(['workspace', 'focus', workspaceId]);
+}
+
+// What herdr names a pane and a session; a leading dash would be read as an option.
+export const PANE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
+export const SESSION_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+// The environment for a herdr call into another session than maître's own: the pane and session names must pass
+// their rules, and nothing of this process's own HERDR_* reaches the client.
+export function sessionEnv(session: string, paneId: string, what: string): NodeJS.ProcessEnv {
+  if (!PANE_ID.test(paneId) || !SESSION_NAME.test(session)) throw new HerdrError('bad_target', `${what}: not a herdr pane or session name`, what.split(' '));
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('HERDR_')) env[k] = v;
+  env.MAITRE_HERDR_SESSION = session;
+  return env;
+}
+
+// Focuses the tab that holds a pane, in the herdr session that pane lives in (not maître's own). `tab focus` also
+// brings its workspace forward; `workspace focus` alone leaves the workspace's other tab showing, and `tab focus`
+// takes no pane id. A tab with several panes is shown as it was: herdr can only move focus between panes by direction.
+// A herdr client started inside another session's pane would see that session's HERDR_* variables: they are dropped.
+export async function focusPaneTab(paneId: string, session: string): Promise<void> {
+  const env = sessionEnv(session, paneId, 'tab focus');
+  const got = await herdr(['pane', 'get', paneId], env);
+  const tab = got?.result?.pane?.tab_id;
+  if (typeof tab !== 'string' || !PANE_ID.test(tab)) throw new HerdrError('bad_response', 'pane get returned no tab_id', ['pane', 'get', paneId]);
+  await herdr(['tab', 'focus', tab], env);
 }
 
 export async function listPanes(workspaceId: string): Promise<string[]> {

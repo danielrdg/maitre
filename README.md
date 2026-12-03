@@ -21,7 +21,7 @@
 </p>
 
 > [!NOTE]
-> **maître is early.** It runs on Linux, with Claude Code and herdr, and nothing else yet. What works today and what is still to come are in the [Roadmap](#roadmap).
+> **maître is early.** It runs on Linux, with Claude Code. Its rooms live in herdr, and an optional plugin shows the Claude Code sessions you start yourself too. Nothing else yet. What works today and what is still to come are in the [Roadmap](#roadmap).
 
 ## What is it
 
@@ -53,7 +53,7 @@ maître runs the place for you, like the maître d' of a busy lounge. You tell h
 | <img src="docs/assets/sprites/doorman.png" width="48" alt="The doorman in sunglasses" /> | **The doorman.** At most 6 rooms work at once. The rest wait on the sidewalk and walk in, first come, first served. A room that waits on its PR gives up its seat and wakes with its conversation intact. |
 | <img src="docs/assets/sprites/janitor.png" width="48" alt="The waiter with a tray" /> | **The janitor.** Closes idle rooms with nothing pending and writes their minutes to a markdown vault you can open in Obsidian. Watches PRs too: CI and review notices, and a dance on merge. |
 | <img src="docs/assets/sprites/building.png" width="48" alt="The bartender" /> | **The building.** A themed floor per project, a lobby with the reception and the bell, a smoking terrace on the roof, and an elevator between them. |
-| <img src="docs/assets/sprites/answer.png" width="48" alt="An agent with a coffee" /> | **Answer from anywhere.** Answer a stuck room from its panel or a desktop notification, only after maître checks its screen still shows the prompt you saw. Read its conversation and write to it from the same panel. Forms with several questions, and the options that widen permissions, stay in the terminal. |
+| <img src="docs/assets/sprites/answer.png" width="48" alt="An agent with a coffee" /> | **Answer from anywhere.** Answer a stuck room from its panel or a desktop notification, only after maître checks its screen still shows the prompt you saw. Read its conversation and write to it from the same panel. Forms with several questions, and the options that widen permissions, stay in the terminal. With the optional plugin, the same answers work for every Claude Code session you start yourself, in the Claude desktop app or a terminal. |
 
 ## Quick start
 
@@ -67,7 +67,7 @@ cd maitre
 ./setup
 ```
 
-`./setup` builds maître, asks where your repos live, and installs a login service for the lounge, an app icon and, on GNOME, the Super+M quick prompt. Run it again after a `git pull`.
+`./setup` builds maître, asks where your repos live, and installs a login service for the lounge, an app icon and, on GNOME, the Super+M quick prompt. It also offers an optional Claude Code plugin that shows the sessions you start yourself in the lounge, and never installs it without your yes (`./setup --plugin` says yes up front). Run it again after a `git pull`.
 
 Just looking? The demo lounge runs on simulated agents and needs neither Claude Code nor herdr:
 
@@ -126,6 +126,7 @@ flowchart LR
 3. **The room opens or hears it.** A known topic goes to its room. A new one gets a worktree on a `maitre/<room>` branch, a herdr tab and `claude` with a short brief, or waits on the sidewalk if six rooms are busy.
 4. **Rooms report through Claude Code hooks.** One small hook forwards each event to the daemon and never blocks the agent.
 5. **The lounge follows live.** The daemon streams state over SSE; your answers go back to the room through herdr, only after maître reads the room's screen to check it still shows what you answered.
+6. **Your own sessions join through a plugin.** Sessions you start in the Claude desktop app or a terminal are not rooms. With the optional plugin, a hook hands their events to the lounge and waits for your answer to a permission or a question; without it, the lounge still lists them from Claude Code's own session list, read-only.
 
 The lounge listens on `127.0.0.1` only, behind a random token. A request that opens a room or a terminal must come from the lounge's own page (its `Origin` and a custom header are checked), so another website cannot send one, and agent text is rendered as text, never as HTML. maître assumes a single-user machine; [who maître trusts](docs/guide.md#one-step-setup-works-today) has the details. The full design is in [docs/design.md](docs/design.md).
 
@@ -218,11 +219,11 @@ Every firstmate cell below comes from firstmate's (or, for the dashboard, shipma
 | Cleaning up | Teardown after a task ships or reports, refusing dirty worktrees and unlanded work ([architecture][fm-teardown]) | The same never-lose-work rule, plus a janitor that closes rooms idle for 4 h with nothing pending and writes minutes (M3a) |
 | Choosing a model | A static crew harness or dispatch profiles, with an optional typed resolver ([architecture][fm-dispatch]) | A routing table applied by code (M2a), with each closed room's outcome (task type, model, PR merged or not, parks, blocks, time open) recorded and shown by `maitre stats`; tokens, model switches and redo are later. With `routing.learn`, `maitre stats` also suggests table changes for you to apply (M5b3) |
 | Always-loaded instructions | `AGENTS.md`, imported by `CLAUDE.md` ([CLAUDE.md][fm-claude]): about 7,350 words at the checked commit | A reception contract capped at 1,500 words, about 730 today (M2a); your own `CLAUDE.md` files still load into it |
-| Watching the agents | The session backend's panes; shipmate, a separate project, adds a dashboard refreshed every 30 seconds where you can also answer decisions and queue tasks ([shipmate][sm]) | A built-in lounge updated live over SSE (M1), where you also answer a stuck room and write to it (M5a) |
+| Watching the agents | The session backend's panes; shipmate, a separate project, adds a dashboard refreshed every 30 seconds where you can also answer decisions and queue tasks ([shipmate][sm]) | A built-in lounge updated live over SSE (M1), where you also answer a stuck room and write to it (M5a), and where every Claude Code session you start shows up too, through an optional plugin (M6) |
 | Harnesses | Claude Code, Grok, Pi, Codex, OpenCode, Cursor and more ([README][fm-req]) | Claude Code only |
-| Session backends | tmux by default, herdr, and experimental ones such as Zellij, cmux and Orca ([README][fm-crew], [backends][fm-backends]) | herdr only |
+| Session backends | tmux by default, herdr, and experimental ones such as Zellij, cmux and Orca ([README][fm-crew], [backends][fm-backends]) | herdr for maître's rooms; any session for watching and answering (M6) |
 | Platforms | macOS and Linux ([README][fm-top]) | Linux; macOS later |
-| Maturity | Shipping today, with a large [test suite][fm-tests] | Early: the reception, rooms in worktrees and the lounge (M2a), the setup, login service and quick prompt (M2b), the doorman and the janitor (M3a), parking, PR watching and the router's memory (M3b), the building (M4), answering from the lounge (M5a), the record and `maitre stats` (M5b1), the owner's table and history as context (M5b2) |
+| Maturity | Shipping today, with a large [test suite][fm-tests] | Early: the reception, rooms in worktrees and the lounge (M2a), the setup, login service and quick prompt (M2b), the doorman and the janitor (M3a), parking, PR watching and the router's memory (M3b), the building (M4), answering from the lounge (M5a), the record and `maitre stats` (M5b1), the owner's table and history as context (M5b2), every Claude Code session in the lounge (M6) |
 
 If you need many harnesses, many backends, macOS, or a mature tool today, use firstmate. If you live in Claude Code and herdr and want each topic in its own room with a lounge to watch, maître is being built for you.
 
@@ -246,7 +247,13 @@ No. A room closes only when nothing is pending, and a check that fails counts as
 No. The server binds to `127.0.0.1` behind a token, and the art and the music are generated by code in your browser.
 
 **Why herdr and not tmux?**
-herdr gives each room a real tab you can walk into, plus the commands the lounge needs to read a stuck room's screen and answer it (the [spike](docs/spikes/2026-11-28-m5a-prompts.md) has the details). One session manager keeps v1 small.
+herdr gives each room a real tab you can walk into, plus the commands the lounge needs to read a stuck room's screen and answer it (the [spike](docs/spikes/2026-11-28-m5a-prompts.md) has the details). One session manager for rooms keeps v1 small. A session you start yourself in tmux, a plain terminal or the Claude desktop app is watched and answered through the plugin, whatever runs it.
+
+**Does maître change my Claude Code settings?**
+No. maître never writes `~/.claude/settings.json`, `~/.claude.json` or anything else of Claude Code's. The plugin is installed only with your yes, by Claude Code's own `claude plugin install`, and removed with `claude plugin uninstall maitre@maitre`. Setup writes one small file of its own, `~/.config/maitre/runtime.json`, so the plugin can find your Node and the lounge. [The guide](docs/guide.md#every-claude-code-session-the-plugin) has the details.
+
+**Can it answer the Claude desktop app?**
+Yes, with the plugin. A permission in Claude Code's ask mode gets **Yes, this time** and **No**, and a question with one answer gets its options, in any mode; the card closes if you answer in the app first. Questions answered through the plugin were tried only in an early spike, not in the end-to-end test. The real test drove a session that reports the desktop app's entrypoint, not the app itself, so a check with the real app is still the last step. What it cannot do on Linux is open the exact conversation in the desktop app, so the panel says to switch to the app. Sessions in herdr and tmux get an **Open in terminal** button.
 
 **Why only Claude Code?**
 Rooms are your own Claude Code sessions, so your skills, plugins and global rules keep working inside them. Other harnesses are a non-goal for v1.
@@ -270,6 +277,7 @@ The maître d' greets you at the door, finds you the right table and keeps the r
 - [x] **M5b1 · The record:** a fuller outcome line for every close, a 14-day follow-up of the PR, and `maitre stats`, which marks a row under 5 rooms as too few to read. Covered by an isolated end-to-end test; not checked on a real Claude Code and herdr.
 - [x] **M5b2 · The owner's table, and history as context:** the `routing.models` override, the table in force in `maitre stats`, and `maitre history import`, which adds your own Claude Code sessions to stats as context. Covered by an isolated end-to-end test, with the flags and `gh` texts it relies on checked against the real tools; the import itself has not run on a real Claude Code.
 - [x] **M5b3 · Suggestions:** an optional `routing.learn` makes `maitre stats` suggest a routing-table change from the record (up a model when PRs fail too often, or one down as an experiment when nearly all merge) and print the `routing` section to paste. It only suggests: nothing writes the table, and the router's prompt does not change. The thresholds are provisional until there is real data. Covered by unit and CLI tests; not run on real data.
+- [x] **M6 · Every session in the lounge:** an optional Claude Code plugin shows every session you start, in the Claude desktop app or a terminal, as one figure, answers its permissions and questions from the lounge and from notifications, opens its herdr or tmux pane, and types a follow-up into that pane, so it arrives as your own words (herdr and tmux sessions only, never the desktop app; it refuses while the session is busy, waits on you, has a draft on its prompt, or the text would run a command, and checks that the session received it). Covered by an opt-in end-to-end test on a real Claude Code 2.1.334 (an allow, a deny, `claude -p` kept out, a terminal session reporting `cli`), with herdr 0.8.2 and tmux 3.4 "open" measured, and the typing measured in a spike. Not verified: the typing through the lounge against a real pane (tested with fakes), and a question answered through maître's own hook on a real Claude (the end-to-end test answers permissions; questions were tried only in the spike, with a throwaway hook). Not built: an "Open in app" for the desktop app, IDE sessions and macOS. The owner's check with real desktop-app sessions and a herdr room at once is the last step.
 
 ## Credits
 

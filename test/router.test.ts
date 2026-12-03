@@ -270,6 +270,7 @@ test('route runs the exact claude argv, with the request only in argv and no ses
   assert.equal(call.argv[1], buildRouterPrompt(HOSTILE, PROJECTS, []));
   for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION']) assert.equal(call.env[k], undefined, k);
   assert.deepEqual([call.env.ANTHROPIC_BASE_URL, call.env.CLAUDE_CONFIG_DIR], ['https://gw', '/cfg']);
+  assert.equal(call.env.MAITRE_ROUTER, '1', "marks the router's claude as maître's own");
 });
 
 test('the router prompt is identical with outcomes.jsonl seeded', async () => {

@@ -22,7 +22,19 @@ Requirements: Node.js 20 or newer, on Linux.
 - **No network in the lounge.** It loads nothing from a CDN, and the server binds to `127.0.0.1` with a token.
 - **Agent text is text.** Anything that comes from an agent is rendered with `textContent`, never as HTML.
 - **Nothing personal in the repo.** No real project names, PR titles, paths or configs in code, demo data or screenshots. Personal state belongs in the gitignored `state/`, `memory/` and `config/*.local.*`.
+- **Bump the plugin's version when `plugin/` changes.** `plugin/.claude-plugin/plugin.json` carries the version an installed plugin is updated by (`claude plugin update maitre@maitre`), so a change to anything under `plugin/` (the hooks, `hooks.json`, the manifest) goes with a new `version` in the same pull request. `test/plugin-files.test.ts` pins the number; change both. A change elsewhere in the repo does not need one.
+- **The plugin never slows or breaks a session.** Its hook has a fixed budget (300 ms for the ping and the POST) and every failure is a silent exit with nothing printed. Keep it that way, and keep each constant the hook and the lounge both hold (`PROTOCOL`, the pointer version, the field caps) in step: a test reads both copies.
 - **Small pull requests** on a feature branch, with [Conventional Commits](https://www.conventionalcommits.org/) messages (`feat(lounge): …`, `fix(cli): …`, `docs: …`).
+
+## The end-to-end test with a real Claude Code
+
+`test/session-e2e.test.ts` drives a real throwaway `claude` (haiku) through the plugin, the lounge and the answer route. It is skipped unless you opt in, because it spends real model calls, takes about five minutes and uses your real home for the login:
+
+```sh
+npm run build && MAITRE_E2E_CLAUDE=1 node --test dist/test/session-e2e.test.js
+```
+
+It sets `DISABLE_AUTOUPDATER=1` on every `claude` it starts, and checks that the real lounge file and the `claude` link did not change. Its temporary folder sits under `$XDG_RUNTIME_DIR` (else `~/.cache/maitre-e2e`), not `/tmp`. It does not clean up Claude Code's own files: a run leaves a throwaway transcript folder per run under `~/.claude/projects` (named after its temporary folder) and a folder-trust entry for that folder in `~/.claude.json`. Remove them by hand if you mind. Do not run it in CI.
 
 ## README art
 

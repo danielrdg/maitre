@@ -35,6 +35,7 @@ const canned = {
   agent_send_keys: () => ok('agent:send-keys', { type: 'ok' }),
   pane_send_text: () => ok('pane:send-text', { type: 'ok' }),
   pane_get: () => ok('pane:get', { type: 'pane_info', pane }),
+  tab_focus: () => ok('tab:focus', { type: 'tab_info', tab: { tab_id: 'w1:t1', workspace_id: 'w1', focused: true } }),
   pane_run: () => '',
   pane_read: () => '$ echo hi\nhi\n$\n',
 };
@@ -297,6 +298,10 @@ function stateful(file) {
       const panes = Object.keys(st.panes).filter((pid) => !rest.includes('--workspace') || st.panes[pid].ws === w).map(paneJson);
       return { out: ok('pane:list', { type: 'pane_list', panes }), code: 0 };
     }
+    case 'tab_focus': {
+      const wid = /^(w\d+):t1$/.exec(id ?? '')?.[1];
+      return wid && st.workspaces[wid] ? { out: ok('tab:focus', { type: 'tab_info', tab: { tab_id: id, workspace_id: wid, focused: true } }), code: 0 } : fail('tab_not_found');
+    }
     case 'pane_get':
       return st.panes[id] ? { out: ok('pane:get', { type: 'pane_info', pane: paneJson(id) }), code: 0 } : fail('pane_not_found');
     case 'pane_run': {
@@ -418,11 +423,36 @@ function stateful(file) {
       const p = st.panes[id];
       if (!p) return fail('pane_not_found');
       p.sentText = [...(p.sentText ?? []), rest[3]];
+      // echo: the text shows in Claude Code's input box, as typing does (afterText: what shows instead).
+      if (p.echo === true) {
+        p.typed = rest[3];
+        p.screen = p.afterText ?? `${RULE}\n❯\u00a0${rest[3].split('\n').join('\n  ')}\n${RULE}\n`;
+      }
       react(p, 'text', st.workspaces[p.ws].env ?? {});
       save();
       // FAKE_HERDR_SEND_TEXT_FAIL=1: the text is typed, then herdr answers with an error.
       if (process.env.FAKE_HERDR_SEND_TEXT_FAIL === '1') return fail('send_text_failed');
       return { out: ok('pane:send-text', { type: 'ok' }), code: 0 };
+    }
+    // `pane process-info --pane <id>`: the pane's process (shellPid, 4242 by default) and its foreground group (fg).
+    case 'pane_process_info': {
+      const pid = rest[rest.indexOf('--pane') + 1];
+      const p = st.panes[pid];
+      if (!p) return fail('pane_not_found');
+      const shell = p.shellPid ?? 4242;
+      return { out: ok('pane:process_info', { type: 'pane_process_info', process_info: { pane_id: pid, shell_pid: shell, foreground_process_group_id: p.fg ?? shell, foreground_processes: [] } }), code: 0 };
+    }
+    // `pane send-keys <id> enter`: submits what echo typed (the box empties) and counts the Enters.
+    case 'pane_send_keys': {
+      const p = st.panes[id];
+      if (!p) return fail('pane_not_found');
+      p.entered = (p.entered ?? 0) + 1;
+      if (rest.slice(3).join(' ') === 'enter' && p.typed !== undefined) {
+        delete p.typed;
+        delete p.screen;
+      }
+      save();
+      return { out: ok('pane:send-keys', { type: 'ok' }), code: 0 };
     }
     case 'agent_prompt': {
       const p = st.panes[id];

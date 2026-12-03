@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { readFile, realpath } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export interface LoungeServer {
   url: string;
@@ -10,6 +10,9 @@ export interface LoungeServer {
   address: AddressInfo;
   close(): Promise<void>;
 }
+
+// The nonce the plugin's hook sends on its ping: 16 random bytes in hex.
+const PING_NONCE = /^[0-9a-f]{32}$/;
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -116,7 +119,10 @@ export async function startLoungeServer(opts: {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         });
-        res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ app: 'maitre', pid: process.pid }));
+        // The plugin's hook sends a nonce and checks the proof before it sends the token (plugin/hooks/session-hook.mjs).
+        const nonce = params.get('nonce');
+        const proof = nonce !== null && PING_NONCE.test(nonce) ? { proof: createHmac('sha256', opts.token).update(nonce).digest('hex') } : {};
+        res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ app: 'maitre', pid: process.pid, ...proof }));
         return;
       }
 

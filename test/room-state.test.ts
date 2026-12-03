@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countsAsActivity, type HookLine } from '../src/events.js';
 import { roomDir } from '../src/paths.js';
-import { modelKey, reduce, type LiveState, type RoomState } from '../src/room-state.js';
+import { dropBlock, modelKey, reduce, type LiveState, type RoomState } from '../src/room-state.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const HOOK = join(ROOT, 'hooks', 'maitre-hook.mjs');
@@ -1027,4 +1027,56 @@ test('a main Stop clears a declared block maître answered (the room replied) an
   assert.equal(kept.block?.since, posted.ts);
   const sub = reduce(answered, ev('Stop', { agent_id: 'a1' }));
   assert.equal(sub.block?.answered, true, "a subagent's Stop is not the room's reply");
+});
+
+test('PermissionRequest copies prompt_id onto the block; a room line has none', () => {
+  const withId = reduce(started(), ask('Bash', { command: 'ls' }, { prompt_id: 'p1' }));
+  assert.equal(withId.block?.promptId, 'p1');
+  const room = reduce(started(), ask('Bash', { command: 'ls' }));
+  assert.equal('promptId' in room.block!, false);
+  const notText = reduce(started(), ask('Bash', { command: 'ls' }, { prompt_id: 7 as unknown as string }));
+  assert.equal('promptId' in notText.block!, false, 'a prompt id of another type is not kept');
+});
+
+test('a question block from a truncated input is marked truncated', () => {
+  const input = { questions: [{ question: 'Which?', options: [{ label: 'A' }] }] };
+  assert.equal(reduce(started(), ask('AskUserQuestion', input, { input_truncated: true })).block?.truncated, true);
+  assert.equal(reduce(started(), ask('AskUserQuestion', input)).block?.truncated, undefined);
+});
+
+test('dropBlock: a main denial goes to ready, an allow back to work, a waitingOn keeps smoke', () => {
+  const blocked = reduce(started(), ask('Bash', { command: 'ls' }, { prompt_id: 'p1' }));
+  const denied = dropBlock(deepFreeze(blocked), 500, true);
+  assert.equal(denied.block, undefined);
+  assert.equal(denied.state, 'ready');
+  assert.equal(denied.updatedAt, 500);
+  assert.equal(denied.since, 500);
+  assert.equal(dropBlock(blocked, 500, false).state, 'work');
+  const opened = reduce(started(), post('x', 'Bash', { command: 'gh pr create' }, { response: { stdout: 'https://github.com/o/r/pull/1' } }));
+  const whisky = reduce(opened, ask('Bash', { command: 'ls' }));
+  assert.equal(whisky.state, 'blocked');
+  assert.equal(dropBlock(whisky, 600, true).state, 'whisky');
+  const waiting = reduce(started(), pre('w1', 'Bash', { command: 'gh pr checks 1 --watch' }));
+  const both = reduce(waiting, ask('Bash', { command: 'ls' }));
+  assert.equal(both.state, 'blocked');
+  assert.equal(dropBlock(both, 700, true).state, 'smoke');
+  assert.equal(dropBlock(both, 700, false).state, 'smoke');
+  assert.equal(dropBlock(blocked, 500, true).room, blocked.room);
+});
+
+test("dropBlock keeps the reducer's bookkeeping: a later PostToolUse still settles its pending tool", () => {
+  const s = reduce(started(), pre('t1', 'Bash', { command: 'ls' }));
+  const blocked = reduce(s, ask('Bash', { command: 'ls' }));
+  const dropped = dropBlock(blocked, 900, false);
+  const done = reduce(dropped, post('t1', 'Bash', { command: 'ls' }));
+  assert.equal(done.state, 'work');
+  assert.equal(reduce(done, ev('Stop', { last_message: 'ok' })).state, 'ready');
+});
+
+test('dropBlock: a denied subagent block goes back to work', () => {
+  const sub = reduce(started(), ask('Bash', { command: 'ls' }, { agent_id: 'a1' }));
+  assert.equal(sub.block?.agentId, 'a1');
+  assert.equal(dropBlock(sub, 800, true).state, 'work');
+  const pr = { ...sub, prUrl: 'https://github.com/o/r/pull/2' };
+  assert.equal(dropBlock(pr, 800, true).state, 'work');
 });

@@ -925,3 +925,60 @@ test('a guest session is its own read-only figure: no terminal, wake, answers or
   assert.equal(idle.guest, t('panel.guestIdle'));
   for (const k of ['terminal', 'wake', 'room', 'conversation', 'handRun']) assert.equal(k in idle, false, k);
 });
+
+const session = (over = {}) => room({
+  room: '@s1', session: 's1', kind: 'code', project: 'api', branch: 'main',
+  outside: { host: 'tmux', plugin: true, label: 'api', folder: '/w/api' }, ...over,
+});
+
+test('a session becomes its own figure keyed @id with its label', () => {
+  const { main } = roomToAgents(session());
+  assert.equal(main.id, '@s1');
+  assert.equal(main.label, 'api');
+  assert.equal(main.info.session, 's1');
+  assert.equal(main.info.where, 'api · main');
+  assert.deepEqual(main.info.outside, { host: 'tmux', plugin: true, label: 'api', folder: '/w/api' });
+  assert.equal(roomToAgents(session({ project: undefined, branch: undefined, kind: 'scratch' })).main.info.where, '/w/api', 'no project: its folder');
+  const { cast } = liveWorld();
+  cast.snapshot([session(), room({ room: 'r1' })]);
+  assert.deepEqual(cast.ids().sort(), ['@s1', 'r1']);
+  assert.equal('outside' in roomToAgents(room()).main.info, false, 'a room has none');
+  assert.equal('session' in roomToAgents(room()).main.info, false);
+});
+
+test("a session's subagents are its own sub-figures", () => {
+  const { subagents } = roomToAgents(session({ subagents: [{ id: 'a1', type: 'reader', model: 'haiku' }] }));
+  assert.deepEqual(subagents.map(s => [s.id, s.label, s.state]), [['@s1/a1', 'api ↳ reader', 'slot']]);
+  assert.equal(subagents[0].info.where, 'api · main');
+});
+
+test('junk in outside is dropped', () => {
+  const { main } = roomToAgents(session({ outside: { host: '<b>', plugin: 'yes', label: '<i>x</i>', folder: 7, open: 'xdg', message: 'yes', mayHold: 1, outdated: 'true', extra: 1 } }));
+  assert.deepEqual(main.info.outside, { host: 'unknown', label: '<i>x</i>', folder: '' });
+  const ok = roomToAgents(session({ outside: { host: 'herdr', plugin: true, label: 'a', folder: '/f', open: 'herdr', message: true, mayHold: true, outdated: true } })).main.info.outside;
+  assert.deepEqual(ok, { host: 'herdr', plugin: true, label: 'a', folder: '/f', open: 'herdr', message: true, outdated: true }, 'mayHold is no field any more');
+  assert.equal(roomToAgents(session({ outside: { host: 'tmux', label: 'a', folder: '', open: 'tmux' } })).main.info.outside.open, 'tmux');
+  assert.equal('session' in roomToAgents(session({ session: 7 })).main.info, false, 'only a string session id');
+  assert.equal('outside' in roomToAgents(session({ outside: 'nope' })).main.info, false, 'not an object: a plain room');
+});
+
+test("a blocked session's wire state yields a live card, and a room's stays as it was", () => {
+  const block = { kind: 'permission', tool: 'Bash', detail: 'ls', input: 'ls', promptId: 'p1' };
+  const { main } = roomToAgents(session({ state: 'blocked', block }));
+  const m = panelModel({ ...main, look: { model: main.model } }, 'en', 1_000_000);
+  assert.equal(m.block.live, true);
+  assert.equal(m.block.key, 'prompt:p1');
+  assert.equal(m.session, 's1');
+  assert.equal(m.title, 'api');
+  const r = roomToAgents(room({ state: 'blocked', block: { kind: 'permission', tool: 'Bash', detail: 'ls', toolUseId: 't1' }, registered: true }));
+  assert.equal(panelModel({ ...r.main, look: { model: r.main.model } }).block.key, 't1');
+});
+
+test("in the building a session and its sub-figure stand on its project's floor, as the server places it", () => {
+  const { world, cast } = buildingWorld([{ project: 'api', floor: 1, theme: 'deco', locked: false }]);
+  cast.snapshot([session({ subagents: [{ id: 'a1', type: 'reader', model: 'haiku' }] })]);
+  assert.deepEqual(world.agents.map(a => [a.liveId, a.place]), [['@s1', 'floor:api'], ['@s1/a1', 'floor:api']]);
+  const unplaced = buildingWorld([{ project: 'api', floor: 1, theme: 'deco', locked: false }]);
+  unplaced.cast.snapshot([session({ kind: undefined, project: undefined, branch: undefined })]);
+  assert.equal(unplaced.world.agents[0].place, 'lobby', 'no place yet: the lobby, like a room still starting');
+});

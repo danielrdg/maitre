@@ -68,6 +68,9 @@ export class LiveRooms {
   // events reach the tail, so the agent walks from the sidewalk to its table instead of out and back in.
   private readonly handoff = new Map<string, RoomState>();
 
+  // Every Claude Code session no room folds (src/sessions.ts): their views go through emit(), keyed `@<session>`.
+  private readonly sources = new Set<SessionSource>();
+
   // The newest real prompt per room (the main agent's, not synthetic): a PR notice older than it is read.
   private readonly lastPrompt = new Map<string, number>();
   // When each room's current opening sent its first line: where its start grace runs from.
@@ -350,7 +353,7 @@ export class LiveRooms {
   private guestsGone(guests = this.guests()): void {
     const still = new Set(guests.map((g) => g.room));
     for (const [key, was] of [...this.shown]) {
-      if (key.includes('~') && !still.has(key) && was.state !== 'exit') this.emit({ ...(JSON.parse(was.json) as RoomState), state: 'exit' });
+      if (key.includes('~') && !key.startsWith('@') && !still.has(key) && was.state !== 'exit') this.emit({ ...(JSON.parse(was.json) as RoomState), state: 'exit' });
     }
   }
 
@@ -394,6 +397,35 @@ export class LiveRooms {
     return out;
   }
 
+  // Shows a source's sessions: its views are sent like any room's, and its states are in every snapshot. What it
+  // already holds (the boot replay ran before this) is sent now, so its floors open.
+  attach(source: SessionSource): () => void {
+    this.sources.add(source);
+    const held = new Set<string>();
+    const send = (s: RoomState): void => {
+      if (s.state === 'exit') held.delete(s.room);
+      else held.add(s.room);
+      this.emit(s);
+    };
+    const off = source.on(send);
+    for (const s of source.states()) send(s);
+    return () => {
+      off();
+      if (!this.sources.delete(source)) return;
+      for (const key of held) {
+        const was = this.shown.get(key);
+        if (was !== undefined && was.state !== 'exit') this.emit({ ...(JSON.parse(was.json) as RoomState), state: 'exit' });
+      }
+      held.clear();
+    };
+  }
+
+  // A room already folds this session, as its own or as a guest under its marker: the plugin's line for it is dropped.
+  knowsSession(session: string): boolean {
+    for (const s of this.sessions.values()) if (s.own?.session === session || s.others.has(session)) return true;
+    return false;
+  }
+
   // What changed without a hook line: the queue, and the registry (a couch set or cleared by the janitor).
   refresh(): void {
     const before = this.queue.rooms;
@@ -434,7 +466,8 @@ export class LiveRooms {
       .sort()
       .map((room) => this.present(room)!)
       .filter((r) => r.state !== 'exit')
-      .concat(this.guests().sort((a, b) => (a.room < b.room ? -1 : 1)));
+      .concat(this.guests().sort((a, b) => (a.room < b.room ? -1 : 1)))
+      .concat([...this.sources].flatMap((src) => src.states()));
   }
 
   on(fn: (room: RoomState) => void): () => void {
@@ -449,6 +482,14 @@ export class LiveRooms {
     return this.listeners.size;
   }
 }
+
+export interface SessionSource {
+  states(): RoomState[];
+  on(fn: (s: RoomState) => void): () => void;
+}
+
+// The doorman counts rooms; a session is no room's.
+export const forTicks = (r: RoomState): boolean => r.outside === undefined;
 
 export const guestKey = (room: string, session: string): string => `${room}~${session.slice(0, 8)}`;
 

@@ -34,8 +34,11 @@ import { UNSEEN_EVENT, type HookLine } from './events.js';
 import { isStartingNote } from './room-state.js';
 import { addTally, patchRoom, readRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
+import { isSessionId } from './text.js';
 import { trustDialogShown, trustScope } from './trust.js';
 import { ownedDir } from './vault.js';
+
+export { isSessionId };
 
 export interface WakeDeps {
   // The request the wake is for: a fresh Claude (when the session cannot be resumed) gets it in its brief.
@@ -65,9 +68,6 @@ const DEFAULTS: Timing = { pollMs: 200, herdrMs: 1_000, resumeTimeoutMs: 15_000,
 // The longest a wake takes, herdr's latency aside: a resume confirmed at the last moment and then waited
 // for, or one failed at the last moment and replaced by a fresh Claude that waits on its trust dialog.
 export const WORST_WAKE_MS = DEFAULTS.slowStartMs + Math.max(DEFAULTS.readyMs, DEFAULTS.trustTimeoutMs);
-// A session id as Claude Code writes it; anything else (a string starting with `-`, spaces) is never passed on.
-const SESSION = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-export const isSessionId = (s: unknown): s is string => typeof s === 'string' && SESSION.test(s);
 // Whole lines, as claude and `maitre room run` print them: a replayed turn that quotes them is no failure.
 const notFound = (session: string): RegExp => new RegExp(`^No conversation found with session ID: ${session.replace(/[.]/g, '\\.')}\\s*$`, 'm');
 // What `maitre room run` prints when it cannot start claude at all.

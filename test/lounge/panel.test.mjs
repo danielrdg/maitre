@@ -1132,6 +1132,21 @@ test('a desktop session has no follow-up field: its conversation tab ends with t
   assert.equal(textOf(tmuxWithout).includes(t('panel.appNote')), false, 'the app note is the desktop app’s alone');
 });
 
+test('a session without the field, in a plain terminal or a pane it cannot type into, ends its conversation tab with the note to answer in the session', () => {
+  for (const lang of ['en', 'pt-BR']) {
+    for (const host of ['terminal', 'tmux', 'herdr']) {
+      const m = panelModel(sessionAgent(undefined, { host }), lang);
+      assert.equal(m.followUp, false, host);
+      const root = clickDoc();
+      renderPanel(root, m, () => {}, { onSessionMessage: () => {}, conversation: convo({ turns: [{ who: 'user', text: 'hi' }] }), lang });
+      assert.ok(walkNodes(root).every(n => n.tag !== 'textarea'), `${host}: no field`);
+      const foot = convoBox(root).children.at(-1);
+      assert.ok(textOf(foot).includes(t('panel.answerInSession', lang)), `${host} ${lang}`);
+      assert.equal(textOf(foot).includes(t('panel.appNote', lang)), false, `${host}: not the app note`);
+    }
+  }
+});
+
 test('a pending session prompt is pinned in the conversation tab, above the message field, with its buttons', () => {
   const sent = [];
   const root = clickDoc();

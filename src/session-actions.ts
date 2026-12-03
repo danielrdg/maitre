@@ -81,7 +81,7 @@ function targetOf(f: OutsideSession, uid: number): Target | undefined {
 // (the host the registry names decides; a tmux inside a herdr pane is a herdr session). Two live processes under one
 // session id make the target ambiguous, so nothing is offered. A follow-up is typed into that same pane: `message` is
 // set exactly where `open` is. `uid` is injectable for tests.
-export function actionsFor(f: OutsideSession, _env: NodeJS.ProcessEnv, uid = myUid()): Pick<OutsideInfo, 'open' | 'message'> {
+export function actionsFor(f: OutsideSession, uid = myUid()): Pick<OutsideInfo, 'open' | 'message'> {
   const out: Pick<OutsideInfo, 'open' | 'message'> = {};
   if (f.pids !== 1) return out;
   const open = targetOf(f, uid)?.open;

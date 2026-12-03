@@ -33,7 +33,6 @@ function outsideOf(o) {
     folder: typeof o.folder === 'string' ? o.folder : '',
     ...(o.open === 'herdr' || o.open === 'tmux' ? { open: o.open } : {}),
     ...(o.message === true ? { message: true } : {}),
-    ...(o.mayHold === true ? { mayHold: true } : {}),
     ...(o.outdated === true ? { outdated: true } : {}),
   };
 }

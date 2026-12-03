@@ -69,7 +69,6 @@ export interface OutsideSession {
   name?: string;
   model?: string;
   since?: number;
-  messagingSocket?: string;
   env: Partial<Record<EnvName, string>>;
   // How many live registry entries share this session id, whether or not each would be listed.
   pids: number;
@@ -471,7 +470,6 @@ export function scanOutside(env: NodeJS.ProcessEnv, deps: ScanDeps): OutsideScan
       ...(e.name !== undefined && e.name !== '' ? { name: shownText(e.name, 60) } : {}),
       ...(model !== undefined ? { model } : {}),
       ...(e.statusUpdatedAt !== undefined ? { since: e.statusUpdatedAt } : {}),
-      ...(e.messagingSocketPath !== undefined ? { messagingSocket: e.messagingSocketPath } : {}),
       env: p.env,
       pids: copies.get(e.sessionId)!,
     });

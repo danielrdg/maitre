@@ -231,18 +231,17 @@ test('actionsFor offers only what was verified and what the facts support', asyn
   const env: NodeJS.ProcessEnv = {};
   const herdrEnv = { HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK } as const;
   const tmuxEnv = { TMUX: `${await tmuxSocket()},77,0`, TMUX_PANE: '%3' } as const;
-  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr' }), env), { open: 'herdr', message: true });
-  assert.deepEqual(actionsFor(facts(tmuxEnv, { host: 'tmux' }), env), { open: 'tmux', message: true });
-  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', messagingSocket: sock }), env), { open: 'herdr', message: true }, 'a messaging socket changes nothing');
-  assert.deepEqual(actionsFor(facts({}, { host: 'terminal', messagingSocket: sock }), env), {}, 'a plain terminal has no pane to type into');
-  assert.deepEqual(actionsFor(facts({}, { host: 'desktop', entrypoint: 'claude-desktop', messagingSocket: sock }), env), {}, 'the desktop app is answered in the app');
-  assert.deepEqual(actionsFor(facts({ HERDR_PANE_ID: 'w2:p1' }, { host: 'herdr' }), env), {}, 'herdr without a session named by its socket');
-  assert.deepEqual(actionsFor(facts({ ...herdrEnv, ...tmuxEnv }, { host: 'tmux' }), env), { open: 'tmux', message: true }, 'the host the registry facts name decides');
-  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'tmux' }), env), {}, 'tmux host without tmux env');
-  assert.deepEqual(actionsFor(facts(tmuxEnv, { host: 'tmux' }), env, UID + 1), {}, 'a tmux socket of another owner');
-  assert.deepEqual(actionsFor(facts({ TMUX: `${join(dir, 'nope')},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' }), env), {}, 'no socket at that path');
-  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', pids: 2 }), env), {}, 'two live processes for one session id: nothing is offered');
-  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', pids: 0 }), env), {});
+  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr' })), { open: 'herdr', message: true });
+  assert.deepEqual(actionsFor(facts(tmuxEnv, { host: 'tmux' })), { open: 'tmux', message: true });
+  assert.deepEqual(actionsFor(facts({}, { host: 'terminal' })), {}, 'a plain terminal has no pane to type into');
+  assert.deepEqual(actionsFor(facts({}, { host: 'desktop', entrypoint: 'claude-desktop' })), {}, 'the desktop app is answered in the app');
+  assert.deepEqual(actionsFor(facts({ HERDR_PANE_ID: 'w2:p1' }, { host: 'herdr' })), {}, 'herdr without a session named by its socket');
+  assert.deepEqual(actionsFor(facts({ ...herdrEnv, ...tmuxEnv }, { host: 'tmux' })), { open: 'tmux', message: true }, 'the host the registry facts name decides');
+  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'tmux' })), {}, 'tmux host without tmux env');
+  assert.deepEqual(actionsFor(facts(tmuxEnv, { host: 'tmux' }), UID + 1), {}, 'a tmux socket of another owner');
+  assert.deepEqual(actionsFor(facts({ TMUX: `${join(dir, 'nope')},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' })), {}, 'no socket at that path');
+  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', pids: 2 })), {}, 'two live processes for one session id: nothing is offered');
+  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', pids: 0 })), {});
 });
 
 // --- typeFollowUp ---

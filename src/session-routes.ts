@@ -308,7 +308,7 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     if (!isObject(parsed.body) || Object.keys(parsed.body).length > 0) return void fail(res, 400, 'the request must be an empty JSON object');
     if (!deps.sessions.live(session)) return void fail(res, 409, NOT_RUNNING);
     const f = deps.sessions.facts(session);
-    if (f === undefined || actionsFor(f, deps.env).open === undefined) return void fail(res, 409, CANNOT_OPEN);
+    if (f === undefined || actionsFor(f).open === undefined) return void fail(res, 409, CANNOT_OPEN);
     const opened = await openOutside(f, deps.env, deps.spawnTerminal !== undefined ? { spawnTerminal: deps.spawnTerminal } : {});
     if (opened.ok) send(res, 200, { kind: 'ok' });
     else fail(res, opened.status, opened.message);
@@ -340,7 +340,7 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     if (!deps.sessions.live(session)) return void fail(res, 409, NOT_RUNNING);
     const f = deps.sessions.facts(session);
     const pane = f === undefined ? undefined : followUpKey(f);
-    if (f === undefined || pane === undefined || actionsFor(f, deps.env).message !== true) return void fail(res, 409, CANNOT_MESSAGE);
+    if (f === undefined || pane === undefined || actionsFor(f).message !== true) return void fail(res, 409, CANNOT_MESSAGE);
     // The page may send again while the first is still being confirmed: it is refused, never typed behind the first.
     // Keyed by the pane: two session ids that name one pane never type into it at once.
     if (typingNow.has(pane)) return void fail(res, 409, TWO_AT_ONCE);

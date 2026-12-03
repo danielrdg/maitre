@@ -594,7 +594,7 @@ export async function main(argv: string[]): Promise<void> {
     new LiveSessions(process.env, {
       isRoomSession: (s) => rooms.knowsSession(s),
       interactive: (s) => interactive(s, scanDeps),
-      actions: (f) => actionsFor(f, process.env),
+      actions: (f) => actionsFor(f),
       openPrompt: (s, p) => board.isOpen(s, p),
       promptGone: (s, p) => board.close(s, p),
       sessionGone: (s) => board.closeSession(s),

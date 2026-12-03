@@ -956,7 +956,7 @@ test('junk in outside is dropped', () => {
   const { main } = roomToAgents(session({ outside: { host: '<b>', plugin: 'yes', label: '<i>x</i>', folder: 7, open: 'xdg', message: 'yes', mayHold: 1, outdated: 'true', extra: 1 } }));
   assert.deepEqual(main.info.outside, { host: 'unknown', label: '<i>x</i>', folder: '' });
   const ok = roomToAgents(session({ outside: { host: 'herdr', plugin: true, label: 'a', folder: '/f', open: 'herdr', message: true, mayHold: true, outdated: true } })).main.info.outside;
-  assert.deepEqual(ok, { host: 'herdr', plugin: true, label: 'a', folder: '/f', open: 'herdr', message: true, mayHold: true, outdated: true });
+  assert.deepEqual(ok, { host: 'herdr', plugin: true, label: 'a', folder: '/f', open: 'herdr', message: true, outdated: true }, 'mayHold is no field any more');
   assert.equal(roomToAgents(session({ outside: { host: 'tmux', label: 'a', folder: '', open: 'tmux' } })).main.info.outside.open, 'tmux');
   assert.equal('session' in roomToAgents(session({ session: 7 })).main.info, false, 'only a string session id');
   assert.equal('outside' in roomToAgents(session({ outside: 'nope' })).main.info, false, 'not an object: a plain room');

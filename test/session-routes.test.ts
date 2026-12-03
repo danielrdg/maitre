@@ -1048,7 +1048,7 @@ async function typing(opts: { session?: string; pid?: number; entry?: Partial<Pa
   fakes.push(fx);
   const sock = (await peer()).path;
   const t: Typing = { r: undefined as never, fx, sock, transcript: '', onSleep: () => {}, sleeps: 0 };
-  t.r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, {
+  t.r = await rig({ actions: (f) => actionsFor(f) }, 1_000, {
     env: { PATH: fx.bin },
     transcript: () => t.transcript,
     followUp: { confirmMs: opts.confirmMs ?? 1_000, pollMs: 100, sleep: async () => void (await t.onSleep(t.sleeps++)) },
@@ -1136,7 +1136,7 @@ test('message refuses, with the reason, a draft on the prompt, a pane in a mode,
 test('message: a desktop session, a plain terminal and two live processes get 409 and nothing is typed', async () => {
   const fx = fakeTmux();
   fakes.push(fx);
-  const r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, { env: { PATH: fx.bin } });
+  const r = await rig({ actions: (f) => actionsFor(f) }, 1_000, { env: { PATH: fx.bin } });
   const sock = (await peer()).path;
   const desktop = '0a1b2c3d-0000-4000-8000-000000000004';
   r.live(desktop, 511, { pid: 511, entrypoint: 'claude-desktop' });
@@ -1183,7 +1183,7 @@ test('message on herdr types with send-text in the session the socket names, the
   try {
     sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle', echo: true, shellPid: 521 } } } as never);
     let transcript = '';
-    const r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, { transcript: () => transcript, followUp: { confirmMs: 1_000, pollMs: 100, sleep: async () => void appendFileSync(transcript, humanLine('hello there')) } });
+    const r = await rig({ actions: (f) => actionsFor(f) }, 1_000, { transcript: () => transcript, followUp: { confirmMs: 1_000, pollMs: 100, sleep: async () => void appendFileSync(transcript, humanLine('hello there')) } });
     transcript = ownTranscriptFile(r, SESSION);
     writeFileSync(transcript, '');
     r.live(SESSION, 521);

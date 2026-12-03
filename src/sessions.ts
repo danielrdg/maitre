@@ -52,7 +52,6 @@ interface Entry {
   // What the plugin's lines said, for a session the registry does not (yet) list.
   cwd?: string;
   entrypoint?: string;
-  permissionMode?: string;
   firstLine?: number;
   lastLine?: number;
   facts?: OutsideSession;
@@ -168,7 +167,6 @@ export class LiveSessions {
     if (opts.replay !== true) e.outdated = false;
     if (typeof line.cwd === 'string' && isAbsolute(line.cwd) && !CONTROL.test(line.cwd)) e.cwd = line.cwd;
     if (typeof line.entrypoint === 'string') e.entrypoint = line.entrypoint;
-    if (typeof line.permission_mode === 'string') e.permissionMode = line.permission_mode;
     const prev = e.reduced;
     // Only a maître line leaves a state undefined, and those were refused above.
     const next = reduce(prev, { ...line, room: sessionKey(session) })!;
@@ -393,7 +391,6 @@ export class LiveSessions {
       folder: cwd === undefined ? '' : shownText(this.tilde(cwd), FOLDER_MAX),
       ...(acts.open !== undefined ? { open: acts.open } : {}),
       ...(acts.message === true ? { message: true as const } : {}),
-      ...(e.permissionMode === 'bypassPermissions' || host === 'desktop' ? { mayHold: true as const } : {}),
       ...(e.outdated ? { outdated: true as const } : {}),
     };
     const place = e.place;

@@ -416,7 +416,7 @@ export function renderPanel(root, model, onAnswer, {
     if (answerNote?.lines.length && !state) pinned.push(fillLines(doc, el(doc, 'div', answerNote.failed ? 'termerr' : 'woke'), answerNote.lines));
     const follow = session && model.followUp && onSessionMessage
       ? followUp(doc, lang, model, { onSessionMessage, state: sessionMessageState, text: messageDraft, onDraft: onMessageDraft })
-      : session && model.inApp ? { node: el(doc, 'div', 'note', t('panel.appNote', lang)), refocus: () => {} } : null;
+      : session && model.outside ? { node: el(doc, 'div', 'note', t(model.inApp ? 'panel.appNote' : 'panel.answerInSession', lang)), refocus: () => {} } : null;
     const shown = conversationView(doc, lang, convo, { running: model.terminal === true, session, pinned, follow: follow?.node });
     top.append(shown.node);
     turnLists.set(root, { figure, list: shown.list });

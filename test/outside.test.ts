@@ -346,7 +346,7 @@ test('scanOutside: messagingSocketPath, waitingFor and the host env are passed t
   const scan = scanOutside(w.env, deps(w, procs));
   assert.deepEqual(scan.sessions.map((s) => s.pid).sort(), [111, 113], 'a relative socket path skips the entry');
   const s = scan.sessions.find((x) => x.pid === 111)!;
-  assert.equal(s.messagingSocket, '/tmp/s/1.sock');
+  assert.equal('messagingSocket' in s, false, 'the socket is checked, not carried: nothing writes to it');
   assert.equal(s.waitingFor, 'permission prompt');
   assert.equal(s.status, 'waiting');
   assert.equal(s.env.HERDR_PANE_ID, 'p1');
@@ -357,7 +357,7 @@ test('scanOutside: messagingSocketPath, waitingFor and the host env are passed t
     ['herdr', 'cli', w.work, [dir], 'Foo?', 7, 'claude-x-1', 1],
   );
   const d = scan.sessions.find((x) => x.pid === 113)!;
-  assert.deepEqual([d.host, d.entrypoint, d.messagingSocket, d.waitingFor], ['desktop', 'claude-desktop', undefined, undefined]);
+  assert.deepEqual([d.host, d.entrypoint, d.waitingFor], ['desktop', 'claude-desktop', undefined]);
 }));
 
 test('scanOutside: newest statusUpdatedAt first, those without last', withWorld((w) => {

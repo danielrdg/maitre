@@ -625,16 +625,16 @@ test("an empty task is filled with the registry's name, for plugin sessions too"
   assert.equal(r.store.view('s-a')?.task, 'a real prompt', 'a task the reducer has stays');
 });
 
-test('outside: host, mayHold, actions and the plugin flag', () => {
+test('outside: host, actions and the plugin flag', () => {
   const r = rig({ actions: (f) => (f.host === 'herdr' ? { open: 'herdr', message: true } : {}) });
   r.feed('s-a', 'SessionStart', { permission_mode: 'bypassPermissions' });
   r.feed('s-b', 'SessionStart', { entrypoint: 'claude-desktop' });
   r.feed('s-c', 'SessionStart', { permission_mode: 'default' });
   r.store.scanned(scan([fact('s-a'), fact('s-d', { host: 'desktop', entrypoint: 'claude-desktop' })]));
-  assert.deepEqual(r.store.view('s-a')?.outside, { host: 'herdr', plugin: true, label: 'api', folder: '/w/api', open: 'herdr', message: true, mayHold: true });
-  assert.deepEqual(r.store.view('s-b')?.outside, { host: 'desktop', plugin: true, label: 'api', folder: '/w/api', mayHold: true });
+  assert.deepEqual(r.store.view('s-a')?.outside, { host: 'herdr', plugin: true, label: 'api', folder: '/w/api', open: 'herdr', message: true });
+  assert.deepEqual(r.store.view('s-b')?.outside, { host: 'desktop', plugin: true, label: 'api', folder: '/w/api' });
   assert.deepEqual(r.store.view('s-c')?.outside, { host: 'unknown', plugin: true, label: 'api', folder: '/w/api' });
-  assert.deepEqual(r.store.view('s-d')?.outside, { host: 'desktop', plugin: false, label: 'api', folder: '/w/api', mayHold: true });
+  assert.deepEqual(r.store.view('s-d')?.outside, { host: 'desktop', plugin: false, label: 'api', folder: '/w/api' });
 });
 
 test('on() reports every changed view, nothing when nothing changed, and its unsubscribe stops it', () => {

@@ -92,7 +92,6 @@ export interface OutsideInfo {
   folder: string;
   open?: 'herdr' | 'tmux';
   message?: true;
-  mayHold?: true;
   outdated?: true;
 }
 

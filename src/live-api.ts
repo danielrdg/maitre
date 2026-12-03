@@ -401,11 +401,22 @@ export class LiveRooms {
   // already holds (the boot replay ran before this) is sent now, so its floors open.
   attach(source: SessionSource): () => void {
     this.sources.add(source);
-    const off = source.on((s) => this.emit(s));
-    for (const s of source.states()) this.emit(s);
+    const held = new Set<string>();
+    const send = (s: RoomState): void => {
+      if (s.state === 'exit') held.delete(s.room);
+      else held.add(s.room);
+      this.emit(s);
+    };
+    const off = source.on(send);
+    for (const s of source.states()) send(s);
     return () => {
       off();
-      this.sources.delete(source);
+      if (!this.sources.delete(source)) return;
+      for (const key of held) {
+        const was = this.shown.get(key);
+        if (was !== undefined && was.state !== 'exit') this.emit({ ...(JSON.parse(was.json) as RoomState), state: 'exit' });
+      }
+      held.clear();
     };
   }
 

@@ -589,7 +589,7 @@ export async function main(argv: string[]): Promise<void> {
   const sessions =
     rooms &&
     new LiveSessions(process.env, { isRoomSession: (s) => rooms.knowsSession(s), interactive: (s) => interactive(s, scanDeps) });
-  const hookRoutes = rooms && sessions && sessionRoutes({ sessions, env: process.env, scan: scanDeps, isRoomSession: (s) => rooms.knowsSession(s) });
+  const hookRoutes = rooms && sessions && sessionRoutes({ sessions, env: process.env, scan: scanDeps });
   const loungeRoutes = rooms && liveRoutes(rooms, { tickets, reception });
   const server = await startLoungeServer({
     root,

@@ -721,3 +721,30 @@ test("the default lastReply is the transcript's last assistant turn, read again 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('takes mirrors every drop apply makes, with no side effect, and apply says whether it took the line', () => {
+  const room = new Set<string>(['room-own']);
+  const r = rig({ isRoomSession: (s) => room.has(s) });
+  const ok = r.line('s1', 'SessionStart');
+  assert.equal(r.store.takes(ok), true);
+  assert.equal(r.store.live('s1'), false, 'asking opens nothing');
+  assert.equal(r.store.apply(ok), true);
+  assert.equal(r.store.live('s1'), true);
+
+  for (const bad of [r.line('s2', 'SessionStart', { entrypoint: 'sdk-cli' }), r.line('s2', 'SessionStart', { entrypoint: undefined }), r.line('s2', 'MaitreNote'), r.line('a/b', 'Stop'), r.line('room-own', 'Stop')]) {
+    assert.equal(r.store.takes(bad), false, `${bad.session} ${bad.event} ${bad.entrypoint}`);
+    assert.equal(r.store.apply(bad), false);
+  }
+  assert.equal(r.store.live('s2'), false);
+
+  r.feed('s1', 'SessionEnd');
+  assert.equal(r.store.live('s1'), false);
+  assert.equal(r.store.takes(r.line('s1', 'PermissionRequest')), false, 'an ended session takes no more lines');
+  assert.equal(r.store.apply(r.line('s1', 'PermissionRequest')), false);
+  assert.equal(r.store.takes(r.line('s1', 'SessionStart')), true, 'only a SessionStart brings it back');
+
+  for (let i = 0; i < MAX_SESSIONS; i++) r.feed(`fill-${i}`, 'SessionStart');
+  assert.equal(r.store.takes(r.line('s3', 'SessionStart')), false, 'over the cap');
+  assert.equal(r.store.apply(r.line('s3', 'SessionStart')), false);
+  assert.equal(r.store.takes(r.line('fill-0', 'Stop')), true, 'a session already held is always taken');
+});

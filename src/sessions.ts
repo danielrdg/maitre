@@ -119,20 +119,34 @@ export class LiveSessions {
     this.lastReply = deps.lastReply ?? defaultLastReply(env);
   }
 
-  // A plugin line. Drops a room's session, an entrypoint that is not interactive, and anything but a Claude hook event.
-  apply(line: HookLine, opts: { replay?: true } = {}): void {
+  // The one gate for a plugin line, with no side effect: a room's session, an entrypoint that is not interactive,
+  // anything but a Claude hook event, an ended session's late line and a session past MAX_SESSIONS are all refused.
+  private refusal(line: HookLine): 'drop' | 'full' | undefined {
     const session = line.session;
-    if (!isSessionId(session) || typeof line.event !== 'string' || line.event.startsWith('Maitre')) return;
-    if (!(ENTRYPOINTS as readonly unknown[]).includes(line.entrypoint) || this.deps.isRoomSession?.(session) === true) return;
+    if (!isSessionId(session) || typeof line.event !== 'string' || line.event.startsWith('Maitre')) return 'drop';
+    if (!(ENTRYPOINTS as readonly unknown[]).includes(line.entrypoint) || this.deps.isRoomSession?.(session) === true) return 'drop';
+    if (this.entries.has(session)) return undefined;
+    if (this.ended.has(session) && line.event !== 'SessionStart') return 'drop';
+    return this.entries.size >= MAX_SESSIONS ? 'full' : undefined;
+  }
+
+  // Whether apply would take this line: the caller issues nothing for a line that is refused.
+  takes(line: HookLine): boolean {
+    return this.refusal(line) === undefined;
+  }
+
+  // A plugin line; false when the gate refused it.
+  apply(line: HookLine, opts: { replay?: true } = {}): boolean {
+    const refused = this.refusal(line);
+    if (refused === 'full') warnOnce(`more than ${MAX_SESSIONS} Claude Code sessions: the newer ones are not shown`);
+    if (refused !== undefined) return false;
+    const session = line.session;
     const at = opts.replay === true ? line.ts : this.now();
     let e = this.entries.get(session);
     if (e === undefined) {
-      if (this.ended.has(session)) {
-        if (line.event !== 'SessionStart') return;
-        this.ended.delete(session);
-      }
+      this.ended.delete(session);
       e = this.open(session);
-      if (e === undefined) return;
+      if (e === undefined) return false;
       e.shown = this.deps.interactive?.(session) === true;
     }
     if (e.firstLine === undefined) e.firstLine = at;
@@ -147,10 +161,12 @@ export class LiveSessions {
     this.blockMoved(e, prev?.block, next.block);
     if (next.state === 'exit') {
       this.leave(e, at, true);
-      return this.sweep();
+      this.sweep();
+      return true;
     }
     this.settle(e);
     this.sweep();
+    return true;
   }
 
   // Registry facts. Anything the plugin has not said comes from here, and a session the registry stops listing leaves.

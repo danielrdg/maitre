@@ -1607,7 +1607,7 @@ test('LiveRooms: a session already in the source when it is attached is shown, a
   assert.deepEqual(rooms.snapshot().map((r) => r.room), ['@s1']);
 });
 
-test('LiveRooms: detaching a source stops its views, and its figures leave the snapshot', () => {
+test('LiveRooms: detaching a source stops its views', () => {
   const rooms = new LiveRooms({ MAITRE_HOME: tmp('maitre-live-detach-') }, { warn: () => {} });
   const src = fakeSource();
   const detach = rooms.attach(src);
@@ -1616,6 +1616,24 @@ test('LiveRooms: detaching a source stops its views, and its figures leave the s
   assert.equal(src.listeners(), 0);
   src.send(sessionView('s1'));
   assert.deepEqual(rooms.snapshot(), []);
+});
+
+test('LiveRooms: detaching a source that holds figures walks each out once and closes their floor', () => {
+  const rooms = new LiveRooms({ MAITRE_HOME: tmp('maitre-live-detach-held-') }, { warn: () => {} });
+  const src = fakeSource([sessionView('s1'), sessionView('s2', { project: 'web' })]);
+  const detach = rooms.attach(src);
+  src.send(sessionView('s3'));
+  src.send({ ...sessionView('s3'), state: 'exit' });
+  rooms.floors();
+  assert.deepEqual(rooms.floors().map((f) => f.project).sort(), ['api', 'web']);
+  const seen: string[] = [];
+  rooms.on((r) => seen.push(`${r.room}:${r.state}`));
+  detach();
+  assert.deepEqual(seen.sort(), ['@s1:exit', '@s2:exit']);
+  assert.deepEqual(rooms.snapshot(), []);
+  assert.deepEqual(rooms.floors(), []);
+  detach();
+  assert.equal(seen.length, 2, 'a second detach says nothing');
 });
 
 test('LiveRooms: refresh never sweeps a session as a vanished guest', () => {

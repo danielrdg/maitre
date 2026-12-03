@@ -7,7 +7,7 @@ import { defaultScanDeps, hostOf, liveFor, type ScanDeps } from './outside.js';
 import { message } from './pending.js';
 import { HOOK_PROTOCOL } from './session-protocol.js';
 import { appendSessionLine } from './session-files.js';
-import { ENTRYPOINTS, sessionKey, type LiveSessions } from './sessions.js';
+import { sessionKey, type LiveSessions } from './sessions.js';
 import { isSessionId } from './text.js';
 
 export { HOOK_PROTOCOL };
@@ -40,8 +40,6 @@ export interface SessionRouteDeps {
   env: NodeJS.ProcessEnv;
   now?: () => number;
   scan?: Pick<ScanDeps, 'sessionsDir' | 'proc' | 'uid' | 'onlyFiles'>;
-  // A session a room already folds (LiveRooms.knowsSession): the lounge never takes its lines twice.
-  isRoomSession?: (session: string) => boolean;
   board?: DecisionBoard;
 }
 
@@ -225,7 +223,8 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
       fail(res, 400, built);
       return;
     }
-    if (!(ENTRYPOINTS as readonly unknown[]).includes(built.entrypoint) || deps.isRoomSession?.(built.session) === true) {
+    // The store's own gate (entrypoint, a room's session, an ended or over-cap session): nothing is issued, written or opened for a line it refuses.
+    if (!deps.sessions.takes(built)) {
       send(res, 200, { kind: 'ignored' });
       return;
     }
@@ -261,7 +260,7 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     hook(req, res).catch((err: unknown) => {
       warnOnce(`/api/hook: ${message(err)}`);
       if (res.headersSent) res.destroy();
-      else fail(res, 400, 'the line could not be read');
+      else fail(res, 500, 'the line could not be handled');
     });
     return true;
   };

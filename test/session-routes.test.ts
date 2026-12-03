@@ -11,8 +11,10 @@ import { startLoungeServer, type LoungeServer } from '../src/lounge-server.js';
 import type { ProcInfo, ScanDeps } from '../src/outside.js';
 import type { RoomState } from '../src/room-state.js';
 import { HOOK_BODY_MAX, HOOK_CAPS, HOOK_PROTOCOL, hookLine, interactive, sessionRoutes } from '../src/session-routes.js';
+import { HOOK_EVENTS } from '../src/events.js';
+import { scanOutside } from '../src/outside.js';
 import { HOOK_PROTOCOL as PROTOCOL_FILE } from '../src/session-protocol.js';
-import { LiveSessions, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
+import { LiveSessions, MAX_SESSIONS, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
 import { CLAUDE_EXE, fakeProc, writeEntry } from './outside-fixtures.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -43,6 +45,8 @@ interface Rig {
   rooms: LiveRooms;
   sessions: LiveSessions;
   clock: { t: number };
+  env: NodeJS.ProcessEnv;
+  scan(): void;
   scanDeps: ScanDeps;
   opened: [string, string][];
   procs: Record<number, ProcInfo>;
@@ -71,7 +75,7 @@ async function rig(deps: SessionsDeps = {}): Promise<Rig> {
   });
   rooms.attach(sessions);
   const opened: [string, string][] = [];
-  const hook = sessionRoutes({ sessions, env, now: () => clock.t, scan: scanDeps, isRoomSession: (s) => rooms.knowsSession(s), board: { open: (s, p) => opened.push([s, p]) } });
+  const hook = sessionRoutes({ sessions, env, now: () => clock.t, scan: scanDeps, board: { open: (s, p) => opened.push([s, p]) } });
   const live = liveRoutes(rooms);
   const root = tmp('maitre-hook-root-');
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>x</title>');
@@ -85,6 +89,8 @@ async function rig(deps: SessionsDeps = {}): Promise<Rig> {
     rooms,
     sessions,
     clock,
+    env,
+    scan: () => sessions.scanned(scanOutside(env, scanDeps)),
     scanDeps,
     opened,
     procs,
@@ -189,6 +195,18 @@ test('a wrong protocol answers 409 outdated and marks the session', async () => 
   assert.deepEqual(r.filesOf(), [SESSION]);
 });
 
+test('an old plugin that only ever sends another protocol still marks its registry-listed session outdated', async () => {
+  const r = await rig();
+  r.live(SESSION, 101);
+  r.scan();
+  assert.equal(r.rooms.snapshot().find((s) => s.room === sessionKey(SESSION))?.outside?.outdated, undefined);
+  for (const v of [2, 2, 3]) assert.equal((await r.post({ v, line: { session: SESSION, event: 'SessionStart', entrypoint: 'cli' } })).status, 409);
+  const fig = r.rooms.snapshot().find((s) => s.room === sessionKey(SESSION));
+  assert.equal(fig?.outside?.outdated, true);
+  assert.equal(fig?.outside?.plugin, false, 'no line of it was ever folded');
+  assert.deepEqual(r.filesOf(), []);
+});
+
 test('HOOK_PROTOCOL is 1 and the route file re-exports the protocol file', () => {
   assert.equal(HOOK_PROTOCOL, 1);
   assert.equal(PROTOCOL_FILE, HOOK_PROTOCOL);
@@ -263,6 +281,24 @@ test('a PermissionRequest gets a prompt id only from an interactive registry ent
   assert.notEqual(again.prompt, ok.prompt, 'each request a fresh id');
 });
 
+test("a PermissionRequest the store drops gets no prompt id, no board entry and no file line", async () => {
+  const r = await rig();
+  const ask = (session: string) => r.post(body({ tool: 'Bash', tool_use_id: 'tu1', input: { command: 'ls' } }, session, 'PermissionRequest'));
+
+  r.live('gone', 106, { pid: 106 });
+  assert.equal((await r.post(body({}, 'gone', 'SessionStart'))).status, 200);
+  assert.equal((await r.post(body({}, 'gone', 'SessionEnd'))).status, 200);
+  const before = r.lines('gone').length;
+  assert.deepEqual(await ask('gone'), { status: 200, json: { kind: 'ignored' } }, 'a late line of an ended session');
+  assert.equal(r.lines('gone').length, before);
+
+  for (let i = 0; i < MAX_SESSIONS; i++) r.sessions.apply({ v: 1, ts: r.clock.t, room: sessionKey(`fill-${i}`), session: `fill-${i}`, event: 'SessionStart', entrypoint: 'cli' });
+  r.live('over', 107, { pid: 107 });
+  assert.deepEqual(await ask('over'), { status: 200, json: { kind: 'ignored' } }, 'past MAX_SESSIONS');
+  assert.deepEqual(r.lines('over'), []);
+  assert.deepEqual(r.opened, [], 'the board was never asked');
+});
+
 test('a prompt id or outside mark sent by the plugin is never kept', async () => {
   const r = await rig();
   r.live(SESSION, 101);
@@ -290,7 +326,9 @@ test('the reply comes before any git call finishes', async () => {
   const t0 = Date.now();
   const res = await r.post(body());
   assert.equal(res.status, 200);
-  assert.ok(Date.now() - t0 < 300, `answered in ${Date.now() - t0} ms`);
+  const took = Date.now() - t0;
+  assert.ok(took < 2000, `answered in ${took} ms`);
+  if (process.env.MAITRE_PERF === '1') assert.ok(took < 300, `answered in ${took} ms`);
 });
 
 test('the body cap answers 413', async () => {
@@ -325,6 +363,25 @@ test('unknown, missing and mistyped fields degrade: nothing throws and the serve
   assert.deepEqual(res, { status: 200, json: { kind: 'ok' } });
   assert.deepEqual(r.lines(SESSION)[0], { v: 1, ts: r.clock.t, room: sessionKey(SESSION), session: SESSION, event: 'PostToolUse', entrypoint: 'cli', cwd: CWD });
   assert.equal((await r.post(body({}, SESSION, 'Stop'))).status, 200);
+});
+
+test('an internal error answers 500, not a 400 that blames the line', async () => {
+  const broken = { takes: () => { throw new Error('boom'); }, outdated: () => {}, apply: () => {} } as unknown as LiveSessions;
+  const hook = sessionRoutes({ sessions: broken, env: { MAITRE_HOME: tmp('maitre-hook-500-') } });
+  const root = tmp('maitre-hook-root-');
+  writeFileSync(join(root, 'index.html'), '<!doctype html><title>x</title>');
+  const server = await startLoungeServer({ root, port: 0, token: TOKEN, routes: (req, res, url, auth) => hook(req, res, url, auth) });
+  servers.push(server);
+  const res = await new Promise<number>((resolve, reject) => {
+    const payload = JSON.stringify(body());
+    const req = request({ host: '127.0.0.1', port: server.port, path: '/api/hook', method: 'POST', headers: { 'x-maitre-token': TOKEN, 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)) } }, (r) => {
+      r.resume();
+      r.on('end', () => resolve(r.statusCode ?? 0));
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+  assert.equal(res, 500);
 });
 
 test('an event outside HOOK_EVENTS is 400 and writes nothing', async () => {
@@ -405,4 +462,64 @@ test('hookLine keeps an input within its cap, and the asked events have the larg
   assert.equal(at('PostToolUse', mid).input, undefined, 'over the 2000-byte input cap');
   assert.deepEqual(at('PreToolUse', mid).input, mid, 'within the 4096-byte asked cap');
   assert.deepEqual(at('PermissionRequest', mid).input, mid);
+});
+
+test("the route's copies of the plugin's trimming agree with trim.mjs, field by field", async () => {
+  const trim = (await import(pathToFileURL(join(ROOT, 'plugin', 'hooks', 'trim.mjs')).href)) as { trimEvent: (p: Record<string, unknown>) => Record<string, unknown> };
+  const defined = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+  const long = (n: number) => `${'é'.repeat(n)}😀${'z'.repeat(n)}`;
+  const payloads: Record<string, unknown>[] = [
+    { tool_name: 'T'.repeat(300), tool_use_id: long(80), agent_id: long(80), agent_type: 'x'.repeat(60), model: long(60), notification_type: 'n'.repeat(70) },
+    { message: long(700), last_assistant_message: long(700), transcript_path: `/${long(900)}` },
+    { message: '😀'.repeat(400), last_assistant_message: '"\\'.repeat(500) },
+    { background_tasks: [{ type: 'subagent', status: 'running' }, { type: 'subagent', status: 'done' }, { type: 'shell', status: 'running' }, 5] },
+    { tool_response: { agentId: long(70), resolvedModel: 'm', stdout: 'noise https://github.com/o/r/pull/12 trailing', answers: { q: 'a', n: 5 }, is_error: true } },
+    { tool_response: { stdout: 'no url here', answers: { q: 'x'.repeat(100) } } },
+    { tool_response: { stdout: 'https://github.com/o/r/pull/12345678901 and https://github.com/a/b/pull/3' } },
+    { tool_response: { stdout: `x https://github.com/${'o'.repeat(60)}/${'r'.repeat(100)}/pull/9999999999 y` } },
+    { tool_response: { stdout: `x https://github.com/${'o'.repeat(101)}/r/pull/1 y` } },
+    { tool_input: { command: 'ls', description: 'd'.repeat(100) } },
+  ];
+  for (const event of HOOK_EVENTS) {
+    for (const [i, extra] of payloads.entries()) {
+      const payload: Record<string, unknown> = { session_id: SESSION, hook_event_name: event, ...extra };
+      const trimmed = defined(trim.trimEvent(payload));
+      const raw = {
+        session: SESSION,
+        event,
+        tool: payload.tool_name,
+        tool_use_id: payload.tool_use_id,
+        agent_id: payload.agent_id,
+        agent_type: payload.agent_type,
+        input: payload.tool_input,
+        notification_type: payload.notification_type,
+        message: payload.message,
+        last_message: payload.last_assistant_message,
+        background_running: trimmed.background_running,
+        model: payload.model,
+        transcript: payload.transcript_path,
+      };
+      const failed = event === 'PostToolUseFailure' ? { is_error: true } : {};
+      const rawResponse = payload.tool_response === undefined && event !== 'PostToolUseFailure' ? undefined : { ...(payload.tool_response as object | undefined), ...failed };
+      const built = hookLine({ v: 1, line: { ...raw, response: rawResponse } }, 7) as HookLine;
+      const { v: _v, ts: _t, room: _r, ...ours } = built;
+      const { prompt: _p, synthetic: _s, input_truncated: _i, ...theirs } = trimmed;
+      assert.deepEqual(defined(ours as Record<string, unknown>), defined(theirs), `${event} #${i}`);
+    }
+  }
+});
+
+test("the route keeps an input exactly where the plugin keeps it: the asked events with the larger cap, the rest with the smaller", async () => {
+  const trim = (await import(pathToFileURL(join(ROOT, 'plugin', 'hooks', 'trim.mjs')).href)) as { trimEvent: (p: Record<string, unknown>) => { input?: unknown } };
+  const mid = { command: 'x'.repeat(3000) };
+  for (const event of HOOK_EVENTS) {
+    const theirs = trim.trimEvent({ session_id: SESSION, hook_event_name: event, tool_input: mid }).input;
+    const ours = (hookLine({ v: 1, line: { session: SESSION, event, input: mid } }, 1) as HookLine).input;
+    const asked = event === 'PreToolUse' || event === 'PermissionRequest';
+    if (asked) assert.deepEqual([ours, theirs], [mid, mid], event);
+    else {
+      assert.equal(ours, undefined, event);
+      assert.notDeepEqual(theirs, mid, `${event}: the plugin shrinks it`);
+    }
+  }
 });

@@ -34,7 +34,7 @@ Requirements: Node.js 20 or newer, on Linux.
 npm run build && MAITRE_E2E_CLAUDE=1 node --test dist/test/session-e2e.test.js
 ```
 
-It sets `DISABLE_AUTOUPDATER=1` on every `claude` it starts, and checks that the real lounge file and the `claude` link did not change. It does not clean up Claude Code's own files: a run leaves a throwaway transcript folder per run under `~/.claude/projects` (named after its temporary folder) and a folder-trust entry for that folder in `~/.claude.json`. Remove them by hand if you mind. Do not run it in CI.
+It sets `DISABLE_AUTOUPDATER=1` on every `claude` it starts, and checks that the real lounge file and the `claude` link did not change. Its temporary folder sits under `$XDG_RUNTIME_DIR` (else `~/.cache/maitre-e2e`), not `/tmp`. It does not clean up Claude Code's own files: a run leaves a throwaway transcript folder per run under `~/.claude/projects` (named after its temporary folder) and a folder-trust entry for that folder in `~/.claude.json`. Remove them by hand if you mind. Do not run it in CI.
 
 ## README art
 

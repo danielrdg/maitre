@@ -7,7 +7,7 @@ import { checkMessage, type SpawnTerminal } from './lounge-reception.js';
 import type { LoungeAuth } from './lounge-server.js';
 import { defaultScanDeps, findTranscript, hostOf, liveFor, type ScanDeps } from './outside.js';
 import { message } from './pending.js';
-import { CANNOT_MESSAGE, CANNOT_OPEN, NOT_RUNNING, TWO_AT_ONCE, actionsFor, fileTranscript, openOutside, typeFollowUp, type FollowUpDeps } from './session-actions.js';
+import { CANNOT_MESSAGE, CANNOT_OPEN, NOT_RUNNING, TWO_AT_ONCE, actionsFor, fileTranscript, followUpKey, openOutside, typeFollowUp, type FollowUpDeps } from './session-actions.js';
 import { PROMPT_ID, answerSession, type DecisionBoard } from './session-decisions.js';
 import { HOOK_PROTOCOL } from './session-protocol.js';
 import { appendSessionLine } from './session-files.js';
@@ -339,19 +339,24 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     if (typeof m === 'string') return void fail(res, 400, m);
     if (!deps.sessions.live(session)) return void fail(res, 409, NOT_RUNNING);
     const f = deps.sessions.facts(session);
-    if (f === undefined || actionsFor(f, deps.env).message !== true) return void fail(res, 409, CANNOT_MESSAGE);
+    const pane = f === undefined ? undefined : followUpKey(f);
+    if (f === undefined || pane === undefined || actionsFor(f, deps.env).message !== true) return void fail(res, 409, CANNOT_MESSAGE);
     // The page may send again while the first is still being confirmed: it is refused, never typed behind the first.
-    if (typingNow.has(session)) return void fail(res, 409, TWO_AT_ONCE);
-    typingNow.add(session);
+    // Keyed by the pane: two session ids that name one pane never type into it at once.
+    if (typingNow.has(pane)) return void fail(res, 409, TWO_AT_ONCE);
+    typingNow.add(pane);
     try {
       const out = await typeFollowUp(f, m.text, {
         env: deps.env,
         ...deps.followUp,
         registry: () => {
           const live = liveFor(session, scan);
-          const e = live[0]?.e;
-          return e === undefined ? undefined : { status: e.status ?? 'unknown', ...(e.waitingFor !== undefined ? { waitingFor: e.waitingFor } : {}), pids: live.length };
+          const x = live[0];
+          if (x === undefined) return undefined;
+          const { e, p } = x;
+          return { status: e.status ?? 'unknown', ...(e.waitingFor !== undefined ? { waitingFor: e.waitingFor } : {}), pids: live.length, pid: e.pid, procStart: e.procStart, env: p.env };
         },
+        proc: scan.proc,
         blocked: () => deps.sessions.view(session)?.block !== undefined,
         transcript: fileTranscript(() => transcriptOf(session)),
         hookSeen: (text, since) => {
@@ -362,7 +367,7 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
       if (out.kind === 'refused') fail(res, out.status, out.message);
       else send(res, 200, { kind: out.kind, lines: out.lines });
     } finally {
-      typingNow.delete(session);
+      typingNow.delete(pane);
     }
   }
 

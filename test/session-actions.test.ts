@@ -1,14 +1,15 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import type { EnvName, OutsideSession } from '../src/outside.js';
+import type { EnvName, OutsideSession, ProcInfo } from '../src/outside.js';
 import {
   CANNOT_MESSAGE, NOT_RUNNING, NOT_SUBMITTED, NOT_TYPED, REFUSE_BACKSLASH, REFUSE_BANG, REFUSE_BUSY, REFUSE_CR, REFUSE_DRAFT, REFUSE_HIDDEN, REFUSE_IN_MODE, REFUSE_PROMPT_UNKNOWN, REFUSE_SLASH,
   REFUSE_WAITING, TYPED, TYPED_UNCONFIRMED, actionsFor, herdrTarget, openOutside, tmuxTarget, typeFollowUp,
-  type FollowUp, type FollowUpDeps, type TranscriptReader,
+  NOT_SUBMITTED_CHECK, REFUSE_FOREGROUND, REFUSE_PANE, followUpKey,
+  type FollowUp, type FollowUpDeps, type RegistryNow, type TranscriptReader,
 } from '../src/session-actions.js';
 import { fakeBin } from './fake-bin.js';
 import { box, fakeTmux, suggestionBox, type FakeTmux } from './fake-tmux.js';
@@ -290,19 +291,28 @@ interface Rig {
   deps: FollowUpDeps;
   clock: Clock;
   transcript: ReturnType<typeof memoryTranscript>;
-  registry: { status: string; waitingFor?: string; pids: number } | undefined;
+  // What the registry answers: a fixed entry, or one per call (the first before typing, the next right before Enter).
+  registry: RegistryNow | undefined | ((call: number) => RegistryNow | undefined);
   blocked: boolean;
   hook: { text: string; at: number }[];
+  procs: Record<number, ProcInfo>;
 }
 
-function rig(env: NodeJS.ProcessEnv, extra: Partial<FollowUpDeps> = {}): Rig {
+const CLAUDE_PID = 4242;
+const PTS = '/dev/pts/7';
+const claudeProc = (extra: Partial<ProcInfo> = {}): ProcInfo => ({ start: '100', ppid: 1, uid: UID, exe: '/x/claude', cmdline: ['claude'], env: {}, tty: true, stdin: PTS, state: 'S', pgrp: CLAUDE_PID, tpgid: CLAUDE_PID, ...extra });
+const idleNow = (env: OutsideSession['env'], extra: Partial<RegistryNow> = {}): RegistryNow => ({ status: 'idle', pids: 1, pid: CLAUDE_PID, procStart: '100', env, ...extra });
+
+function rig(env: NodeJS.ProcessEnv, sessionEnv: OutsideSession['env'] = {}, extra: Partial<FollowUpDeps> = {}): Rig {
   const c = clock();
   const transcript = memoryTranscript([human('an earlier message')]);
-  const r: Rig = { clock: c, transcript, registry: { status: 'idle', pids: 1 }, blocked: false, hook: [], deps: undefined as never };
+  const r: Rig = { clock: c, transcript, registry: idleNow(sessionEnv), blocked: false, hook: [], procs: { [CLAUDE_PID]: claudeProc() }, deps: undefined as never };
+  let calls = 0;
   r.deps = {
     env,
     uid: UID,
-    registry: () => r.registry,
+    registry: () => (typeof r.registry === 'function' ? r.registry(calls++) : r.registry),
+    proc: { read: (pid) => r.procs[pid] },
     blocked: () => r.blocked,
     transcript: transcript.reader,
     hookSeen: (text, since) => r.hook.some((h) => h.text === text && h.at >= since),
@@ -319,27 +329,23 @@ async function tmuxFollowRig(): Promise<{ fx: FakeTmux; r: Rig; f: OutsideSessio
   const fx = fakeTmux();
   const sock = await tmuxSocket();
   fx.setScreen(box());
-  const f = facts({ TMUX: `${sock},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' });
-  return { fx, r: rig({ PATH: fx.bin }), f, sock };
+  const env = { TMUX: `${sock},77,0`, TMUX_PANE: '%3' };
+  const f = facts(env, { host: 'tmux' });
+  return { fx, r: rig({ PATH: fx.bin }, env), f, sock };
 }
 
 const READ_ONLY = ['display-message', 'capture-pane'];
+const TYPING = ['display-message', 'capture-pane', 'load-buffer', 'paste-buffer', 'capture-pane'];
 
-test('typeFollowUp on tmux: the text goes to a buffer on stdin, is pasted raw into the pane, then Enter; nothing but stdin holds the text', async () => {
+test('typeFollowUp on tmux: the text goes to a buffer on stdin, is pasted raw into the pane, read back, then Enter; nothing but stdin holds the text', async () => {
   const { fx, r, f, sock } = await tmuxFollowRig();
   try {
     const text = '-n first line\nsecond line;';
     r.clock.on(1_000, () => r.transcript.add(human(text)));
     assert.deepEqual(await typeFollowUp(f, text, r.deps), { kind: 'ok', lines: [TYPED] });
     const calls = fx.calls();
-    assert.deepEqual(calls.map((c) => c.argv.slice(0, 3)), [
-      ['-S', sock, 'display-message'],
-      ['-S', sock, 'capture-pane'],
-      ['-S', sock, 'load-buffer'],
-      ['-S', sock, 'paste-buffer'],
-      ['-S', sock, 'send-keys'],
-    ]);
-    assert.deepEqual(calls[0]!.argv.slice(3), ['-p', '-t', '%3', '#{pane_in_mode}']);
+    assert.deepEqual(calls.map((c) => c.argv.slice(0, 3)), [...TYPING, 'send-keys'].map((sub) => ['-S', sock, sub]));
+    assert.deepEqual(calls[0]!.argv.slice(3), ['-p', '-t', '%3', '#{pane_in_mode} #{pane_tty} #{pane_pid}'], 'one display-message for the mode and the binding');
     assert.deepEqual(calls[1]!.argv.slice(3), ['-p', '-e', '-t', '%3']);
     const load = calls[2]!;
     const buffer = load.argv[load.argv.indexOf('-b') + 1]!;
@@ -347,7 +353,8 @@ test('typeFollowUp on tmux: the text goes to a buffer on stdin, is pasted raw in
     assert.deepEqual(load.argv.slice(3), ['-b', buffer, '-']);
     assert.equal(load.stdin, text, 'the text arrives on stdin, byte for byte');
     assert.deepEqual(calls[3]!.argv.slice(3), ['-r', '-d', '-b', buffer, '-t', '%3']);
-    assert.deepEqual(calls[4]!.argv.slice(3), ['-t', '%3', 'Enter']);
+    assert.deepEqual(calls[4]!.argv.slice(3), ['-p', '-e', '-t', '%3'], 'the box is read back before Enter');
+    assert.deepEqual(calls[5]!.argv.slice(3), ['-t', '%3', 'Enter']);
     for (const c of calls) assert.ok(!c.argv.some((a) => a.includes('first line') || a.includes('second line')), `no argv holds the text: ${c.argv.join(' ')}`);
     assert.ok(r.clock.t - NOW < 4_000, 'confirmed before the window ended');
   } finally {
@@ -361,6 +368,7 @@ test('typeFollowUp on tmux: two sends use two buffers', async () => {
     r.transcript.add(human('a'));
     r.clock.on(100, () => r.transcript.add(human('a')));
     await typeFollowUp(f, 'a', r.deps);
+    fx.setScreen(box());
     await typeFollowUp(f, 'a', r.deps);
     const names = fx.calls().filter((c) => c.argv[2] === 'load-buffer').map((c) => c.argv[c.argv.indexOf('-b') + 1]);
     assert.equal(names.length, 2);
@@ -370,51 +378,133 @@ test('typeFollowUp on tmux: two sends use two buffers', async () => {
   }
 });
 
-test('typeFollowUp on tmux: a grey suggestion on the prompt line is not a draft', async () => {
-  const { fx, r, f } = await tmuxFollowRig();
-  try {
-    fx.setScreen(suggestionBox('Try "refactor <filepath>"'));
-    r.clock.on(500, () => r.transcript.add(human(TEXT)));
-    assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'ok', lines: [TYPED] });
-    assert.deepEqual(fx.subs(), ['display-message', 'capture-pane', 'load-buffer', 'paste-buffer', 'send-keys']);
-  } finally {
-    fx.cleanup();
+test('typeFollowUp on tmux: a grey suggestion on the prompt line is not a draft, and a vim INSERT line is no refusal', async () => {
+  for (const screen of [suggestionBox('Try "refactor <filepath>"'), `${box()}  -- INSERT --\n`]) {
+    const { fx, r, f } = await tmuxFollowRig();
+    try {
+      fx.setScreen(screen);
+      r.clock.on(500, () => r.transcript.add(human(TEXT)));
+      assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'ok', lines: [TYPED] });
+      assert.deepEqual(fx.subs(), [...TYPING, 'send-keys']);
+    } finally {
+      fx.cleanup();
+    }
   }
 });
 
 const refused = (message: string, status = 409): FollowUp => ({ kind: 'refused', status, message });
 
 test('typeFollowUp on tmux refuses, and sends nothing, for each check that fails', async () => {
-  const cases: [string, (r: Rig, fx: FakeTmux) => void, string, string, string[]][] = [
-    ['busy', (r) => void (r.registry = { status: 'busy', pids: 1 }), TEXT, REFUSE_BUSY, []],
-    ['shell', (r) => void (r.registry = { status: 'shell', pids: 1 }), TEXT, REFUSE_BUSY, []],
-    ['unknown status', (r) => void (r.registry = { status: 'unknown', pids: 1 }), TEXT, REFUSE_BUSY, []],
-    ['waiting', (r) => void (r.registry = { status: 'waiting', waitingFor: 'permission prompt', pids: 1 }), TEXT, REFUSE_WAITING, []],
-    ['idle but waitingFor set', (r) => void (r.registry = { status: 'idle', waitingFor: 'input needed', pids: 1 }), TEXT, REFUSE_WAITING, []],
+  const env = (sock: string) => ({ TMUX: `${sock},77,0`, TMUX_PANE: '%3' });
+  const cases: [string, (r: Rig, fx: FakeTmux, sock: string) => void, string, string, string[]][] = [
+    ['busy', (r, _fx, s) => void (r.registry = idleNow(env(s), { status: 'busy' })), TEXT, REFUSE_BUSY, []],
+    ['shell', (r, _fx, s) => void (r.registry = idleNow(env(s), { status: 'shell' })), TEXT, REFUSE_BUSY, []],
+    ['unknown status', (r, _fx, s) => void (r.registry = idleNow(env(s), { status: 'unknown' })), TEXT, REFUSE_BUSY, []],
+    ['waiting', (r, _fx, s) => void (r.registry = idleNow(env(s), { status: 'waiting', waitingFor: 'permission prompt' })), TEXT, REFUSE_WAITING, []],
+    ['idle but waitingFor set', (r, _fx, s) => void (r.registry = idleNow(env(s), { waitingFor: 'input needed' })), TEXT, REFUSE_WAITING, []],
     ['the registry no longer lists it', (r) => void (r.registry = undefined), TEXT, NOT_RUNNING, []],
-    ['two live processes now', (r) => void (r.registry = { status: 'idle', pids: 2 }), TEXT, CANNOT_MESSAGE, []],
+    ['two live processes now', (r, _fx, s) => void (r.registry = idleNow(env(s), { pids: 2 })), TEXT, CANNOT_MESSAGE, []],
+    ['another pid holds the id now', (r, _fx, s) => void (r.registry = idleNow(env(s), { pid: 4243 })), TEXT, NOT_RUNNING, []],
+    ['the same pid, another process', (r, _fx, s) => void (r.registry = idleNow(env(s), { procStart: '101' })), TEXT, NOT_RUNNING, []],
+    ['its environment names no pane now', (r) => void (r.registry = idleNow({})), TEXT, CANNOT_MESSAGE, []],
     ['a block in the store', (r) => void (r.blocked = true), TEXT, REFUSE_WAITING, []],
     ['pane in a mode', (_r, fx) => fx.setInMode('1'), TEXT, REFUSE_IN_MODE, READ_ONLY.slice(0, 1)],
+    ['the pane is on another terminal', (_r, fx) => fx.setPane('/dev/pts/8', CLAUDE_PID), TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
+    ['the pane runs another process', (_r, fx) => fx.setPane(PTS, 999), TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
+    ['an answer that is no pane facts', (_r, fx) => fx.setPane('', 'x y'), TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
+    ['claude is stopped', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 'T' })), TEXT, REFUSE_FOREGROUND, READ_ONLY.slice(0, 1)],
+    ['claude is traced', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 't' })), TEXT, REFUSE_FOREGROUND, READ_ONLY.slice(0, 1)],
+    ['another group holds the terminal', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ tpgid: 5000 })), TEXT, REFUSE_FOREGROUND, READ_ONLY.slice(0, 1)],
+    ['claude unreadable', (r) => void delete r.procs[CLAUDE_PID], TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
+    ['no stat fields', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: undefined })), TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
     ['a half-typed draft', (_r, fx) => fx.setScreen(box('my own half-typed')), TEXT, REFUSE_DRAFT, READ_ONLY],
     ['no input box on screen', (_r, fx) => fx.setScreen(' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n'), TEXT, REFUSE_PROMPT_UNKNOWN, READ_ONLY],
-    ['vim mode', (_r, fx) => fx.setScreen(`${box()}  -- INSERT --\n`), TEXT, REFUSE_PROMPT_UNKNOWN, READ_ONLY],
     ['a leading !', () => {}, '!rm -rf x', REFUSE_BANG, []],
     ['a leading ! after spaces', () => {}, '  !ls', REFUSE_BANG, []],
     ['a carriage return', () => {}, 'one\rtwo', REFUSE_CR, []],
     ['a trailing backslash', () => {}, 'one two\\', REFUSE_BACKSLASH, []],
     ['a trailing backslash before a newline', () => {}, 'one two\\\n', REFUSE_BACKSLASH, []],
     ['a leading /', () => {}, '/compact', REFUSE_SLASH, []],
-    ['hidden characters', () => {}, 'a\u202eb', REFUSE_HIDDEN, []],
+    ['hidden characters', () => {}, 'a‮b', REFUSE_HIDDEN, []],
   ];
   for (const [name, setup, text, message, expected] of cases) {
-    const { fx, r, f } = await tmuxFollowRig();
+    const { fx, r, f, sock } = await tmuxFollowRig();
     try {
-      setup(r, fx);
+      setup(r, fx, sock);
       assert.deepEqual(await typeFollowUp(f, text, r.deps), refused(message, [REFUSE_BANG, REFUSE_CR, REFUSE_BACKSLASH, REFUSE_SLASH, REFUSE_HIDDEN].includes(message) ? 400 : 409), name);
       assert.deepEqual(fx.subs(), expected, `${name}: only reads, never a keystroke`);
     } finally {
       fx.cleanup();
     }
+  }
+});
+
+test('typeFollowUp on tmux: the pane may run a shell that runs claude, and the walk up stops at a loop', async () => {
+  const { fx, r, f } = await tmuxFollowRig();
+  try {
+    r.procs[CLAUDE_PID] = claudeProc({ ppid: 4000 });
+    r.procs[4000] = claudeProc({ ppid: 3000, exe: '/bin/bash' });
+    fx.setPane(PTS, 3000);
+    r.procs[3000] = claudeProc({ ppid: 1, exe: '/bin/bash' });
+    r.clock.on(100, () => r.transcript.add(human(TEXT)));
+    assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'ok', lines: [TYPED] }, 'the pane’s process is claude’s grandparent');
+  } finally {
+    fx.cleanup();
+  }
+  const loop = await tmuxFollowRig();
+  try {
+    loop.r.procs[CLAUDE_PID] = claudeProc({ ppid: 4000 });
+    loop.r.procs[4000] = claudeProc({ ppid: CLAUDE_PID });
+    loop.fx.setPane(PTS, 77);
+    assert.deepEqual(await typeFollowUp(loop.f, TEXT, loop.r.deps), refused(REFUSE_PANE));
+    assert.deepEqual(loop.fx.subs(), ['display-message']);
+  } finally {
+    loop.fx.cleanup();
+  }
+});
+
+test('typeFollowUp: the target is rebuilt from the environment the registry’s process has now', async () => {
+  const { fx, r, f } = await tmuxFollowRig();
+  try {
+    const sock = await tmuxSocket();
+    r.registry = idleNow({ TMUX: `${sock},77,0`, TMUX_PANE: '%5' });
+    r.clock.on(100, () => r.transcript.add(human(TEXT)));
+    assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'ok', lines: [TYPED] });
+    for (const c of fx.calls()) assert.equal(c.argv[1], sock, 'the socket of the fresh environment');
+    assert.ok(fx.calls().filter((c) => c.argv[2] !== 'load-buffer').every((c) => c.argv.includes('%5')), 'the pane of the fresh environment');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('typeFollowUp on tmux: Enter only when the box holds exactly the text and the session is still idle', async () => {
+  const cases: [string, (r: Rig, fx: FakeTmux, sock: string) => void][] = [
+    ['vim NORMAL mode: the letters were motions, the box is still empty', (_r, fx) => fx.setAfterPaste(box())],
+    ['the box holds other text', (_r, fx) => fx.setAfterPaste(box('ok, go ahead with the second'))],
+    ['a dialog replaced the box', (_r, fx) => fx.setAfterPaste(' Do you want to proceed?\n   1. Yes\n   2. No\n')],
+    ['no ❯ on screen', (_r, fx) => fx.setAfterPaste(box(TEXT).replace('❯', '>'))],
+    ['the registry says waiting by now', (r, _fx, s) => void (r.registry = (n) => idleNow({ TMUX: `${s},77,0`, TMUX_PANE: '%3' }, n === 0 ? {} : { status: 'waiting', waitingFor: 'permission prompt' }))],
+    ['the registry says busy by now', (r, _fx, s) => void (r.registry = (n) => idleNow({ TMUX: `${s},77,0`, TMUX_PANE: '%3' }, n === 0 ? {} : { status: 'busy' }))],
+    ['the registry lost it by now', (r, _fx, s) => void (r.registry = (n) => (n === 0 ? idleNow({ TMUX: `${s},77,0`, TMUX_PANE: '%3' }) : undefined))],
+    ['a block arrived meanwhile', (r, fx) => void (fx.setAfterPaste(box(TEXT)), (r.deps.blocked = () => fx.subs().includes('paste-buffer')))],
+  ];
+  for (const [name, setup] of cases) {
+    const { fx, r, f, sock } = await tmuxFollowRig();
+    try {
+      setup(r, fx, sock);
+      assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] }, name);
+      assert.deepEqual(fx.subs(), TYPING, `${name}: no Enter`);
+    } finally {
+      fx.cleanup();
+    }
+  }
+  const wrapped = await tmuxFollowRig();
+  try {
+    wrapped.fx.setAfterPaste(box(`${TEXT.slice(0, 12)}\n  ${TEXT.slice(12)}`));
+    wrapped.r.clock.on(100, () => wrapped.r.transcript.add(human(TEXT)));
+    assert.deepEqual(await typeFollowUp(wrapped.f, TEXT, wrapped.r.deps), { kind: 'ok', lines: [TYPED] }, 'a text wrapped over two lines is the same text');
+  } finally {
+    wrapped.fx.cleanup();
   }
 });
 
@@ -439,6 +529,15 @@ test('typeFollowUp refuses a desktop session, a plain terminal, two pids and a t
   } finally {
     fx.cleanup();
   }
+});
+
+test('followUpKey names the pane, not the session', async () => {
+  const sock = await tmuxSocket();
+  const env = { TMUX: `${sock},77,0`, TMUX_PANE: '%3' };
+  assert.equal(followUpKey(facts(env, { host: 'tmux' }), UID), `tmux:${sock}:%3`);
+  assert.equal(followUpKey(facts(env, { host: 'tmux', session: '0a1b2c3d-0000-4000-8000-000000000009', pid: 9 }), UID), `tmux:${sock}:%3`);
+  assert.equal(followUpKey(facts({ HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK }, { host: 'herdr' }), UID), 'herdr:maitre-other:w2:p1');
+  assert.equal(followUpKey(facts({}, { host: 'terminal' }), UID), undefined);
 });
 
 test('typeFollowUp: delivery is confirmed by the transcript, by the hook, and not by anything else', async () => {
@@ -546,86 +645,76 @@ test('typeFollowUp on tmux: a failed load or paste types nothing; a failed Enter
   }
 });
 
-const herdrFacts = (): OutsideSession => facts({ HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK }, { host: 'herdr' });
+const HERDR_ENV = { HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK } as const;
+const herdrFacts = (): OutsideSession => facts(HERDR_ENV, { host: 'herdr' });
+const herdrRig = (): Rig => rig({}, HERDR_ENV);
+type HerdrPane = { ws: string; agent: string; echo?: boolean; afterText?: string; shellPid?: number; fg?: number; screen?: string };
+const herdrState = (pane: Partial<HerdrPane> = {}) => ({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle', echo: true, ...pane } } });
+const herdrLog = (sb: { log: string }): string[][] => readFileSync(sb.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+const herdrSubs = (sb: { log: string }): string[] => herdrLog(sb).map((a) => `${a[2]} ${a[3]}`);
+const HERDR_TYPING = ['agent get', 'pane process-info', 'pane read', 'pane send-text', 'pane read'];
 
-test('typeFollowUp on herdr: agent prompt in the session the socket names, the text one argv item, never a draft read', async () => {
+test('typeFollowUp on herdr: checked, typed with send-text, read back, then Enter, all in the session the socket names', async () => {
   const sb = herdrSandbox();
   try {
-    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle' } } });
-    process.env.FAKE_HERDR_PROMPT_HOOK = '0';
-    const r = rig({});
-    const text = '-n two\nlines;';
+    sb.setState(herdrState());
+    const r = herdrRig();
+    const text = 'two\nlines;';
     r.clock.on(500, () => r.transcript.add(human(text)));
     assert.deepEqual(await typeFollowUp(herdrFacts(), text, r.deps), { kind: 'ok', lines: [TYPED] });
-    const log = readFileSync(sb.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
-    assert.deepEqual(log, [['--session', 'maitre-other', 'agent', 'prompt', 'w2:p1', text, '--wait', '--timeout', '4000']]);
+    const log = herdrLog(sb);
+    assert.ok(log.every((a) => a[0] === '--session' && a[1] === 'maitre-other'), 'every call in the pane’s own session');
+    assert.deepEqual(log.map((a) => a.slice(2)), [
+      ['agent', 'get', 'w2:p1'],
+      ['pane', 'process-info', '--pane', 'w2:p1'],
+      ['pane', 'read', 'w2:p1', '--source', 'visible', '--format', 'ansi'],
+      ['pane', 'send-text', 'w2:p1', text],
+      ['pane', 'read', 'w2:p1', '--source', 'visible', '--format', 'ansi'],
+      ['pane', 'send-keys', 'w2:p1', 'enter'],
+    ]);
   } finally {
     sb.restore();
   }
 });
 
-test('typeFollowUp on herdr: agent_blocked is a refusal, and so is anything the registry or the store says', async () => {
+test('typeFollowUp on herdr refuses, and types nothing, for each check that fails', async () => {
   const sb = herdrSandbox();
   try {
-    process.env.FAKE_HERDR_PROMPT_HOOK = '0';
-    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'blocked' } } });
-    const r = rig({});
-    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), refused(REFUSE_WAITING));
-    assert.equal(sb.calls().length, 1, 'herdr itself refused: nothing was typed');
-    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle' } } });
-    const before = sb.calls().length;
-    for (const [setup, message] of [
-      [(x: Rig) => void (x.registry = { status: 'busy', pids: 1 }), REFUSE_BUSY],
-      [(x: Rig) => void (x.registry = { status: 'waiting', waitingFor: 'input needed', pids: 1 }), REFUSE_WAITING],
-      [(x: Rig) => void (x.blocked = true), REFUSE_WAITING],
-    ] as const) {
-      const x = rig({});
-      setup(x);
-      assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, x.deps), refused(message));
+    const cases: [string, Partial<HerdrPane> | undefined, (r: Rig) => void, string, string[]][] = [
+      ['blocked', { agent: 'blocked' }, () => {}, REFUSE_WAITING, ['agent get']],
+      ['working', { agent: 'working' }, () => {}, REFUSE_BUSY, ['agent get']],
+      ['no agent', { agent: 'shell' }, () => {}, NOT_RUNNING, ['agent get', 'pane get']],
+      ['the pane runs another process', { shellPid: 999 }, (r) => void (r.procs[999] = claudeProc({ ppid: 1 })), REFUSE_PANE, ['agent get', 'pane process-info']],
+      ['the pane is on another terminal', { shellPid: 4000 }, (r) => void ((r.procs[CLAUDE_PID] = claudeProc({ ppid: 4000 })), (r.procs[4000] = claudeProc({ stdin: '/dev/pts/8' }))), REFUSE_PANE, ['agent get', 'pane process-info']],
+      ['another group in front, as herdr says', { fg: 5000 }, () => {}, REFUSE_FOREGROUND, ['agent get', 'pane process-info']],
+      ['claude stopped', undefined, (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 'T' })), REFUSE_FOREGROUND, ['agent get', 'pane process-info']],
+      ['a draft', { screen: box('half typed') }, () => {}, REFUSE_DRAFT, ['agent get', 'pane process-info', 'pane read']],
+      ['no input box', { screen: '$ \n' }, () => {}, REFUSE_PROMPT_UNKNOWN, ['agent get', 'pane process-info', 'pane read']],
+      ['the registry says busy', undefined, (r) => void (r.registry = idleNow(HERDR_ENV, { status: 'busy' })), REFUSE_BUSY, []],
+      ['a block in the store', undefined, (r) => void (r.blocked = true), REFUSE_WAITING, []],
+    ];
+    for (const [name, pane, setup, message, expected] of cases) {
+      sb.setState(herdrState(pane));
+      rmSync(sb.log, { force: true });
+      const r = herdrRig();
+      setup(r);
+      assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), refused(message), name);
+      assert.deepEqual(existsSync(sb.log) ? herdrSubs(sb) : [], expected, `${name}: reads only`);
     }
-    for (const text of ['!ls', 'a\rb', 'a\\', '/exit']) assert.equal((await typeFollowUp(herdrFacts(), text, rig({}).deps)).kind, 'refused', text);
-    assert.equal(sb.calls().length, before, 'no herdr call for any of them');
   } finally {
     sb.restore();
   }
 });
 
-function herdrThatAnswers(code: string): { restore(): void } {
-  const dir = tmp();
-  writeFileSync(join(dir, 'herdr'), `#!/bin/sh\nprintf '%s' '{"error":{"code":"${code}","message":"no"}}' >&2\nexit 1\n`, { mode: 0o755 });
-  const saved = process.env.PATH;
-  process.env.PATH = `${dir}${delimiter}${saved}`;
-  return { restore: () => void (process.env.PATH = saved) };
-}
-
-test('typeFollowUp on herdr: a timeout may have typed it, so it is checked; a missing agent is not running', async () => {
-  const late = herdrThatAnswers('timeout');
+test('typeFollowUp on herdr: Enter only when the box holds exactly the text', async () => {
+  const sb = herdrSandbox();
   try {
-    const r = rig({});
-    r.clock.on(1_000, () => r.transcript.add(human(TEXT)));
-    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), { kind: 'ok', lines: [TYPED] });
-    const r2 = rig({});
-    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r2.deps), { kind: 'ok', lines: [TYPED_UNCONFIRMED] });
+    sb.setState(herdrState({ afterText: box() }));
+    const r = herdrRig();
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] });
+    assert.deepEqual(herdrSubs(sb), HERDR_TYPING, 'no Enter');
   } finally {
-    late.restore();
-  }
-  const odd = herdrThatAnswers('a_code_nobody_measured');
-  try {
-    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, rig({}).deps), { kind: 'ok', lines: [TYPED_UNCONFIRMED] }, 'an unknown error may have come after the typing: it is checked, never called "not typed"');
-  } finally {
-    odd.restore();
-  }
-  const gone = herdrThatAnswers('pane_not_found');
-  try {
-    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, rig({}).deps), refused(NOT_RUNNING));
-  } finally {
-    gone.restore();
-  }
-  const none = herdrThatAnswers('agent_not_found');
-  try {
-    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, rig({}).deps), refused(NOT_RUNNING));
-  } finally {
-    none.restore();
+    sb.restore();
   }
 });
 

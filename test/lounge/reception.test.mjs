@@ -468,7 +468,7 @@ test("the page's copies of the follow-up and open texts are the server's own", (
   const src = ['session-decisions.ts', 'session-actions.ts', 'session-routes.ts', 'lounge-reception.ts'].map(read).join('\n');
   for (const text of SERVER_TEXT.keys()) {
     const literal = text.replace('2000', '${MAX_MESSAGE}');
-    assert.ok(src.includes(`'${text}'`) || src.includes(`\`${literal}\``), text);
+    assert.ok(src.includes(`'${text}'`) || src.includes(`"${text}"`) || src.includes(`\`${literal}\``), text);
   }
   assert.ok(src.includes('const MAX_MESSAGE = 2_000;'));
   // English is the server's text word for word; pt-BR has its own.
@@ -480,7 +480,7 @@ test("the page's copies of the follow-up and open texts are the server's own", (
   }
   // Every string the follow-up can answer with is in the map, so none reaches a pt-BR page in English.
   const actions = read('session-actions.ts');
-  const answers = [...actions.matchAll(/^export const (TYPED|TYPED_UNCONFIRMED|NOT_TYPED|NOT_SUBMITTED|REFUSE_[A-Z_]+|TWO_AT_ONCE) = '([^']+)';$/gm)].map(m => m[2]);
+  const answers = [...actions.matchAll(/^export const (TYPED|TYPED_UNCONFIRMED|NOT_TYPED|NOT_SUBMITTED[A-Z_]*|MAYBE_TYPED|NO_TRANSCRIPT|REFUSE_[A-Z_]+|TWO_AT_ONCE) = (?:'([^']+)'|"([^"]+)");$/gm)].map(m => m[2] ?? m[3]);
   assert.ok(answers.length >= 14, `found ${answers.length}`);
   for (const text of answers) assert.ok(SERVER_TEXT.has(text), `${text} is in SERVER_TEXT`);
 });

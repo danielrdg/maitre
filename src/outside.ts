@@ -39,6 +39,11 @@ export interface ProcInfo {
   cmdline: string[];
   env: Partial<Record<EnvName, string>>;
   tty: boolean;
+  // From stat and fd/0, for the follow-up's pane binding; undefined means that check refuses.
+  state?: string;
+  pgrp?: number;
+  tpgid?: number;
+  stdin?: string;
 }
 
 export interface ProcReader {
@@ -162,6 +167,8 @@ export function procReader(root = '/proc'): ProcReader {
         const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
         const start = fields[19];
         const ppid = Number(fields[1]);
+        const pgrp = Number(fields[2]);
+        const tpgid = Number(fields[5]);
         const uid = /^Uid:\s+(\d+)/m.exec(readFileSync(join(dir, 'status'), 'utf8'))?.[1];
         if (start === undefined || !DIGITS.test(start) || !Number.isSafeInteger(ppid) || uid === undefined) return undefined;
         const exe = readlinkSync(join(dir, 'exe'));
@@ -174,7 +181,12 @@ export function procReader(root = '/proc'): ProcReader {
           if (eq > 0 && (ENV_NAMES as readonly string[]).includes(k)) env[k as EnvName] = kv.slice(eq + 1);
         }
         const stdin = readlinkSync(join(dir, 'fd', '0'));
-        return { start, ppid, uid: Number(uid), exe, cmdline, env, tty: stdin.startsWith('/dev/pts/') || stdin.startsWith('/dev/tty') };
+        return {
+          start, ppid, uid: Number(uid), exe, cmdline, env, tty: stdin.startsWith('/dev/pts/') || stdin.startsWith('/dev/tty'), stdin,
+          ...(fields[0] !== undefined && fields[0] !== '' ? { state: fields[0] } : {}),
+          ...(Number.isSafeInteger(pgrp) ? { pgrp } : {}),
+          ...(Number.isSafeInteger(tpgid) ? { tpgid } : {}),
+        };
       } catch {
         return undefined;
       }

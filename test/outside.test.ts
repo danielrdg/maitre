@@ -471,7 +471,7 @@ test('defaultScanDeps: the registry and /proc roots come from the env; unset, th
   const procRoot = join(w.root, 'proc');
   const p = join(procRoot, '4242');
   mkdirSync(join(p, 'fd'), { recursive: true });
-  const fields = ['S', '77', ...Array.from({ length: 17 }, () => '0'), '555', '0', '0'];
+  const fields = ['S', '77', '88', '0', '0', '99', ...Array.from({ length: 13 }, () => '0'), '555', '0', '0'];
   writeFileSync(join(p, 'stat'), `4242 (we) ird) ${fields.join(' ')}\n`);
   writeFileSync(join(p, 'status'), 'Name:\tclaude\nUid:\t1234\t1234\t1234\t1234\nGid:\t1\n');
   writeFileSync(join(p, 'cmdline'), 'claude\0--model\0claude-x-1\0');
@@ -485,7 +485,7 @@ test('defaultScanDeps: the registry and /proc roots come from the env; unset, th
   assert.equal(d.onlyFiles, undefined, 'every registry file is read by default');
   assert.equal(d.home, w.home);
   assert.equal(d.uid, process.getuid!());
-  assert.deepEqual(d.proc.read(4242), { start: '555', ppid: 77, uid: 1234, exe: CLAUDE_EXE, cmdline: ['claude', '--model', 'claude-x-1'], env: { MAITRE_ROOM: 'r', HERDR_PANE_ID: 'p', HERDR_SOCKET_PATH: '/x/h.sock', TMUX_PANE: '%3' }, tty: true });
+  assert.deepEqual(d.proc.read(4242), { start: '555', ppid: 77, uid: 1234, exe: CLAUDE_EXE, cmdline: ['claude', '--model', 'claude-x-1'], env: { MAITRE_ROOM: 'r', HERDR_PANE_ID: 'p', HERDR_SOCKET_PATH: '/x/h.sock', TMUX_PANE: '%3' }, tty: true, stdin: '/dev/pts/9', state: 'S', pgrp: 88, tpgid: 99 });
   assert.equal(d.proc.read(4243), undefined);
   rmSync(join(p, 'fd', '0'));
   symlinkSync('pipe:[123]', join(p, 'fd', '0'));

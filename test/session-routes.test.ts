@@ -47,6 +47,8 @@ function tmp(prefix: string): string {
 }
 
 const info = (extra: Partial<ProcInfo> = {}): ProcInfo => ({ start: '100', ppid: 1, uid: UID, exe: CLAUDE_EXE, cmdline: ['claude'], env: {}, tty: true, ...extra });
+// A claude in front on its pane's terminal, as the follow-up's binding reads /proc.
+const onPane = (pid: number, env: ProcInfo['env']): ProcInfo => info({ env, stdin: '/dev/pts/7', state: 'S', pgrp: pid, tpgid: pid });
 
 interface Rig {
   port: number;
@@ -1055,7 +1057,8 @@ async function typing(opts: { session?: string; pid?: number; entry?: Partial<Pa
     followUp: { confirmMs: opts.confirmMs ?? 1_000, pollMs: 100, sleep: async () => void (await t.onSleep(t.sleeps++)) },
   });
   t.r.live(session, pid, { pid, ...opts.entry });
-  t.r.procs[pid] = info({ env: { TMUX: `${sock},77,0`, TMUX_PANE: '%3' } });
+  t.r.procs[pid] = onPane(pid, { TMUX: `${sock},77,0`, TMUX_PANE: '%3' });
+  fx.setPane('/dev/pts/7', pid);
   assert.equal((await t.r.post(body({}, session))).status, 200);
   t.r.scan();
   return t;
@@ -1079,10 +1082,11 @@ test('message types the text into the session’s own tmux pane and says the ses
     ['-S', t.sock, 'capture-pane'],
     ['-S', t.sock, 'load-buffer'],
     ['-S', t.sock, 'paste-buffer'],
+    ['-S', t.sock, 'capture-pane'],
     ['-S', t.sock, 'send-keys'],
   ]);
   assert.equal(calls[2]!.stdin, SIGN_OFF);
-  assert.deepEqual(calls[4]!.argv.slice(3), ['-t', '%3', 'Enter']);
+  assert.deepEqual(calls[5]!.argv.slice(3), ['-t', '%3', 'Enter']);
   assert.ok(!calls.some((c) => c.argv.some((a) => a.includes('go ahead'))), 'the text is in no argv');
 });
 
@@ -1168,30 +1172,46 @@ test('message: a client cannot choose the pane, the socket or the path, and a se
   assert.ok(t.fx.calls().every((c) => c.argv.includes('%3') || c.argv[2] === 'load-buffer'), 'always the registry’s pane');
 });
 
-test('message on herdr types through agent prompt in the session the socket names; a blocked agent refuses', async () => {
+test('message on herdr types with send-text in the session the socket names, then Enter; a blocked agent refuses', async () => {
   const sb = herdrSandbox();
   try {
-    process.env.FAKE_HERDR_PROMPT_HOOK = '0';
-    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle' } } });
+    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle', echo: true, shellPid: 521 } } } as never);
     const dir = tmp('mt-transcript-');
     const transcript = join(dir, 't.jsonl');
     writeFileSync(transcript, '');
-    let sleeps = 0;
-    const r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, { transcript: () => transcript, followUp: { confirmMs: 1_000, pollMs: 100, sleep: async () => void (sleeps++, appendFileSync(transcript, humanLine('hello there'))) } });
+    const r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, { transcript: () => transcript, followUp: { confirmMs: 1_000, pollMs: 100, sleep: async () => void appendFileSync(transcript, humanLine('hello there')) } });
     r.live(SESSION, 521);
-    r.procs[521] = info({ env: { HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK } });
+    r.procs[521] = onPane(521, { HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK });
     assert.equal((await r.post(body({}))).status, 200);
     r.scan();
     assert.equal(r.sessions.view(SESSION)?.outside?.message, true);
     assert.deepEqual(await messagePost(r, SESSION, { text: 'hello there' }), { status: 200, json: { kind: 'ok', lines: [TYPED] } });
     const log = readFileSync(sb.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
-    assert.deepEqual(log.at(-1)!.slice(0, 5), ['--session', 'maitre-other', 'agent', 'prompt', 'w2:p1']);
-    assert.equal(log.at(-1)![5], 'hello there');
-    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'blocked' } } });
+    const sent = log.find((a) => a[3] === 'send-text')!;
+    assert.deepEqual(sent, ['--session', 'maitre-other', 'pane', 'send-text', 'w2:p1', 'hello there']);
+    assert.deepEqual(log.at(-1), ['--session', 'maitre-other', 'pane', 'send-keys', 'w2:p1', 'enter']);
+    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'blocked', echo: true, shellPid: 521 } } } as never);
     assert.deepEqual(await messagePost(r, SESSION, { text: 'again' }), NOT_SENT(409, REFUSE_WAITING));
   } finally {
     sb.restore();
   }
+});
+
+test('message: two sessions on one pane never type into it at once', async () => {
+  const t = await typing();
+  const other = '0a1b2c3d-0000-4000-8000-000000000007';
+  t.r.live(other, 507, { pid: 507 });
+  t.r.procs[507] = onPane(507, { TMUX: `${t.sock},77,0`, TMUX_PANE: '%3' });
+  assert.equal((await t.r.post(body({}, other))).status, 200);
+  t.r.scan();
+  let release: () => void = () => {};
+  const held = new Promise<void>((ok) => (release = ok));
+  t.onSleep = () => held;
+  const first = messagePost(t.r, SESSION, { text: 'first' });
+  while (t.sleeps === 0) await new Promise((ok) => setTimeout(ok, 10));
+  assert.deepEqual(await messagePost(t.r, other, { text: 'second' }), NOT_SENT(409, TWO_AT_ONCE));
+  release();
+  assert.equal((await first).status, 200);
 });
 
 test('the message and open routes validate their input and keep the server’s browser rules', async () => {

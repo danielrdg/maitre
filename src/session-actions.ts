@@ -3,11 +3,11 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, lstatSync, openSync, readSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute } from 'node:path';
 import { cleanEnv } from './env.js';
-import { PANE_ID, SESSION_NAME, focusPaneTab, prompt, HerdrError } from './herdr.js';
+import { PANE_ID, SESSION_NAME, agentInfo, focusPaneTab, HerdrError, paneEnter, paneProcess, readPane, sendText, sessionEnv } from './herdr.js';
 import { warnOnce } from './floors.js';
 import { NO_DISPLAY, NO_TERMINAL, displayEnv, spawnDetached, terminalCommand, terminalFor, type SpawnTerminal } from './lounge-reception.js';
-import type { OutsideSession, OutsideStatus } from './outside.js';
-import { inputText, unwrapPasted } from './room-open.js';
+import type { OutsideSession, OutsideStatus, ProcInfo, ProcReader } from './outside.js';
+import { holdsTyped, inputText, unwrapPasted } from './room-open.js';
 import type { OutsideInfo } from './room-state.js';
 import { unsafeLine } from './text.js';
 
@@ -90,6 +90,12 @@ export function actionsFor(f: OutsideSession, _env: NodeJS.ProcessEnv, uid = myU
   return out;
 }
 
+// The pane a follow-up types into, as one key: two follow-ups never type into one pane at once.
+export function followUpKey(f: OutsideSession, uid = myUid()): string | undefined {
+  const t = targetOf(f, uid);
+  return t === undefined ? undefined : t.open === 'herdr' ? `herdr:${t.session}:${t.pane}` : `tmux:${t.socket}:${t.pane}`;
+}
+
 type Opened = { ok: true } | { ok: false; status: number; message: string };
 
 interface TmuxRan {
@@ -162,11 +168,14 @@ export const TYPED = 'typed into the terminal as you; the session received it';
 export const TYPED_UNCONFIRMED = 'typed into the terminal, but the session has not shown it yet; check the session';
 export const NOT_TYPED = 'could not type into the terminal';
 export const NOT_SUBMITTED = 'the text is in the terminal but Enter failed; check the session';
+export const NOT_SUBMITTED_CHECK = "the text is in the session's input box but was not submitted; check the session";
 export const REFUSE_BUSY = 'the session is busy; send it when it is idle';
 export const REFUSE_WAITING = 'the session is waiting for an answer; answer it first';
 export const REFUSE_IN_MODE = 'the terminal pane is in scroll or copy mode; leave that mode first';
 export const REFUSE_DRAFT = 'something is already typed at the session prompt; send or clear it first';
 export const REFUSE_PROMPT_UNKNOWN = 'cannot tell whether the session prompt is empty; type it in the terminal';
+export const REFUSE_PANE = 'cannot tell that the terminal pane belongs to this session; type it in the terminal';
+export const REFUSE_FOREGROUND = 'the session does not hold its terminal right now (suspended, or another program in front); check the session';
 export const REFUSE_BANG = 'a text that starts with ! runs a shell command; type it in the terminal';
 export const REFUSE_SLASH = 'a text that starts with / is a command; type it in the terminal';
 export const REFUSE_CR = 'the text holds a carriage return; remove it';
@@ -183,11 +192,23 @@ export interface TranscriptReader {
   since(path: string, from: number): string[];
 }
 
+// The registry's own entry, read now, and the process it names as /proc shows it now.
+export interface RegistryNow {
+  status: OutsideStatus | string;
+  waitingFor?: string;
+  // How many live processes hold the session id.
+  pids: number;
+  pid: number;
+  procStart: string;
+  env: OutsideSession['env'];
+}
+
 export interface FollowUpDeps {
   env?: NodeJS.ProcessEnv;
   uid?: number;
-  // The registry's own entry, read now: status and what it waits for, and how many live processes hold the id.
-  registry(): { status: OutsideStatus | string; waitingFor?: string; pids: number } | undefined;
+  registry(): RegistryNow | undefined;
+  // /proc as the pane binding reads it: no default, so a test never reads a real process by accident.
+  proc: ProcReader;
   // The store's view has a block.
   blocked(): boolean;
   transcript: TranscriptReader;
@@ -202,10 +223,8 @@ export interface FollowUpDeps {
 const CONFIRM_MS = 6_000;
 const POLL_MS = 250;
 const TRANSCRIPT_READ_MAX = 4 * 1024 * 1024;
-const VIM_MODE = /-- (INSERT|NORMAL|VISUAL)/;
-// herdr errors that come before anything is sent. Any other (its --timeout fires on a long turn, and its code was
-// not measured) may come after the typing: the text is looked for in the transcript, never called "not typed".
-const NOTHING_SENT = new Set(['bad_target']);
+const MAX_ANCESTORS = 64;
+const TTY = /^\/dev\/(pts\/\d{1,9}|tty[A-Za-z0-9]{0,16})$/;
 
 const refuse = (status: number, message: string): FollowUp => ({ kind: 'refused', status, message });
 
@@ -284,56 +303,139 @@ async function confirmed(text: string, deps: FollowUpDeps, begin: { path: string
   }
 }
 
+// The pane holds this very Claude: its terminal is the one Claude reads from, the pane's own process is Claude or
+// one of its ancestors, and Claude is in front on that terminal, not stopped. `foreground` is the pane's foreground
+// process group as the multiplexer reports it (herdr), when it does. undefined: bound; else the refusal.
+function bindingRefusal(claude: number, pane: { tty: string | undefined; pid: number; foreground?: number }, proc: ProcReader): string | undefined {
+  const c = proc.read(claude);
+  if (c?.stdin === undefined || pane.tty === undefined || !TTY.test(pane.tty) || c.stdin !== pane.tty) return REFUSE_PANE;
+  let pid = claude;
+  let info: ProcInfo | undefined = c;
+  const seen = new Set<number>();
+  for (let i = 0; pid !== pane.pid; i++) {
+    if (info === undefined || i >= MAX_ANCESTORS || pid <= 1 || seen.has(pid)) return REFUSE_PANE;
+    seen.add(pid);
+    pid = info.ppid;
+    info = proc.read(pid);
+  }
+  if (c.state === undefined || c.pgrp === undefined || c.tpgid === undefined) return REFUSE_PANE;
+  if (c.state === 'T' || c.state === 't' || c.tpgid !== c.pgrp) return REFUSE_FOREGROUND;
+  if (pane.foreground !== undefined && pane.foreground !== c.pgrp) return REFUSE_FOREGROUND;
+  return undefined;
+}
+
+// What the registry says right now, for the process the target was built from: undefined when it holds.
+function registryRefusal(reg: RegistryNow | undefined, f: OutsideSession, blocked: boolean): FollowUp | undefined {
+  if (reg === undefined) return refuse(409, NOT_RUNNING);
+  if (reg.pids !== 1) return refuse(409, CANNOT_MESSAGE);
+  if (reg.pid !== f.pid || reg.procStart !== f.procStart) return refuse(409, NOT_RUNNING);
+  if (reg.status === 'waiting' || (reg.waitingFor !== undefined && reg.waitingFor !== '') || blocked) return refuse(409, REFUSE_WAITING);
+  if (reg.status !== 'idle') return refuse(409, REFUSE_BUSY);
+  return undefined;
+}
+
+// The prompt as the pane shows it before typing: empty, or the refusal.
+function promptRefusal(screen: string): FollowUp | undefined {
+  const typed = inputText(screen);
+  if (typed === undefined) return refuse(409, REFUSE_PROMPT_UNKNOWN);
+  if (typed !== '') return refuse(409, REFUSE_DRAFT);
+  return undefined;
+}
+
+// Right before Enter: the box holds exactly the text (whitespace aside: Claude Code wraps a long one), and the
+// session is still idle with nothing to answer. A NORMAL-mode vim prompt shows no marker and eats the letters: this
+// is what catches it.
+function readyForEnter(screen: string, text: string, deps: FollowUpDeps, f: OutsideSession): boolean {
+  return screen.includes('❯') && holdsTyped(screen, text) && registryRefusal(deps.registry(), f, deps.blocked()) === undefined;
+}
+
 // Types a follow-up into the session's own pane, so it reaches Claude Code as the user's own words (a message sent
 // to the session's socket is labelled as another session's, and cannot count as consent). Only for the pane the open
 // action would take, and only when every check passes right now: nothing is sent otherwise, and Enter is pressed
 // once, never again. See docs/spikes/2026-12-03-follow-up-as-user.md for what each rule was measured against.
 export async function typeFollowUp(f: OutsideSession, text: string, deps: FollowUpDeps): Promise<FollowUp> {
-  const target = targetOf(f, deps.uid ?? myUid());
-  if (target === undefined) return refuse(409, CANNOT_MESSAGE);
+  const uid = deps.uid ?? myUid();
+  if (targetOf(f, uid) === undefined) return refuse(409, CANNOT_MESSAGE);
   const bad = textRefusal(text);
   if (bad !== undefined) return refuse(400, bad);
 
   const reg = deps.registry();
-  if (reg === undefined) return refuse(409, NOT_RUNNING);
-  if (reg.pids !== 1) return refuse(409, CANNOT_MESSAGE);
-  if (reg.status === 'waiting' || (reg.waitingFor !== undefined && reg.waitingFor !== '') || deps.blocked()) return refuse(409, REFUSE_WAITING);
-  if (reg.status !== 'idle') return refuse(409, REFUSE_BUSY);
+  const stale = registryRefusal(reg, f, deps.blocked());
+  if (stale !== undefined) return stale;
+  // The target again, from the environment of the process the registry names now.
+  const target = targetOf({ ...f, env: reg!.env }, uid);
+  if (target === undefined) return refuse(409, CANNOT_MESSAGE);
 
   const path = deps.transcript.path();
   const begin = { path, size: path !== undefined ? deps.transcript.size(path) : 0, at: (deps.now ?? Date.now)() };
+  const confirm = async (): Promise<FollowUp> => ({ kind: 'ok', lines: [(await confirmed(text, deps, begin)) ? TYPED : TYPED_UNCONFIRMED] });
 
-  if (target.open === 'herdr') {
-    // herdr itself refuses an agent that is blocked, before it sends anything.
-    try {
-      await prompt(target.pane, text, { wait: true, timeoutMs: deps.confirmMs ?? CONFIRM_MS, session: target.session });
-    } catch (err) {
-      if (!(err instanceof HerdrError)) throw err;
-      if (err.code === 'agent_blocked') return refuse(409, REFUSE_WAITING);
-      if (err.code === 'agent_not_found' || err.code === 'pane_not_found') return refuse(409, NOT_RUNNING);
-      if (NOTHING_SENT.has(err.code) || err.message.endsWith('not found on PATH')) return refuse(502, NOT_TYPED);
-    }
-    return { kind: 'ok', lines: [(await confirmed(text, deps, begin)) ? TYPED : TYPED_UNCONFIRMED] };
-  }
+  if (target.open === 'herdr') return herdrFollowUp(f, target, text, deps, confirm);
 
   const env = terminalEnv(deps.env ?? process.env);
   const { socket, pane } = target;
-  const mode = await tmuxRun(socket, ['display-message', '-p', '-t', pane, '#{pane_in_mode}'], env);
-  if (!mode.ok) return refuse(409, NOT_RUNNING);
-  if (mode.stdout.trim() !== '0') return refuse(409, REFUSE_IN_MODE);
+  const facts = await tmuxRun(socket, ['display-message', '-p', '-t', pane, '#{pane_in_mode} #{pane_tty} #{pane_pid}'], env);
+  if (!facts.ok) return refuse(409, NOT_RUNNING);
+  const [mode, tty, panePid, ...more] = facts.stdout.trim().split(' ');
+  if (more.length > 0 || panePid === undefined || !DIGITS.test(panePid)) return refuse(409, REFUSE_PANE);
+  if (mode !== '0') return refuse(409, REFUSE_IN_MODE);
+  const unbound = bindingRefusal(f.pid, { tty, pid: Number(panePid) }, deps.proc);
+  if (unbound !== undefined) return refuse(409, unbound);
   const screen = await tmuxRun(socket, ['capture-pane', '-p', '-e', '-t', pane], env);
   if (!screen.ok) return refuse(409, NOT_RUNNING);
-  const tail = screen.stdout.split('\n').filter((l) => l.trim() !== '').slice(-4);
-  // Vim mode turns typed letters into motions, and none of it was measured.
-  const typed = tail.some((l) => VIM_MODE.test(l)) ? undefined : inputText(screen.stdout);
-  if (typed === undefined) return refuse(409, REFUSE_PROMPT_UNKNOWN);
-  if (typed !== '') return refuse(409, REFUSE_DRAFT);
+  const notEmpty = promptRefusal(screen.stdout);
+  if (notEmpty !== undefined) return notEmpty;
 
   const buffer = `maitre-${randomBytes(6).toString('hex')}`;
   if (!(await tmuxRun(socket, ['load-buffer', '-b', buffer, '-'], env, text)).ok || !(await tmuxRun(socket, ['paste-buffer', '-r', '-d', '-b', buffer, '-t', pane], env)).ok) {
     await tmuxRun(socket, ['delete-buffer', '-b', buffer], env);
     return refuse(502, NOT_TYPED);
   }
+  const after = await tmuxRun(socket, ['capture-pane', '-p', '-e', '-t', pane], env);
+  if (!after.ok || !readyForEnter(after.stdout, text, deps, f)) return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
   if (!(await tmuxRun(socket, ['send-keys', '-t', pane, 'Enter'], env)).ok) return { kind: 'notSent', lines: [NOT_SUBMITTED] };
-  return { kind: 'ok', lines: [(await confirmed(text, deps, begin)) ? TYPED : TYPED_UNCONFIRMED] };
+  return confirm();
+}
+
+// herdr: the same steps as tmux, through the session the pane lives in. `pane process-info` gives the pane's
+// process and its foreground group; the terminal is read from that process's own stdin.
+async function herdrFollowUp(f: OutsideSession, target: { pane: string; session: string }, text: string, deps: FollowUpDeps, confirm: () => Promise<FollowUp>): Promise<FollowUp> {
+  const { pane, session } = target;
+  let env: NodeJS.ProcessEnv;
+  try {
+    env = sessionEnv(session, pane, 'follow-up');
+    const agent = await agentInfo(pane, env);
+    if (agent.status === 'blocked') return refuse(409, REFUSE_WAITING);
+    if (agent.status === 'working') return refuse(409, REFUSE_BUSY);
+    if (agent.status !== 'idle') return refuse(409, NOT_RUNNING);
+    const proc = await paneProcess(pane, env);
+    const unbound = bindingRefusal(f.pid, { tty: deps.proc.read(proc.shellPid)?.stdin, pid: proc.shellPid, foreground: proc.foreground }, deps.proc);
+    if (unbound !== undefined) return refuse(409, unbound);
+    const notEmpty = promptRefusal(await readPane(pane, undefined, { ansi: true, env }));
+    if (notEmpty !== undefined) return notEmpty;
+  } catch (err) {
+    if (!(err instanceof HerdrError)) throw err;
+    return refuse(409, err.code === 'pane_not_found' || err.code === 'agent_not_found' ? NOT_RUNNING : REFUSE_PROMPT_UNKNOWN);
+  }
+  try {
+    await sendText(pane, text, { env, newlines: true });
+  } catch (err) {
+    if (!(err instanceof HerdrError)) throw err;
+    if (err.code === 'pane_not_found' || err.code === 'agent_not_found') return refuse(409, NOT_RUNNING);
+    if (err.code === 'bad_text' || (err.code === 'exec_failed' && !err.timedOut)) return refuse(502, NOT_TYPED);
+  }
+  let screen: string;
+  try {
+    screen = await readPane(pane, undefined, { ansi: true, env });
+  } catch {
+    return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
+  }
+  if (!readyForEnter(screen, text, deps, f)) return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
+  try {
+    await paneEnter(pane, env);
+  } catch (err) {
+    if (!(err instanceof HerdrError)) throw err;
+    if (err.code === 'exec_failed' && !err.timedOut) return { kind: 'notSent', lines: [NOT_SUBMITTED] };
+  }
+  return confirm();
 }

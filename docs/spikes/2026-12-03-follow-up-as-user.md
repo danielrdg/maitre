@@ -131,3 +131,19 @@ Do not type while `busy`, even though it would queue: the user may be about to a
 - `$XDG_RUNTIME_DIR/maitre-fu-fb5639ac/` (plugin, logs, start scripts) and the pointer file `$XDG_RUNTIME_DIR/maitre-fu-current`; both go away on logout.
 - Scratchpad dirs under `/tmp/claude-<uid>/s/` created by the throwaway sessions; a persisted WebFetch result in this session's tool-results folder.
 - Removed: all three throwaway `claude` processes (killed by pid, or `/exit`), the private tmux server (exits with its only pane; `tmux -S … ls` says "no server running"), herdr session `maitre-verify-f4ba91` (`herdr session list` shows only `default`, `maitre`, `maitre-spike-b`; no process with that name in `ps`).
+
+## Addendum: does herdr name a pane's process? (03-12-2026)
+
+Measured read-only on a throwaway herdr 0.8.2 session `maitre-verify-<rand>` (server under `env -i`, two workspaces running a plain shell, no `claude`), deleted afterwards (`herdr session list` showed only `default`, `maitre`, `maitre-spike-b`; no process left with its name). Outputs trimmed; host, user and paths replaced.
+
+- `herdr pane get <pane>`, `herdr pane list`: `pane_id`, `tab_id`, `workspace_id`, `terminal_id`, `cwd`, `foreground_cwd`, `terminal_title`, `agent_status`, `scroll`. **No pid, no tty.**
+- `herdr agent list`: `{"agents":[]}` for shell panes; no pid either.
+- `herdr pane process-info --pane <pane>`: **yes.**
+  ```
+  {"process_info":{"foreground_process_group_id":<n>,"foreground_processes":[{"argv":["sleep","301"],"name":"sleep","pid":<n>,...}],"pane_id":"w2:p1","shell_pid":<m>}}
+  ```
+  With `exec sleep 300` in the pane, `shell_pid` and the foreground group were both the sleep's pid (n=1); with a child `sleep 301`, `shell_pid` was the shell and the foreground group the sleep's (n=1). `ps` agreed on pid, pgid and tpgid. The tty is not in the reply, but `readlink /proc/<shell_pid>/fd/0` gave the pane's `/dev/pts/<n>`, and the foreground process's `stat` had `tpgid == pgrp`.
+- Caveat: `foreground_processes[].name`/`argv` were stale once (a running `od` was listed as `/bin/bash`, n=1), while the pids were right. maître uses only the pids.
+- `pane send-text <pane> $'ab\ncd'`, then `pane send-keys <pane> enter`, then `pane send-text <pane> -x`, read by `dd` on a raw tty: bytes `a b \n c d \r - x` (n=1). So send-text passes LF as LF (the byte tmux `paste-buffer -r` sends, which Claude Code takes as a new line), `enter` is a CR, and a leading `-` is literal. Texts `-h`, `--help`, `--`, `-` also arrived literally (n=4). None of this was run against a real Claude.
+
+Verdict: herdr keeps the follow-up, with the same binding as tmux: `shell_pid` must be claude's pid or an ancestor, its stdin tty claude's own, and the foreground group claude's process group. A leading `-` stays refused on herdr until it is measured against a real Claude.

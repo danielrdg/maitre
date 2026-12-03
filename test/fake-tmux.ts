@@ -18,7 +18,12 @@ export interface FakeTmux {
   subs(): string[];
   setScreen(screen: string): void;
   setInMode(v: string): void;
+  // What display-message reports as the pane's terminal and process.
+  setPane(tty: string, pid: number | string): void;
+  // What the pane shows once the text is pasted, instead of the text in the input box.
+  setAfterPaste(screen: string): void;
   failOn(...subs: string[]): void;
+  hangOn(...subs: string[]): void;
   cleanup(): void;
 }
 
@@ -37,7 +42,13 @@ export function fakeTmux(): FakeTmux {
     subs: () => calls().map((c) => c.argv[2]!),
     setScreen: (s) => writeFileSync(join(dir, 'screen'), s),
     setInMode: (v) => writeFileSync(join(dir, 'in-mode'), `${v}\n`),
+    setPane: (tty, pid) => {
+      writeFileSync(join(dir, 'tty'), tty);
+      writeFileSync(join(dir, 'pane-pid'), String(pid));
+    },
+    setAfterPaste: (s) => writeFileSync(join(dir, 'after-paste'), s),
     failOn: (...subs) => writeFileSync(join(dir, 'fail'), subs.join('\n')),
+    hangOn: (...subs) => writeFileSync(join(dir, 'hang'), subs.join('\n')),
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
 }

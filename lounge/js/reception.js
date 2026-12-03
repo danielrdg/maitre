@@ -141,7 +141,6 @@ export const SERVER_TEXT = new Map([
   ['not running', 'session.notRunning'],
   ['cannot open this session from the lounge', 'session.cannotOpen'],
   ['cannot message this session from the lounge', 'session.cannotMessage'],
-  ['answer the prompt first', 'session.promptFirst'],
   ['could not start a terminal', 'session.noTerminalStart'],
   ['the request must be an empty JSON object', 'session.emptyObject'],
   ['no display; run maitre in a terminal', 'session.noDisplay'],
@@ -151,30 +150,25 @@ export const SERVER_TEXT = new Map([
   ['the text must be a non-empty string', 'session.textEmpty'],
   ['the text is too long (at most 2000 characters)', 'session.textTooLong'],
   ['the text holds hidden or control characters; type it in the tab', 'session.textHidden'],
+  ['typed into the terminal as you; the session received it', 'session.typed'],
+  ['typed into the terminal, but the session has not shown it yet; check the session', 'session.typedUnconfirmed'],
+  ['could not type into the terminal', 'session.notTyped'],
+  ['the text is in the terminal but Enter failed; check the session', 'session.notSubmitted'],
+  ['the session is busy; send it when it is idle', 'session.refuseBusy'],
+  ['the session is waiting for an answer; answer it first', 'session.refuseWaiting'],
+  ['the terminal pane is in scroll or copy mode; leave that mode first', 'session.refuseInMode'],
+  ['something is already typed at the session prompt; send or clear it first', 'session.refuseDraft'],
+  ['cannot tell whether the session prompt is empty; type it in the terminal', 'session.refuseUnknownPrompt'],
+  ['a text that starts with ! runs a shell command; type it in the terminal', 'session.refuseBang'],
+  ['a text that starts with / is a command; type it in the terminal', 'session.refuseSlash'],
+  ['the text holds a carriage return; remove it', 'session.refuseCr'],
+  ['a text that ends with a backslash would not be sent; remove it', 'session.refuseBackslash'],
+  ['the text holds hidden or control characters; type it in the terminal', 'session.refuseHidden'],
+  ['a message is already on its way to this session', 'session.twoAtOnce'],
 ]);
-// The follow-up's own lines: a sent line may end with the hold note, and a refusal carries a reason.
-export const PEER = { sent: 'sent as a message from another session', mayHold: '; it may be held for approval', notDelivered: 'not delivered: ' };
-export const WHY = new Map([
-  ['its socket is not one maître can trust', 'session.whyUntrusted'],
-  ['timed out', 'session.whyTimedOut'],
-  ['closed before the line was written', 'session.whyClosed'],
-]);
-const WHY_CONNECT = /^could not connect or write \((E[A-Z0-9]{2,20}|error)\)$/;
 
 export function said(lang, line) {
-  if (SERVER_TEXT.has(line)) return t(SERVER_TEXT.get(line), lang);
-  if (line.startsWith(PEER.sent)) {
-    const rest = line.slice(PEER.sent.length);
-    if (rest === '') return t('session.peerSent', lang);
-    if (rest === PEER.mayHold) return t('session.peerSent', lang) + t('session.peerMayHold', lang);
-  }
-  if (line.startsWith(PEER.notDelivered)) {
-    const why = line.slice(PEER.notDelivered.length);
-    const code = WHY_CONNECT.exec(why);
-    if (WHY.has(why)) return `${t('session.notDelivered', lang)}: ${t(WHY.get(why), lang)}`;
-    if (code) return `${t('session.notDelivered', lang)}: ${t('session.whyConnect', lang, { code: code[1] })}`;
-  }
-  return line;
+  return SERVER_TEXT.has(line) ? t(SERVER_TEXT.get(line), lang) : line;
 }
 
 // A session's prompt, answered like a room's block: a 409 is "moved", and the reply may say the session has not

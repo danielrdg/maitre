@@ -920,7 +920,7 @@ test('the open button and the follow-up field appear only when the server offers
   assert.ok(!buttons(none.root).some(n => n.textContent === t('panel.openTerminal')), 'no open set');
   const noneConvo = sessionRoot(undefined, { host: 'herdr' }, { onSessionMessage: () => {}, conversation: convo() });
   assert.ok(walkNodes(noneConvo.root).every(n => n.tag !== 'textarea'), 'no message set');
-  const m = panelModel(sessionAgent(undefined, { host: 'tmux', open: 'tmux', message: true, mayHold: true }));
+  const m = panelModel(sessionAgent(undefined, { host: 'tmux', open: 'tmux', message: true }));
   assert.equal(m.open, 'tmux');
   assert.equal(m.followUp, true);
   assert.equal('open' in panelModel(sessionAgent(undefined, {})), false);
@@ -938,7 +938,8 @@ test('the open button and the follow-up field appear only when the server offers
   assert.ok(walkNodes(root).every(n => n.tag !== 'textarea'), 'the follow-up field is on the conversation tab');
   renderPanel(root, m, () => {}, { ...opts, conversation: convo() });
   const text = textOf(root);
-  assert.ok(text.includes(t('panel.peerNote')) && text.includes(t('panel.mayHold')));
+  assert.ok(text.includes(t('panel.typedNote')));
+  assert.equal(t('panel.typedNote'), 'Arrives as if you typed it in the terminal');
   const field = walkNodes(root).find(n => n.tag === 'textarea');
   field.value = ' hello ';
   walkNodes(root).find(n => n.className === 'send').listeners.click();
@@ -947,7 +948,7 @@ test('the open button and the follow-up field appear only when the server offers
 
   const plain = clickDoc();
   renderPanel(plain, panelModel(sessionAgent(undefined, { message: true })), () => {}, { onSessionMessage: () => {}, conversation: convo() });
-  assert.ok(!textOf(plain).includes(t('panel.mayHold')));
+  assert.ok(!textOf(plain).includes('held for approval'), 'no hold note: the text is typed, not queued as a peer message');
   const noHandler = clickDoc();
   renderPanel(noHandler, m, () => {}, { conversation: convo() });
   assert.ok(walkNodes(noHandler).every(n => n.tag !== 'textarea') && !buttons(noHandler).some(n => n.textContent === t('panel.openTerminal')));
@@ -1096,16 +1097,17 @@ test('a session conversation tab shows its turns, with a tool step as a muted li
 
 test('the follow-up field is at the foot of a session conversation, with its note, and gone from the details', () => {
   const m = panelModel(sessionAgent(undefined, { message: true, mayHold: true }));
+  assert.equal('mayHold' in m, false);
   const sent = [];
   const details = clickDoc();
   renderPanel(details, m, () => {}, { onSessionMessage: x => sent.push(x), conversation: convo({ tab: 'details' }) });
   assert.ok(walkNodes(details).every(n => n.tag !== 'textarea'));
-  assert.equal(textOf(details).includes(t('panel.peerNote')), false);
+  assert.equal(textOf(details).includes(t('panel.typedNote')), false);
   const root = clickDoc();
   renderPanel(root, m, () => {}, { onSessionMessage: x => sent.push(x), conversation: convo({ turns: [{ who: 'user', text: 'hi' }] }) });
   const box = convoBox(root);
   assert.equal(box.children.at(-1).className.includes('follow-box'), true, 'the last thing in the tab');
-  assert.ok(textOf(box.children.at(-1)).includes(t('panel.peerNote')) && textOf(box.children.at(-1)).includes(t('panel.mayHold')));
+  assert.ok(textOf(box.children.at(-1)).includes(t('panel.typedNote')));
   const field = walkNodes(root).find(n => n.tag === 'textarea');
   field.value = ' hello ';
   walkNodes(root).find(n => n.className === 'send').listeners.click();
@@ -1113,6 +1115,21 @@ test('the follow-up field is at the foot of a session conversation, with its not
   const gated = clickDoc();
   renderPanel(gated, panelModel(sessionAgent(undefined, { message: false })), () => {}, { onSessionMessage: () => {}, conversation: convo() });
   assert.ok(walkNodes(gated).every(n => n.tag !== 'textarea'), 'followUp gates it');
+});
+
+test('a desktop session has no follow-up field: its conversation tab ends with the note to answer in the app', () => {
+  for (const lang of ['en', 'pt-BR']) {
+    const m = panelModel(sessionAgent(undefined, { host: 'desktop' }), lang);
+    assert.equal(m.followUp, false);
+    const root = clickDoc();
+    renderPanel(root, m, () => {}, { onSessionMessage: () => {}, conversation: convo({ turns: [{ who: 'user', text: 'hi' }] }), lang });
+    assert.ok(walkNodes(root).every(n => n.tag !== 'textarea'), 'no field');
+    const foot = convoBox(root).children.at(-1);
+    assert.ok(textOf(foot).includes(t('panel.appNote', lang)), lang);
+  }
+  const tmuxWithout = clickDoc();
+  renderPanel(tmuxWithout, panelModel(sessionAgent(undefined, { host: 'tmux' })), () => {}, { onSessionMessage: () => {}, conversation: convo() });
+  assert.equal(textOf(tmuxWithout).includes(t('panel.appNote')), false, 'the app note is the desktop app’s alone');
 });
 
 test('a pending session prompt is pinned in the conversation tab, above the message field, with its buttons', () => {

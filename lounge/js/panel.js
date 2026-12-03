@@ -216,7 +216,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     ...(outside ? {
       outside: true, followUp: outside.message === true && hasSid,
       ...(hasSid ? { session: info.session } : {}),
-      ...(outside.open && hasSid ? { open: outside.open } : {}), ...(outside.mayHold === true ? { mayHold: true } : {}),
+      ...(outside.open && hasSid ? { open: outside.open } : {}), ...(outside.host === 'desktop' ? { inApp: true } : {}),
       ...(outsideNoteOf(outside, lang) ? { outsideNote: outsideNoteOf(outside, lang) } : {}),
     } : {}),
     ...waitLine(agent, info, lang),
@@ -416,7 +416,7 @@ export function renderPanel(root, model, onAnswer, {
     if (answerNote?.lines.length && !state) pinned.push(fillLines(doc, el(doc, 'div', answerNote.failed ? 'termerr' : 'woke'), answerNote.lines));
     const follow = session && model.followUp && onSessionMessage
       ? followUp(doc, lang, model, { onSessionMessage, state: sessionMessageState, text: messageDraft, onDraft: onMessageDraft })
-      : null;
+      : session && model.inApp ? { node: el(doc, 'div', 'note', t('panel.appNote', lang)), refocus: () => {} } : null;
     const shown = conversationView(doc, lang, convo, { running: model.terminal === true, session, pinned, follow: follow?.node });
     top.append(shown.node);
     turnLists.set(root, { figure, list: shown.list });
@@ -577,12 +577,11 @@ function conversationView(doc, lang, convo, { running, session = false, pinned =
   return { node: box, list, refocus };
 }
 
-// The message field of a session's panel: it reaches the session as a message from another session, so the panel says so
-// (and that the session may hold it). Enter sends, Shift+Enter starts a new line; the typed text outlives a re-render.
+// The message field of a session's panel: the server types the text into the session's own terminal, so it arrives as
+// the user's. Enter sends, Shift+Enter starts a new line; the typed text outlives a re-render.
 function followUp(doc, lang, model, { onSessionMessage, state, text, onDraft }) {
   const box = el(doc, 'div', 'follow-box');
-  box.append(el(doc, 'div', 'lbl', t('panel.peerNote', lang)));
-  if (model.mayHold) box.append(el(doc, 'div', 'note', t('panel.mayHold', lang)));
+  box.append(el(doc, 'div', 'lbl', t('panel.typedNote', lang)));
   const locked = state != null && (state.phase === 'busy' || (state.phase === 'ok' && state.needsYou === true));
   const form = el(doc, 'div', 'other msg');
   const input = el(doc, 'textarea', 'follow');

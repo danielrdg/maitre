@@ -7,7 +7,6 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { type ChildProcess, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { connect } from 'node:net';
 import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -417,37 +416,18 @@ describe('maître with a real throwaway claude', { skip }, () => {
       first = eventsOf(session).length;
     });
 
-    test('a follow-up through the messaging socket reaches the session', { timeout: 330_000 }, async () => {
+    test('a follow-up is refused for a session that has no pane, and nothing reaches it', { timeout: 330_000 }, async () => {
       await until('the registry to show the session idle', 60_000, () => rig.sessions.facts(session)?.status === 'idle', () => stream.dump());
       const facts = rig.sessions.facts(session)!;
-      note(`registry: host=${facts.host} entrypoint=${facts.entrypoint} status=${facts.status} socket=${facts.messagingSocket === undefined ? 'none' : 'yes'}`);
+      note(`registry: host=${facts.host} entrypoint=${facts.entrypoint} status=${facts.status}`);
+      const mark = eventsOf(session).length;
 
       const reply = await call(`/api/sessions/${session}/message`, { text: 'Reply with the single word PLUM.' });
       note(`message reply: ${JSON.stringify(reply)}`);
-      assert.equal(reply.json.kind, 'ok');
-      await until('a Stop whose last_message has PLUM', 60_000, () => eventsOf(session).slice(first).some((l) => l.event === 'Stop' && l.last_message?.includes('PLUM') === true), () => stream.dump());
-
-      await until('the registry to show the session idle again', 60_000, () => rig.sessions.facts(session)?.status === 'idle');
-      const socket = rig.sessions.facts(session)!.messagingSocket;
-      assert.ok(socket, 'the registry names a messaging socket');
-      const mark = eventsOf(session).length;
-      const bytes = await new Promise<string>((resolve, reject) => {
-        const got: Buffer[] = [];
-        const sock = connect(socket);
-        const done = (): void => {
-          sock.destroy();
-          resolve(Buffer.concat(got).toString('utf8'));
-        };
-        sock.on('data', (c) => got.push(c));
-        sock.once('error', reject);
-        sock.once('connect', () => {
-          sock.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: 'Reply with the single word PLUM.' } })}\n`);
-          setTimeout(done, 1_000);
-        });
-      });
-      note(`socket reply bytes within 1 s: ${bytes === '' ? '(none)' : JSON.stringify(bytes)}`);
-      const ran = await until('the direct line to start a turn', 60_000, () => eventsOf(session).slice(mark).some((l) => l.event === 'Stop'), () => stream.dump()).then(() => true, () => false);
-      note(`the direct line started a turn: ${ran}; events after it: ${eventsOf(session).slice(mark).map((l) => l.event).join(',') || '(none)'}; registry status: ${rig.sessions.facts(session)?.status}`);
+      assert.equal(reply.status, 409);
+      assert.equal(reply.json.message, 'cannot message this session from the lounge');
+      await sleep(5_000);
+      assert.equal(eventsOf(session).slice(mark).some((l) => l.event === 'UserPromptSubmit'), false);
     });
   });
 

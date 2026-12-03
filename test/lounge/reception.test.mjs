@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sendRequest, sendAnswer, sendMessage, sendSessionAnswer, openSession, sendSessionMessage, fetchConversation, fetchSessionConversation, answerTimeout, MESSAGE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, SERVER_TEXT, PEER, WHY, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
+import { sendRequest, sendAnswer, sendMessage, sendSessionAnswer, openSession, sendSessionMessage, fetchConversation, fetchSessionConversation, answerTimeout, MESSAGE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, SERVER_TEXT, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
 import { t } from '../../lounge/js/i18n.js';
 
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -446,8 +446,8 @@ test('openSession and sendSessionMessage post to their routes and map errors', a
   assert.deepEqual(await openSession('s1', fakeFetch({ ok: false, status: 500, json: async () => { throw new SyntaxError('x'); } })), { ok: false, message: t('reception.badReply', 'en', { status: 500 }) });
   assert.deepEqual(await openSession('s1', fakeFetch(json(200, { kind: 'nope' }))), { ok: false, message: t('reception.badReply', 'en', { status: 200 }) });
 
-  const msg = fakeFetch(json(200, { kind: 'ok', lines: ['sent as a message from another session'] }));
-  assert.deepEqual(await sendSessionMessage('s 1', 'hi', msg), { kind: 'ok', lines: ['sent as a message from another session'] });
+  const msg = fakeFetch(json(200, { kind: 'ok', lines: ['typed into the terminal as you; the session received it'] }));
+  assert.deepEqual(await sendSessionMessage('s 1', 'hi', msg), { kind: 'ok', lines: ['typed into the terminal as you; the session received it'] });
   assert.equal(msg.calls[0].url, 'api/sessions/s%201/message');
   assert.deepEqual(JSON.parse(msg.calls[0].init.body), { text: 'hi' });
   assert.deepEqual(await sendSessionMessage('s1', 'hi', fakeFetch(json(409, { kind: 'error', message: 'not running' }))), { kind: 'notSent', lines: ['not running'] });
@@ -471,34 +471,30 @@ test("the page's copies of the follow-up and open texts are the server's own", (
     assert.ok(src.includes(`'${text}'`) || src.includes(`\`${literal}\``), text);
   }
   assert.ok(src.includes('const MAX_MESSAGE = 2_000;'));
-  assert.ok(src.includes(`export const PEER_SENT = '${PEER.sent}'`));
-  assert.ok(src.includes(`export const PEER_MAY_HOLD = '${PEER.mayHold}'`));
-  assert.ok(src.includes('export const NOT_DELIVERED = \'not delivered\'') && PEER.notDelivered === 'not delivered: ');
-  assert.ok(src.includes('`${NOT_DELIVERED}: ${sent.why}`'));
-  for (const why of WHY.keys()) assert.ok(src.includes(`why: '${why}'`), why);
-  assert.ok(src.includes("whyOf('could not connect or write', err)"));
   // English is the server's text word for word; pt-BR has its own.
   const keys = [...SERVER_TEXT.entries()].map(([text, key]) => [key, text]);
-  keys.push(['session.peerSent', PEER.sent], ['session.peerMayHold', PEER.mayHold], ['session.notDelivered', 'not delivered'], ...[...WHY.entries()].map(([text, key]) => [key, text]));
   for (const [key, text] of keys) {
     assert.equal(t(key, 'en'), text, key);
     assert.notEqual(t(key, 'pt-BR'), key, `${key} has a pt-BR entry`);
     assert.notEqual(t(key, 'pt-BR'), text, `${key} is translated`);
   }
-  assert.equal(t('session.whyConnect', 'en', { code: 'ECONNREFUSED' }), 'could not connect or write (ECONNREFUSED)');
-  assert.ok(t('session.whyConnect', 'pt-BR', { code: 'X' }).includes('(X)'));
+  // Every string the follow-up can answer with is in the map, so none reaches a pt-BR page in English.
+  const actions = read('session-actions.ts');
+  const answers = [...actions.matchAll(/^export const (TYPED|TYPED_UNCONFIRMED|NOT_TYPED|NOT_SUBMITTED|REFUSE_[A-Z_]+|TWO_AT_ONCE) = '([^']+)';$/gm)].map(m => m[2]);
+  assert.ok(answers.length >= 14, `found ${answers.length}`);
+  for (const text of answers) assert.ok(SERVER_TEXT.has(text), `${text} is in SERVER_TEXT`);
 });
 
 test('a session follow-up and open say the server\'s lines in the page\'s language, and leave other text alone', async () => {
   const ok = lines => fakeFetch(json(200, { kind: 'ok', lines }));
-  const sent = 'sent as a message from another session';
-  assert.deepEqual((await sendSessionMessage('s', 'hi', ok([sent]), 'pt-BR')).lines, [t('session.peerSent', 'pt-BR')]);
-  assert.deepEqual((await sendSessionMessage('s', 'hi', ok([sent + '; it may be held for approval']), 'pt-BR')).lines, [t('session.peerSent', 'pt-BR') + t('session.peerMayHold', 'pt-BR')]);
-  assert.deepEqual((await sendSessionMessage('s', 'hi', ok([sent]), 'en')).lines, [sent]);
+  const typed = 'typed into the terminal as you; the session received it';
+  assert.deepEqual((await sendSessionMessage('s', 'hi', ok([typed]), 'pt-BR')).lines, [t('session.typed', 'pt-BR')]);
+  assert.deepEqual((await sendSessionMessage('s', 'hi', ok([typed]), 'en')).lines, [typed]);
+  const unconfirmed = 'typed into the terminal, but the session has not shown it yet; check the session';
+  assert.deepEqual((await sendSessionMessage('s', 'hi', ok([unconfirmed]), 'pt-BR')).lines, [t('session.typedUnconfirmed', 'pt-BR')]);
   const notSent = lines => fakeFetch(json(200, { kind: 'notSent', lines }));
-  for (const [why, key] of WHY) assert.deepEqual((await sendSessionMessage('s', 'hi', notSent([`not delivered: ${why}`]), 'pt-BR')).lines, [`${t('session.notDelivered', 'pt-BR')}: ${t(key, 'pt-BR')}`]);
-  assert.deepEqual((await sendSessionMessage('s', 'hi', notSent(['not delivered: could not connect or write (ECONNREFUSED)']), 'pt-BR')).lines, [`${t('session.notDelivered', 'pt-BR')}: ${t('session.whyConnect', 'pt-BR', { code: 'ECONNREFUSED' })}`]);
-  assert.deepEqual((await sendSessionMessage('s', 'hi', notSent(['not delivered: something new']), 'pt-BR')).lines, ['not delivered: something new'], 'an unknown reason is shown as sent');
+  assert.deepEqual((await sendSessionMessage('s', 'hi', notSent(['the text is in the terminal but Enter failed; check the session']), 'pt-BR')).lines, [t('session.notSubmitted', 'pt-BR')]);
+  assert.deepEqual((await sendSessionMessage('s', 'hi', notSent(['something new']), 'pt-BR')).lines, ['something new'], 'an unknown line is shown as sent');
   for (const [text, key] of SERVER_TEXT) {
     const m = await sendSessionMessage('s', 'hi', fakeFetch(json(409, { kind: 'error', message: text })), 'pt-BR');
     assert.deepEqual(m, { kind: 'notSent', lines: [t(key, 'pt-BR')] }, text);

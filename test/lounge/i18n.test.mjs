@@ -68,6 +68,12 @@ test('the lift buttons and the facade name the roof and the lobby with the same 
   }
 });
 
+test('the peer-socket strings are gone', () => {
+  for (const lang of ['en', 'pt-BR']) {
+    for (const k of ['panel.peerNote', 'panel.mayHold', 'session.peerSent', 'session.peerMayHold', 'session.notDelivered', 'session.whyUntrusted', 'session.whyTimedOut', 'session.whyClosed', 'session.whyConnect']) assert.equal(k in STRINGS[lang], false, `${lang} ${k}`);
+  }
+});
+
 test('the en and pt-BR tables have the same keys', () => {
   assert.deepEqual(Object.keys(STRINGS['pt-BR']).sort(), Object.keys(STRINGS.en).sort());
 });
@@ -89,7 +95,7 @@ test('the answer strings exist and are translated in both languages', () => {
 test('the session strings exist in both languages and pt-BR is translated', () => {
   const keys = [
     'panel.noPlugin', 'panel.outdated', 'panel.answerInSession', 'panel.appNote', 'panel.terminalNote', 'panel.waitsPermission', 'panel.waitsQuestion',
-    'panel.denyReason', 'panel.peerNote', 'panel.mayHold', 'panel.checkSession', 'panel.followPlaceholder', 'panel.inputCutSession',
+    'panel.denyReason', 'panel.typedNote', 'panel.checkSession', 'panel.followPlaceholder', 'panel.inputCutSession',
     'session.moved', 'session.notPicked', 'session.approveInSession', 'session.answerInSession', 'session.answered',
   ];
   for (const k of keys) {

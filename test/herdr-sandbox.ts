@@ -50,7 +50,8 @@ export function herdrSandbox(): HerdrSandbox {
   for (const k of ['LC_ALL', 'LC_MESSAGES', 'LANG']) delete process.env[k];
   const vars = { FAKE_HERDR_LOG: log, FAKE_HERDR_STATE: stateFile, MAITRE_HOME: home, MAITRE_HERDR_SESSION: 'maitre-test' };
   Object.assign(process.env, vars, { PATH: `${bin}${delimiter}${saved.PATH}` });
-  const env: NodeJS.ProcessEnv = { ...vars, PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
+  // A spawned lounge scans Claude Code's session registry: never the machine's own.
+  const env: NodeJS.ProcessEnv = { ...vars, CLAUDE_CONFIG_DIR: join(dir, 'claude-config'), PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
   return {
     dir,
     home,

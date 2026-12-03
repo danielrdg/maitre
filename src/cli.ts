@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { VERSION } from './version.js';
 import { EventTail } from './event-tail.js';
-import { LiveRooms, liveRoutes } from './live-api.js';
+import { LiveRooms, forTicks, liveRoutes } from './live-api.js';
 import { startTicks, type Ticks } from './lounge-ticks.js';
 import { blockNotifier, type BlockNotifier } from './notify.js';
 import { ReceptionQueue, receptionRoutes } from './lounge-reception.js';
@@ -15,11 +15,16 @@ import { configPath, loadConfig, saveConfig } from './config.js';
 import { maitreHome, roomSlug } from './paths.js';
 import { readIndex, scanProjects, writeIndex } from './projects.js';
 import { closeRoom, formatDecisions, janitorTick } from './janitor.js';
+import { defaultScanDeps, scanOutside } from './outside.js';
 import { reserve } from './queue.js';
 import { deliverToRoom, describeDelivery, describeOpen, listRoomRows, openRoom, type RoomRow } from './room-open.js';
 import { attach, runReception, startMaitre } from './reception.js';
 import { parseSetupArgs, runSetup, type SetupOptions } from './setup.js';
 import { recordRoomExit, reservedFlag, runRoom } from './room-run.js';
+import { pruneSessions, replaySessions } from './session-files.js';
+import { interactive, sessionRoutes } from './session-routes.js';
+import { LiveSessions } from './sessions.js';
+import { warnOnce } from './floors.js';
 import { wakeRoom } from './wake.js';
 import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './router.js';
 import { loadTable } from './routing-table.js';
@@ -383,6 +388,9 @@ async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-sen
 }
 
 const STOP_WAIT_MS = 60_000;
+// The registry is read every 5 s; session folders older than 24 h are pruned every hour.
+const SESSION_SCAN_MS = 5_000;
+const SESSION_PRUNE_MS = 3_600_000;
 
 export async function runHistoryImport(run: () => Promise<unknown>, err: (line: string) => void = (l) => console.error(l)): Promise<number> {
   try {
@@ -577,11 +585,51 @@ export async function main(argv: string[]): Promise<void> {
   const rooms = live ? new LiveRooms() : undefined;
   const tickets = new TicketStore();
   const reception = rooms && receptionRoutes({ queue: new ReceptionQueue(), env: process.env, floorsChanged: () => rooms.refresh() });
-  const server = await startLoungeServer({ root, port: args.port, token, tickets, routes: rooms && liveRoutes(rooms, { tickets, reception }) });
+  const scanDeps = defaultScanDeps(process.env);
+  const sessions =
+    rooms &&
+    new LiveSessions(process.env, { isRoomSession: (s) => rooms.knowsSession(s), interactive: (s) => interactive(s, scanDeps) });
+  const hookRoutes = rooms && sessions && sessionRoutes({ sessions, env: process.env, scan: scanDeps, isRoomSession: (s) => rooms.knowsSession(s) });
+  const loungeRoutes = rooms && liveRoutes(rooms, { tickets, reception });
+  const server = await startLoungeServer({
+    root,
+    port: args.port,
+    token,
+    tickets,
+    routes: loungeRoutes && ((req, res, url, auth) => hookRoutes?.(req, res, url, auth) === true || loungeRoutes(req, res, url, auth)),
+  });
   if (live) claimLounge(server.port);
   const tail = rooms && new EventTail(join(maitreHome(), 'state'), (line) => rooms.apply(line));
   // The first scan is synchronous: existing rooms are replayed before the URL is printed.
   tail?.start();
+  // Nothing awaits from here to the first scan: no request is served between the replay and the routes being live.
+  // Rooms come first, so knowsSession already holds their sessions when the replay judges each session's lines.
+  let scanTimer: NodeJS.Timeout | undefined;
+  let pruneTimer: NodeJS.Timeout | undefined;
+  if (rooms && sessions) {
+    replaySessions(process.env, (line) => sessions.apply(line, { replay: true }));
+    rooms.attach(sessions);
+    const scan = (): void => {
+      try {
+        sessions.scanned(scanOutside(process.env, scanDeps));
+      } catch (err) {
+        warnOnce(`session scan: ${(err as Error).message.split('\n')[0]}`);
+      }
+    };
+    const prune = (): void => {
+      try {
+        pruneSessions(process.env, (s) => sessions.live(s), Date.now());
+      } catch (err) {
+        warnOnce(`session prune: ${(err as Error).message.split('\n')[0]}`);
+      }
+    };
+    scan();
+    prune();
+    scanTimer = setInterval(scan, SESSION_SCAN_MS);
+    scanTimer.unref();
+    pruneTimer = setInterval(prune, SESSION_PRUNE_MS);
+    pruneTimer.unref();
+  }
   const unwatch = rooms?.watch();
   let ticks: Ticks | undefined;
   let notes: BlockNotifier | undefined;
@@ -596,6 +644,8 @@ export async function main(argv: string[]): Promise<void> {
       // Not forever: a tick stuck on a call that never returns must not keep the service from stopping.
       await Promise.race([Promise.all([ticks?.stop(), notes?.idle()]), new Promise((r) => setTimeout(r, STOP_WAIT_MS).unref())]);
       unwatch?.();
+      clearInterval(scanTimer);
+      clearInterval(pruneTimer);
       tail?.stop();
       if (live) releaseLounge();
       await server.close();
@@ -619,7 +669,9 @@ export async function main(argv: string[]): Promise<void> {
     const t = startTicks(process.env, { after: () => rooms.refresh() });
     ticks = t;
     // After the replay above, so only changes from here on wake the doorman.
-    rooms.on((room) => t.roomUpdate(room));
+    rooms.on((room) => {
+      if (forTicks(room)) t.roomUpdate(room);
+    });
     // The lounge has no page for one room: its button opens the lounge.
     notes = blockNotifier(process.env, {
       open: (denv) => {

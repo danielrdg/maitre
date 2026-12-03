@@ -58,6 +58,12 @@ export interface HookLine {
   prompt?: string;
   transcript?: string;
   synthetic?: boolean;
+  // Session hook only (the plugin): the session's folder and permission mode, the host that started it, and
+  // on a PermissionRequest the id the lounge issued for its prompt.
+  cwd?: string;
+  permission_mode?: string;
+  entrypoint?: string;
+  prompt_id?: string;
   // Written by a Claude that does not descend from the room's `maitre room run` (MAITRE_RUN_PID): a session the
   // room's env leaked into, such as one of Claude Code's background sessions.
   outside?: true;

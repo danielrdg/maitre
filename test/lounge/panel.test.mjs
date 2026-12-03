@@ -77,6 +77,8 @@ function clickDoc() {
       setAttribute(k, v) { n.attrs[k] = v; },
       addEventListener(type, fn) { n.listeners[type] = fn; },
       remove() {},
+      classes: new Set(),
+      classList: { toggle(c, on) { if (on) n.classes.add(c); else n.classes.delete(c); }, contains: c => n.classes.has(c) },
     };
     return n;
   };
@@ -901,21 +903,23 @@ test('a coarse block shows Waiting on a permission prompt', () => {
   assert.ok(textOf(root).includes(t('panel.answerInSession')));
 });
 
-test('a session panel has no terminal, wake, conversation or hand-run parts', () => {
+test('a session panel has no terminal, wake or hand-run parts, but it has the conversation tab', () => {
   for (const block of [undefined, sessionPermission()]) {
     const m = panelModel(sessionAgent(block, { host: 'herdr', open: 'herdr', message: true }));
-    for (const k of ['room', 'terminal', 'wake', 'conversation', 'handRun', 'guest']) assert.equal(k in m, false, k);
+    for (const k of ['room', 'terminal', 'wake', 'handRun', 'guest']) assert.equal(k in m, false, k);
+    assert.equal(m.conversation, true);
     assert.equal(m.session, 's1');
-    const { root } = sessionRoot(block, { host: 'herdr' }, { onTerminal: async () => null, onWake: async () => null, conversation: convo() });
-    assert.deepEqual(tabButtons(root), []);
+    const { root } = sessionRoot(block, { host: 'herdr' }, { onTerminal: async () => null, onWake: async () => null, conversation: convo({ tab: 'details' }) });
+    assert.deepEqual(tabButtons(root).map(b => b.textContent), [t('panel.tabDetails'), t('panel.tabConversation')]);
     assert.ok(!buttons(root).some(n => n.textContent === t('panel.wake')));
   }
 });
 
 test('the open button and the follow-up field appear only when the server offers them', async () => {
-  const none = sessionRoot(undefined, { host: 'herdr' }, { onOpenSession: async () => null, onSessionMessage: () => {} });
+  const none = sessionRoot(undefined, { host: 'herdr' }, { onOpenSession: async () => null, onSessionMessage: () => {}, conversation: convo({ tab: 'details' }) });
   assert.ok(!buttons(none.root).some(n => n.textContent === t('panel.openTerminal')), 'no open set');
-  assert.ok(walkNodes(none.root).every(n => n.tag !== 'textarea'), 'no message set');
+  const noneConvo = sessionRoot(undefined, { host: 'herdr' }, { onSessionMessage: () => {}, conversation: convo() });
+  assert.ok(walkNodes(noneConvo.root).every(n => n.tag !== 'textarea'), 'no message set');
   const m = panelModel(sessionAgent(undefined, { host: 'tmux', open: 'tmux', message: true, mayHold: true }));
   assert.equal(m.open, 'tmux');
   assert.equal(m.followUp, true);
@@ -924,12 +928,15 @@ test('the open button and the follow-up field appear only when the server offers
 
   const opened = [], sent = [];
   const root = clickDoc();
-  renderPanel(root, m, () => {}, { onOpenSession: () => { opened.push(1); return null; }, onSessionMessage: text => sent.push(text), openError: 'not running' });
+  const opts = { onOpenSession: () => { opened.push(1); return null; }, onSessionMessage: text => sent.push(text), openError: 'not running' };
+  renderPanel(root, m, () => {}, { ...opts, conversation: convo({ tab: 'details' }) });
   const btn = buttons(root).find(n => n.textContent === t('panel.openTerminal'));
   assert.ok(btn);
   assert.ok(textOf(root).includes(t('panel.terminalFailed', 'en', { message: 'not running' })));
   btn.listeners.click();
   assert.equal(opened.length, 1);
+  assert.ok(walkNodes(root).every(n => n.tag !== 'textarea'), 'the follow-up field is on the conversation tab');
+  renderPanel(root, m, () => {}, { ...opts, conversation: convo() });
   const text = textOf(root);
   assert.ok(text.includes(t('panel.peerNote')) && text.includes(t('panel.mayHold')));
   const field = walkNodes(root).find(n => n.tag === 'textarea');
@@ -939,10 +946,10 @@ test('the open button and the follow-up field appear only when the server offers
   assert.equal(field.disabled, true, 'no second send while it goes');
 
   const plain = clickDoc();
-  renderPanel(plain, panelModel(sessionAgent(undefined, { message: true })), () => {}, { onSessionMessage: () => {} });
+  renderPanel(plain, panelModel(sessionAgent(undefined, { message: true })), () => {}, { onSessionMessage: () => {}, conversation: convo() });
   assert.ok(!textOf(plain).includes(t('panel.mayHold')));
   const noHandler = clickDoc();
-  renderPanel(noHandler, m, () => {});
+  renderPanel(noHandler, m, () => {}, { conversation: convo() });
   assert.ok(walkNodes(noHandler).every(n => n.tag !== 'textarea') && !buttons(noHandler).some(n => n.textContent === t('panel.openTerminal')));
 });
 
@@ -950,7 +957,7 @@ test('the follow-up field is locked while it goes, shows the server lines, and k
   const m = panelModel(sessionAgent(undefined, { message: true }));
   for (const [state, locked] of [[{ key: 'm1', phase: 'busy', lines: [] }, true], [{ key: 'm1', phase: 'ok', lines: ['sent as a message'], needsYou: true }, true], [{ key: 'm1', phase: 'ok', lines: ['sent as a message'] }, false], [{ key: 'm1', phase: 'notSent', lines: ['refused'] }, false]]) {
     const root = clickDoc();
-    renderPanel(root, m, () => {}, { onSessionMessage: () => {}, sessionMessageState: state, messageDraft: 'typed', onMessageDraft: () => {} });
+    renderPanel(root, m, () => {}, { onSessionMessage: () => {}, sessionMessageState: state, messageDraft: 'typed', onMessageDraft: () => {}, conversation: convo() });
     const field = walkNodes(root).find(n => n.tag === 'textarea');
     assert.equal(field.disabled, locked, state.phase);
     assert.equal(field.value, 'typed');
@@ -958,7 +965,7 @@ test('the follow-up field is locked while it goes, shows the server lines, and k
   }
   const drafts = [];
   const root = clickDoc();
-  renderPanel(root, m, () => {}, { onSessionMessage: () => {}, messageDraft: '', onMessageDraft: d => drafts.push(d) });
+  renderPanel(root, m, () => {}, { onSessionMessage: () => {}, messageDraft: '', onMessageDraft: d => drafts.push(d), conversation: convo() });
   const field = walkNodes(root).find(n => n.tag === 'textarea');
   field.value = 'abc';
   field.listeners.input();
@@ -1023,6 +1030,7 @@ test('a session figure without a string session id offers nothing to post: read-
     assert.equal(m.block.note, t('panel.answerInSession'));
     assert.equal('open' in m, false);
     assert.equal(m.followUp, false);
+    assert.equal('conversation' in m, false, `${String(session)}: no id, no route to read`);
     assert.equal('session' in m, false, String(session));
   }
   assert.equal(panelModel(sessionAgent(sessionPermission())).block.live, true);
@@ -1042,4 +1050,171 @@ test("the page's hidden-character rule is stricter than the server's and never o
   const joined = q('👨‍👩');
   assert.equal(answerOptions(joined).kind, 'question', 'the server allows a joiner between two emoji');
   assert.equal(sessionOptions(joined).kind, 'none', 'the page reads it as hidden: read-only');
+});
+
+// --- the conversation drawer, for sessions and rooms
+
+const drawerOf = root => root.classes.has('drawer');
+const convoBox = root => walkNodes(root).find(n => /\bconvo\b/.test(n.className));
+
+test('the drawer class is on the panel while the conversation tab is open, for a session and for a room', () => {
+  for (const [name, model, extra] of [['session', panelModel(sessionAgent(undefined, { message: true })), {}], ['room', panelModel(liveAgent('api')), { onTerminal: async () => null }]]) {
+    const root = clickDoc();
+    renderPanel(root, model, () => {}, { ...extra, conversation: convo({ tab: 'details' }) });
+    assert.equal(drawerOf(root), false, `${name}: details`);
+    renderPanel(root, model, () => {}, { ...extra, conversation: convo() });
+    assert.equal(drawerOf(root), true, `${name}: conversation`);
+    renderPanel(root, model, () => {}, { ...extra, conversation: convo({ tab: 'details' }) });
+    assert.equal(drawerOf(root), false, `${name}: back to the details`);
+    renderPanel(root, model, () => {}, extra);
+    assert.equal(drawerOf(root), false, `${name}: no tabs at all`);
+  }
+});
+
+test('a session conversation tab shows its turns, with a tool step as a muted line prefixed with an arrow', () => {
+  const root = clickDoc();
+  const turns = [
+    { who: 'user', text: 'fix <img src=x onerror=alert(1)>' },
+    { who: 'assistant', text: 'reading' },
+    { who: 'tool', text: 'Read /w/api/a.ts' },
+    { who: 'tool', text: 'Bash <b>ls</b>' },
+    { who: 'assistant', text: 'done' },
+  ];
+  renderPanel(root, panelModel(sessionAgent(undefined, { message: true })), () => {}, { onSessionMessage: () => {}, conversation: convo({ turns }) });
+  const rows = walkNodes(root).filter(n => /\bturn\b/.test(n.className));
+  assert.deepEqual(rows.map(r => r.className.split(' ')[1]), ['user', 'assistant', 'tool', 'tool', 'assistant']);
+  assert.equal(rows[2].textContent, '↳ Read /w/api/a.ts');
+  assert.equal(rows[3].textContent, '↳ Bash <b>ls</b>');
+  assert.equal(rows[3].children.length, 0, 'one text node, no markup');
+  assert.ok(textOf(rows[0]).includes(t('convo.you')) && textOf(rows[1]).includes(t('convo.room')));
+  assert.equal(textOf(root).includes(t('panel.doing')), false, 'the details are on the other tab');
+  const empty = clickDoc();
+  renderPanel(empty, panelModel(sessionAgent(undefined, {})), () => {}, { conversation: convo({ turns: [] }) });
+  assert.ok(textOf(empty).includes(t('convo.emptySession')));
+  assert.equal(textOf(empty).includes(t('convo.empty')), false);
+});
+
+test('the follow-up field is at the foot of a session conversation, with its note, and gone from the details', () => {
+  const m = panelModel(sessionAgent(undefined, { message: true, mayHold: true }));
+  const sent = [];
+  const details = clickDoc();
+  renderPanel(details, m, () => {}, { onSessionMessage: x => sent.push(x), conversation: convo({ tab: 'details' }) });
+  assert.ok(walkNodes(details).every(n => n.tag !== 'textarea'));
+  assert.equal(textOf(details).includes(t('panel.peerNote')), false);
+  const root = clickDoc();
+  renderPanel(root, m, () => {}, { onSessionMessage: x => sent.push(x), conversation: convo({ turns: [{ who: 'user', text: 'hi' }] }) });
+  const box = convoBox(root);
+  assert.equal(box.children.at(-1).className.includes('follow-box'), true, 'the last thing in the tab');
+  assert.ok(textOf(box.children.at(-1)).includes(t('panel.peerNote')) && textOf(box.children.at(-1)).includes(t('panel.mayHold')));
+  const field = walkNodes(root).find(n => n.tag === 'textarea');
+  field.value = ' hello ';
+  walkNodes(root).find(n => n.className === 'send').listeners.click();
+  assert.deepEqual(sent, ['hello']);
+  const gated = clickDoc();
+  renderPanel(gated, panelModel(sessionAgent(undefined, { message: false })), () => {}, { onSessionMessage: () => {}, conversation: convo() });
+  assert.ok(walkNodes(gated).every(n => n.tag !== 'textarea'), 'followUp gates it');
+});
+
+test('a pending session prompt is pinned in the conversation tab, above the message field, with its buttons', () => {
+  const sent = [];
+  const root = clickDoc();
+  renderPanel(root, panelModel(sessionAgent(sessionPermission(), { message: true })), () => {}, {
+    onSessionAnswer: b => sent.push(b), onSessionMessage: () => {}, conversation: convo({ turns: [{ who: 'user', text: 'hi' }] }),
+  });
+  const box = convoBox(root);
+  const kinds = box.children.map(c => (/\bturns\b/.test(c.className) ? 'turns' : /\bstuck\b/.test(c.className) ? 'prompt' : /follow-box/.test(c.className) ? 'follow' : c.className));
+  assert.deepEqual(kinds, ['turns', 'prompt', 'follow']);
+  const prompt = box.children[1];
+  assert.ok(textOf(prompt).includes('ls -la'), 'the whole input');
+  assert.deepEqual(answerButtons(prompt).map(buttonText), ['Yes, this time', 'No']);
+  answerButtons(prompt)[1].listeners.click();
+  assert.deepEqual(sent, [{ prompt: 'p1', choice: 'no' }]);
+});
+
+test('a read-only session prompt and a room prompt are pinned in the conversation tab too', () => {
+  const ro = clickDoc();
+  renderPanel(ro, panelModel(sessionAgent(sessionPermission({ tool: 'ExitPlanMode' }), { message: true })), () => {}, { onSessionAnswer: () => {}, onSessionMessage: () => {}, conversation: convo() });
+  assert.ok(convoBox(ro).children.some(c => /\bstuck\b/.test(c.className) && textOf(c).includes(t('panel.answerInSession'))));
+  const room = clickDoc();
+  const a = liveAgent('api', { state: 'blocked' });
+  a.info.block = { kind: 'permission', tool: 'Bash', detail: 'ls', toolUseId: 'tu1', input: 'ls' };
+  const sent = [];
+  renderPanel(room, panelModel(a), () => {}, { onTerminal: async () => null, onRoomAnswer: b => sent.push(b), conversation: convo() });
+  const kinds = convoBox(room).children.map(c => (/\bturns\b/.test(c.className) ? 'turns' : /\bstuck\b/.test(c.className) ? 'prompt' : /\bmsg\b/.test(c.className) ? 'form' : c.className));
+  assert.deepEqual(kinds, ['turns', 'prompt', 'form']);
+  const prompt = convoBox(room).children[1];
+  answerButtons(prompt)[0].listeners.click();
+  assert.deepEqual(sent, [{ toolUseId: 'tu1', choice: 'yes-once' }]);
+  const idle = clickDoc();
+  renderPanel(idle, panelModel(liveAgent('api')), () => {}, { onTerminal: async () => null, conversation: convo() });
+  assert.ok(convoBox(idle).children.every(c => !/\bstuck\b/.test(c.className)), 'no prompt, no card');
+});
+
+test('the swap guard also holds a pinned prompt: a click within 800 ms of a newer prompt is ignored', () => {
+  const root = clickDoc();
+  const sent = [];
+  let at = 10_000;
+  const draw = block => renderPanel(root, panelModel(sessionAgent(block)), () => assert.fail('the demo answer'), { onSessionAnswer: b => sent.push(b), now: () => at, conversation: convo() });
+  draw(sessionPermission());
+  at += 100;
+  draw(sessionPermission({ promptId: 'p2', input: 'rm -rf build' }));
+  const card = () => convoBox(root).children.find(c => /\bstuck\b/.test(c.className));
+  at += 799;
+  answerButtons(card())[0].listeners.click();
+  assert.deepEqual(sent, [], 'too soon after the swap');
+  at += 1;
+  answerButtons(card())[0].listeners.click();
+  assert.deepEqual(sent, [{ prompt: 'p2', choice: 'yes-once' }]);
+});
+
+test('a re-render of the conversation tab keeps the caret where it was: the reason field or the message field', () => {
+  const opts = { onSessionAnswer: () => {}, onSessionMessage: () => {}, conversation: convo() };
+  const model = panelModel(sessionAgent(sessionPermission(), { message: true }));
+  const root = clickDoc();
+  const doc = root.ownerDocument;
+  renderPanel(root, model, () => {}, opts);
+  const reason = walkNodes(root).find(n => n.tag === 'input' && n.className === 'reason');
+  reason.focus();
+  reason.selectionStart = 1;
+  reason.selectionEnd = 2;
+  renderPanel(root, model, () => {}, opts);
+  const reason2 = walkNodes(root).find(n => n.tag === 'input' && n.className === 'reason');
+  assert.equal(doc.activeElement, reason2, 'the reason field, not the message field');
+  const field = walkNodes(root).find(n => n.tag === 'textarea');
+  field.focus();
+  field.selectionStart = 0;
+  field.selectionEnd = 0;
+  renderPanel(root, model, () => {}, opts);
+  assert.equal(doc.activeElement, walkNodes(root).find(n => n.tag === 'textarea'));
+});
+
+test('the turns list of one session does not hand its scroll position to another', () => {
+  const root = clickDoc();
+  const create = root.ownerDocument.createElement;
+  root.ownerDocument.createElement = tag => Object.assign(create(tag), { scrollHeight: 1000, clientHeight: 100, scrollTop: 0 });
+  const turns = Array.from({ length: 3 }, (_, i) => ({ who: 'user', text: `t${i}` }));
+  const a = panelModel(sessionAgent(undefined, { message: true }));
+  const b = panelModel({ ...sessionAgent(undefined, { message: true }), id: '@s2', info: { ...sessionAgent(undefined, { message: true }).info, session: 's2' } });
+  renderPanel(root, a, () => {}, { conversation: convo({ turns }) });
+  const list = walkNodes(root).find(n => /\bturns\b/.test(n.className));
+  assert.equal(list.scrollTop, 1000, 'a first view starts at the newest');
+  list.scrollTop = 300;
+  renderPanel(root, a, () => {}, { conversation: convo({ turns }) });
+  assert.equal(walkNodes(root).find(n => /\bturns\b/.test(n.className)).scrollTop, 300, 'the same session keeps its place');
+  renderPanel(root, b, () => {}, { conversation: convo({ turns }) });
+  const second = walkNodes(root).find(n => /\bturns\b/.test(n.className));
+  assert.equal(second.scrollTop, 1000, 'another session starts at its newest');
+});
+
+test('the drawer, the sans-serif reading text and the tool lines are styled', () => {
+  const css = readFileSync(new URL('../../lounge/style.css', import.meta.url), 'utf8');
+  assert.match(css, /\.panel\.drawer\s*\{[^}]*width:\s*max\(38%, min\(380px, 100%\)\)/);
+  assert.match(css, /\.panel\.drawer\s*\{[^}]*top:\s*0[^}]*bottom:\s*0/);
+  assert.match(css, /--font-read:[^;]*sans-serif/);
+  for (const sel of ['.panel .turn .say', '.panel .reply', '.panel li']) {
+    const rule = new RegExp(`${sel.replace(/\./g, '\\.')}[^{]*\\{[^}]*font:[^}]*var\\(--font-read\\)`);
+    assert.match(css, rule, sel);
+  }
+  assert.match(css, /\.panel \.turn\.tool[^{]*\{[^}]*monospace/);
+  assert.doesNotMatch(css, /font:[^;}]*\b1[0-4]px\b[^;}]*var\(--font-read\)/, 'never under 15 px');
 });

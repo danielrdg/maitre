@@ -97,3 +97,13 @@ test('the session strings exist in both languages and pt-BR is translated', () =
     assert.notEqual(STRINGS['pt-BR'][k], STRINGS.en[k], `${k} is translated`);
   }
 });
+
+test('the session conversation strings exist in both languages and are translated', () => {
+  for (const k of ['convo.emptySession']) {
+    for (const lang of ['en', 'pt-BR']) {
+      assert.equal(typeof STRINGS[lang][k], 'string', `${lang} ${k}`);
+      assert.ok(STRINGS[lang][k].trim().length > 0, `${lang} ${k}`);
+    }
+    assert.notEqual(t(k, 'pt-BR'), t(k, 'en'), `${k} is translated`);
+  }
+});

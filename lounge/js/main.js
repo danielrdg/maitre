@@ -17,7 +17,7 @@ import { defaultView } from './building.js';
 import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs, canvasClicked, roofScroll } from './views.js';
 import { STEP, makeRngs, createWorld, stepWorld, ringNow, demoActions, onScreen } from './sim.js';
 import { createLiveCast, createBell, titleFor, LiveSource, singleRoom } from './live.js';
-import { receptionSession, openTerminal, openSession, wakeRoom, sendAnswer, sendSessionAnswer, answerTimeout, sendMessage, sendSessionMessage, fetchConversation, oneWakeAtATime, loungePlacement } from './reception.js';
+import { receptionSession, openTerminal, openSession, wakeRoom, sendAnswer, sendSessionAnswer, answerTimeout, sendMessage, sendSessionMessage, fetchConversation, fetchSessionConversation, oneWakeAtATime, loungePlacement } from './reception.js';
 import { conversationFeed } from './conversation.js';
 import { saveFloorTheme, themeSwitch, withSavedTheme } from './floors-api.js';
 import { answerStates } from './answer-state.js';
@@ -504,7 +504,7 @@ export function boot(doc = document) {
   // ({ agent, text }). A message's answer state outlives a closed panel, like an answer's.
   let tab = 'details', message = null, messageSeq = 0;
   const convo = conversationFeed({
-    load: a => fetchConversation(a.id, undefined, lang),
+    load: a => (a.info.outside ? (hasSession(a) ? fetchSessionConversation(a.info.session, undefined, lang) : Promise.resolve({ ok: true, turns: [] })) : fetchConversation(a.id, undefined, lang)),
     onChange: a => { if (panelFor === a && tab === 'conversation') openPanel(a); },
   });
   const messages = answerStates({
@@ -517,7 +517,7 @@ export function boot(doc = document) {
   const sessionMessages = answerStates({
     send: (a, body) => (hasSession(a) ? sendSessionMessage(a.info.session, body.text, undefined, lang) : Promise.resolve({ kind: 'notSent', lines: [tr('session.answerInSession')] })),
     onChange: a => { if (panelFor === a) openPanel(a); },
-    onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (followDraft?.agent === a) followDraft = null; } },
+    onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (followDraft?.agent === a) followDraft = null; if (tab === 'conversation' && panelFor === a) convo.want(a); } },
   });
   function sendSessionMessageFor(a, text) {
     const s = sessionMessages.get(a);
@@ -531,7 +531,7 @@ export function boot(doc = document) {
   }
   function closePanel() {
     panel.style.display = 'none'; panelFor = null; termError = null; woke = null; draft = null; answers.closed();
-    tab = 'details'; message = null; followDraft = null; convo.stop();
+    tab = 'details'; message = null; followDraft = null; convo.stop(); panel.classList.remove('drawer');
   }
   async function wakeFor(a) {
     const r = await wakes.run(a, lang);
@@ -550,9 +550,15 @@ export function boot(doc = document) {
     return r.ok ? null : r.message;
   }
   function openPanel(a) {
-    if (panelFor !== a) { tab = 'details'; message = null; followDraft = null; convo.stop(); }
+    const switched = panelFor !== a;
+    if (switched) { message = null; followDraft = null; convo.stop(); }
     panelFor = a;
     const model = panelModel(a, lang);
+    // The open drawer follows a click on another figure that has a conversation; any other figure opens on its details.
+    if (switched) {
+      tab = tab === 'conversation' && model.conversation ? 'conversation' : 'details';
+      if (tab === 'conversation') convo.want(a);
+    }
     const key = model.block?.live ? model.block.key : undefined;
     answers.shown(a, key);
     if (draft?.agent === a && draft.key !== key) draft = null;

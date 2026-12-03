@@ -211,7 +211,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     ...usageFor(info, lang, now),
     // The server finds a room's tab by its record: a room run by hand has none, and opens in its own terminal.
     ...(room === undefined ? {} : parked ? { wake: true, room } : registered ? { terminal: true, room } : { room, ...(b || !placed ? {} : { handRun: t('panel.handRunIdle', lang) }) }),
-    ...(registered ? { conversation: true } : {}),
+    ...(registered || (outside && hasSid) ? { conversation: true } : {}),
     ...(guest && !b ? { guest: t('panel.guestIdle', lang) } : {}),
     ...(outside ? {
       outside: true, followUp: outside.message === true && hasSid,
@@ -333,11 +333,13 @@ function noticeBox(doc, lang, n) {
 // and answerNote ({ lines, failed }, shown once its block is gone) are kept by the caller, since a room event
 // re-renders the panel. Phases: busy, ok and moved keep the buttons
 // disabled, notSent re-enables them.
-// conversation ({ tab, onTab, turns, error, text, onDraft, onMessage, state }) gives a live room its tabs: the
-// details, and its last turns with a message field. turns null: still loading.
+// conversation ({ tab, onTab, turns, error, text, onDraft, onMessage, state }) gives a live room, or a session, its tabs: the
+// details, and its last turns. With the conversation tab open the panel is a drawer (the class `drawer`), and the figure's
+// pending prompt is pinned above the message field. turns null: still loading.
 // A session's figure (model.outside) takes onSessionAnswer and sessionAnswerState in place of the room's pair, and
 // answers, drafts and notes work the same. onOpenSession opens its pane (openError: the last failure). onSessionMessage
-// sends the follow-up field's text; sessionMessageState is its answer state, messageDraft/onMessageDraft the typed text.
+// sends the follow-up field's text, which sits at the foot of the conversation tab; sessionMessageState is its answer
+// state, messageDraft/onMessageDraft the typed text.
 export function renderPanel(root, model, onAnswer, {
   lang = 'en', portrait = null, onClose = null, onTerminal = null, terminalError = null, onWake = null, waking = false, wakeResult = null,
   onRoomAnswer = null, answerState = null, draft = null, onDraft = null, answerNote = null, conversation = null,
@@ -349,13 +351,37 @@ export function renderPanel(root, model, onAnswer, {
   const active = doc.activeElement;
   const typing = !!active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && !!root.contains?.(active);
   const typingIn = typing ? active.className : '';
+  const typingTag = typing ? active.tagName : '';
   const caret = typing && Number.isInteger(active.selectionStart) ? [active.selectionStart, active.selectionEnd ?? active.selectionStart] : null;
   // The turns stay where the user scrolled them, unless they were at the newest one.
+  const figure = model.room ?? model.session;
   const before = turnLists.get(root);
-  const scroll = before !== undefined && before.room === model.room && typeof before.list.scrollTop === 'number'
+  const scroll = before !== undefined && before.figure === figure && typeof before.list.scrollTop === 'number'
     ? (before.list.scrollHeight - before.list.scrollTop - before.list.clientHeight < 24 ? 'end' : before.list.scrollTop) : 'end';
   turnLists.delete(root);
   root.replaceChildren();
+
+  const session = model.outside === true;
+  const answerFn = session ? onSessionAnswer : onRoomAnswer;
+  const answerNow = session ? sessionAnswerState : answerState;
+  const liveBlockShown = model.block?.live && answerFn;
+  const state = liveBlockShown && answerNow?.key === model.block.key ? answerNow : null;
+  // A newer prompt draws its buttons where the older one's were: a click meant for those must not answer it.
+  const shownKey = session && model.block?.live ? model.block.key : undefined;
+  const seen = sessionKeys.get(root);
+  const keyAt = seen !== undefined && seen.session === model.session ? (seen.key === shownKey ? seen.at : now()) : -Infinity;
+  sessionKeys.set(root, { session: model.session, key: shownKey, at: keyAt });
+  const settling = () => session && now() - keyAt < SWAP_MS;
+  // The card of the figure's pending prompt, the same in the details and in the conversation: { node, refocus }.
+  const promptCard = () => {
+    const b = model.block;
+    if (b?.readOnly) return { node: readOnlyBlock(doc, b, lang), refocus: null };
+    if (!b?.live) return null;
+    if (!liveBlockShown) {
+      return { node: readOnlyBlock(doc, { ...b, questions: [], reason: b.input ?? b.question, note: t(session ? 'panel.answerInSession' : 'panel.answerInTerminal', lang) }, lang), refocus: null };
+    }
+    return answerBlock(doc, b, lang, answerFn, state, draft?.key === b.key ? draft : null, onDraft, settling);
+  };
 
   const close = el(doc, 'button', 'x', '×');
   close.title = t('panel.close', lang);
@@ -375,16 +401,32 @@ export function renderPanel(root, model, onAnswer, {
   const list = el(doc, 'ul');
   for (const s of model.steps) list.append(el(doc, 'li', null, s));
 
-  root.append(close, head);
-  const convo = conversation && model.room && model.conversation ? conversation : null;
-  if (convo) root.append(tabRow(doc, lang, convo, !!model.block));
-  if (convo?.tab === 'conversation') {
-    const shown = conversationView(doc, lang, convo, model.terminal === true);
-    root.append(shown.node);
-    turnLists.set(root, { room: model.room, list: shown.list });
+  const convo = conversation && model.conversation ? conversation : null;
+  // The open conversation is a full-height drawer: its parts sit in one column, so the turns take what the card and the field leave.
+  const drawer = convo?.tab === 'conversation';
+  root.classList?.toggle('drawer', drawer);
+  const top = drawer ? el(doc, 'div', 'drawerbody') : root;
+  if (drawer) root.append(top);
+  top.append(close, head);
+  if (convo) top.append(tabRow(doc, lang, convo, !!model.block));
+  if (drawer) {
+    const pinned = [];
+    const card = promptCard();
+    if (card) pinned.push(card.node);
+    if (answerNote?.lines.length && !state) pinned.push(fillLines(doc, el(doc, 'div', answerNote.failed ? 'termerr' : 'woke'), answerNote.lines));
+    const follow = session && model.followUp && onSessionMessage
+      ? followUp(doc, lang, model, { onSessionMessage, state: sessionMessageState, text: messageDraft, onDraft: onMessageDraft })
+      : null;
+    const shown = conversationView(doc, lang, convo, { running: model.terminal === true, session, pinned, follow: follow?.node });
+    top.append(shown.node);
+    turnLists.set(root, { figure, list: shown.list });
     if (typeof shown.list.scrollHeight === 'number') shown.list.scrollTop = scroll === 'end' ? shown.list.scrollHeight : scroll;
-    if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, convo.state?.open === true));
-    if (typing) shown.refocus(caret);
+    if (model.terminal && onTerminal) top.append(terminalRow(doc, lang, onTerminal, terminalError, convo.state?.open === true));
+    // Two fields can hold the caret, the prompt's and the message's: the one that had it gets it back.
+    if (typing) {
+      if (typingTag === 'TEXTAREA') (follow ?? shown).refocus(caret);
+      else if (card?.refocus && (!session || typingIn === 'reason')) card.refocus(caret);
+    }
     return;
   }
   if (model.wait) root.append(el(doc, 'div', 'wait', model.wait));
@@ -396,26 +438,8 @@ export function renderPanel(root, model, onAnswer, {
   );
   if (model.reply) root.append(el(doc, 'div', 'lbl', t('panel.lastReply', lang)), el(doc, 'div', 'reply', model.reply));
   if (model.usage != null) root.append(el(doc, 'div', 'lbl', model.usageLabel), el(doc, 'div', null, model.usage));
-  const session = model.outside === true;
-  const answerFn = session ? onSessionAnswer : onRoomAnswer;
-  const answerNow = session ? sessionAnswerState : answerState;
-  const liveBlockShown = model.block?.live && answerFn;
-  const state = liveBlockShown && answerNow?.key === model.block.key ? answerNow : null;
-  // A newer prompt draws its buttons where the older one's were: a click meant for those must not answer it.
-  const shownKey = session && model.block?.live ? model.block.key : undefined;
-  const seen = sessionKeys.get(root);
-  const keyAt = seen !== undefined && seen.session === model.session ? (seen.key === shownKey ? seen.at : now()) : -Infinity;
-  sessionKeys.set(root, { session: model.session, key: shownKey, at: keyAt });
-  const settling = () => session && now() - keyAt < SWAP_MS;
   if (session && model.outsideNote && model.outsideNote !== model.block?.note) root.append(el(doc, 'div', 'note', model.outsideNote));
   if (session && model.open && onOpenSession) root.append(terminalRow(doc, lang, onOpenSession, openError));
-  // The follow-up field closes a session's panel, whichever way the block above it ended.
-  const tail = () => {
-    if (!session || !model.followUp || !onSessionMessage) return;
-    const shown = followUp(doc, lang, model, { onSessionMessage, state: sessionMessageState, text: messageDraft, onDraft: onMessageDraft });
-    root.append(shown.node);
-    if (typing && typingIn === 'follow') shown.refocus(caret);
-  };
   if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, state?.open === true));
   if (model.handRun) root.append(el(doc, 'div', 'note', model.handRun));
   if (model.guest) root.append(el(doc, 'div', 'note', model.guest));
@@ -425,21 +449,10 @@ export function renderPanel(root, model, onAnswer, {
   // Claude) are still shown.
   else if (model.room && wakeResult) root.append(wakeLines(doc, lang, wakeResult));
 
-  if (model.block?.readOnly) {
-    root.append(readOnlyBlock(doc, model.block, lang));
-    tail();
-    return;
-  }
-  if (model.block?.live) {
-    if (!liveBlockShown) {
-      root.append(readOnlyBlock(doc, { ...model.block, questions: [], reason: model.block.input ?? model.block.question, note: t(session ? 'panel.answerInSession' : 'panel.answerInTerminal', lang) }, lang));
-      tail();
-      return;
-    }
-    const shown = answerBlock(doc, model.block, lang, answerFn, state, draft?.key === model.block.key ? draft : null, onDraft, settling);
-    root.append(shown.node);
-    if (typing && (!session || typingIn === 'reason')) shown.refocus(caret);
-    tail();
+  const card = promptCard();
+  if (card) {
+    root.append(card.node);
+    if (typing && card.refocus && (!session || typingIn === 'reason')) card.refocus(caret);
     return;
   }
 
@@ -478,8 +491,8 @@ export function renderPanel(root, model, onAnswer, {
     root.append(stuck);
   }
   root.append(done);
-  tail();
 }
+
 
 const turnLists = new WeakMap();
 // Per panel root: the session and live block key last drawn, and when that key appeared.
@@ -498,24 +511,30 @@ function tabRow(doc, lang, convo, blocked) {
   return row;
 }
 
-// The room's turns, oldest first, as text; a running room also takes a message. Enter sends, Shift+Enter
-// starts a new line. state is the message's answer state: busy, and an ok that may not have arrived yet,
-// keep the field disabled.
-function conversationView(doc, lang, convo, running) {
+// The figure's turns, oldest first, as text, and a tool step as one muted line. Then its pending prompt (`pinned`, the
+// cards of the details tab), and the message field: a running room's own, or a session's follow-up (`follow`, built by
+// followUp). Enter sends, Shift+Enter starts a new line. state is the message's answer state: busy, and an ok that may
+// not have arrived yet, keep the field disabled.
+function conversationView(doc, lang, convo, { running, session = false, pinned = [], follow = null }) {
   const box = el(doc, 'div', 'convo');
   const list = el(doc, 'div', 'turns');
   if (convo.error) list.append(el(doc, 'div', 'termerr', t('convo.failed', lang, { message: convo.error })));
   if (convo.turns == null) {
     if (!convo.error) list.append(el(doc, 'div', 'note', t('convo.loading', lang)));
-  } else if (!convo.turns.length) list.append(el(doc, 'div', 'note', t('convo.empty', lang)));
+  } else if (!convo.turns.length) list.append(el(doc, 'div', 'note', t(session ? 'convo.emptySession' : 'convo.empty', lang)));
   else {
     for (const turn of convo.turns) {
+      if (turn.who === 'tool') {
+        list.append(el(doc, 'div', 'turn tool', `↳ ${turn.text}`));
+        continue;
+      }
       const row = el(doc, 'div', `turn ${turn.who === 'user' ? 'user' : 'assistant'}`);
       row.append(el(doc, 'b', null, t(turn.who === 'user' ? 'convo.you' : 'convo.room', lang)), el(doc, 'div', 'say', turn.text));
       list.append(row);
     }
   }
-  box.append(list);
+  box.append(list, ...pinned);
+  if (follow) box.append(follow);
   let refocus = () => {};
   if (!running) return { node: box, list, refocus };
 

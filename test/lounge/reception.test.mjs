@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sendRequest, sendAnswer, sendMessage, sendSessionAnswer, openSession, sendSessionMessage, fetchConversation, answerTimeout, MESSAGE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, SERVER_TEXT, PEER, WHY, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
+import { sendRequest, sendAnswer, sendMessage, sendSessionAnswer, openSession, sendSessionMessage, fetchConversation, fetchSessionConversation, answerTimeout, MESSAGE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, SERVER_TEXT, PEER, WHY, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
 import { t } from '../../lounge/js/i18n.js';
 
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -341,6 +341,22 @@ test('fetchConversation reads the room\'s turns with the lounge header, keeping 
   assert.deepEqual(await fetchConversation('p', fakeFetch(json(404, { kind: 'error', message: 'no room named p' }))), { ok: false, message: 'no room named p' });
   assert.deepEqual(await fetchConversation('p', fakeFetch(json(200, { turns: 'x' }))), { ok: false, message: t('reception.badReply', 'en', { status: 200 }) });
   assert.deepEqual(await fetchConversation('p', async () => { throw new TypeError('Failed to fetch'); }, 'pt-BR'), { ok: false, message: t('reception.offline', 'pt-BR') });
+});
+
+test('fetchConversation and fetchSessionConversation keep a tool step; the session one reads its own route', async () => {
+  const turns = [{ who: 'user', text: 'hi' }, { who: 'tool', text: 'Read /a' }, { who: 'assistant', text: 'ok' }, { who: 'tool', text: 7 }, { who: 'x', text: 'no' }];
+  const want = [{ who: 'user', text: 'hi' }, { who: 'tool', text: 'Read /a' }, { who: 'assistant', text: 'ok' }];
+  assert.deepEqual(await fetchConversation('p', fakeFetch(json(200, { turns }))), { ok: true, turns: want });
+  const f = fakeFetch(json(200, { turns }));
+  assert.deepEqual(await fetchSessionConversation('s-1', f), { ok: true, turns: want });
+  const { url, init } = f.calls[0];
+  assert.equal(url, 'api/sessions/s-1/conversation');
+  assert.equal(init.method, 'GET');
+  assert.equal(init.credentials, 'same-origin');
+  assert.equal(init.headers['x-maitre-request'], '1');
+  assert.equal(init.body, undefined);
+  assert.deepEqual(await fetchSessionConversation('s-1', fakeFetch(json(409, { kind: 'error', message: 'not running' }))), { ok: false, message: 'not running' });
+  assert.deepEqual(await fetchSessionConversation('s-1', async () => { throw new TypeError('x'); }, 'pt-BR'), { ok: false, message: t('reception.offline', 'pt-BR') });
 });
 
 test('sendMessage posts { text } to the room and answers like sendAnswer; a 409 is notSent, never moved', async () => {

@@ -211,12 +211,13 @@ async function deliver(url, body, fetchImpl, lang, timeoutMs, moves, movedText =
   return { kind: 'notSent', lines: [message] };
 }
 
-// Resolves to { ok: true, turns: [{ who: 'user' | 'assistant', text }] }, or { ok: false, message }.
-export async function fetchConversation(room, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+const VOICES = new Set(['user', 'assistant', 'tool']);
+
+async function readConversation(url, fetchImpl, lang, timeoutMs) {
   const signal = timeoutSignal(timeoutMs);
   let res, body = null;
   try {
-    res = await fetchImpl(`api/rooms/${encodeURIComponent(room)}/conversation`, {
+    res = await fetchImpl(url, {
       method: 'GET', credentials: 'same-origin', headers: { 'x-maitre-request': '1' }, ...(signal ? { signal } : {}),
     });
     try { body = await res.json(); } catch { /* the server's own 403/404 answers are plain text */ }
@@ -224,9 +225,19 @@ export async function fetchConversation(room, fetchImpl = fetch, lang = 'en', { 
     return { ok: false, message: t('reception.offline', lang) };
   }
   if (res.ok && Array.isArray(body?.turns)) {
-    return { ok: true, turns: body.turns.filter(x => (x?.who === 'user' || x?.who === 'assistant') && isStr(x.text)).map(x => ({ who: x.who, text: x.text })) };
+    return { ok: true, turns: body.turns.filter(x => VOICES.has(x?.who) && isStr(x.text)).map(x => ({ who: x.who, text: x.text })) };
   }
   return { ok: false, message: !res.ok && isStr(body?.message) ? body.message : t('reception.badReply', lang, { status: res.status }) };
+}
+
+// Resolves to { ok: true, turns: [{ who: 'user' | 'assistant' | 'tool', text }] }, or { ok: false, message }.
+export function fetchConversation(room, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+  return readConversation(`api/rooms/${encodeURIComponent(room)}/conversation`, fetchImpl, lang, timeoutMs);
+}
+
+// A session's turns, by its id alone: the server finds the transcript.
+export function fetchSessionConversation(session, fetchImpl = fetch, lang = 'en', { timeoutMs = ANSWER_TIMEOUT_MS } = {}) {
+  return readConversation(`api/sessions/${encodeURIComponent(session)}/conversation`, fetchImpl, lang, timeoutMs);
 }
 
 // Resolves to { ok: true, lines } with the wake's own lines, or { ok: false, message }.

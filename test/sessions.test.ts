@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { HookLine } from '../src/events.js';
 import type { OutsideSession } from '../src/outside.js';
 import type { RoomState } from '../src/room-state.js';
-import type { Place } from '../src/session-place.js';
+import { PLACE_TTL_MS, type Place } from '../src/session-place.js';
 import { assistant, user, writeTranscript } from './transcript-fixtures.js';
 import { LiveSessions, ENDED_GRACE_MS, MAX_SESSIONS, MISSES_TO_LEAVE, NO_REGISTRY_MS, NO_TRANSCRIPT_MS, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
 
@@ -766,4 +766,91 @@ test("a session prompt's card shows every key of its input, and the facts the an
   assert.ok(plain.input!.includes('timeout:\n│ 5'), plain.input);
   ask(r, 's-d', { input: { command: 'ls' } });
   assert.equal(r.store.view('s-d')!.block!.input, 'ls', 'a command alone stays bare');
+});
+
+test('a replayed prompt the registry says is over closes at the next scan, and an idle session is ready', () => {
+  const r = rig();
+  r.store.apply(r.line('s-a', 'PreToolUse', { tool: 'Bash', tool_use_id: 't1', input: { command: 'ls' } }), { replay: true });
+  r.store.apply(r.line('s-a', 'PermissionRequest', { tool: 'Bash', input: { command: 'ls' }, prompt_id: 'p1' }), { replay: true });
+  assert.equal(r.store.view('s-a')?.state, 'blocked');
+  r.store.scanned(scan([fact('s-a', { status: 'idle' })]));
+  assert.equal(r.store.block('s-a'), undefined, 'idle in the registry: the replayed prompt is gone');
+  assert.equal(r.store.view('s-a')?.state, 'ready');
+  r.store.scanned(scan([fact('s-a', { status: 'idle' })]));
+  assert.equal(r.store.view('s-a')?.state, 'ready');
+});
+
+test('a replayed tool call the registry says is idle shows ready, not at work forever', () => {
+  const r = rig();
+  r.store.apply(r.line('s-a', 'PreToolUse', { tool: 'Bash', tool_use_id: 't1', input: { command: 'ls' } }), { replay: true });
+  assert.equal(r.store.view('s-a')?.state, 'work');
+  r.store.scanned(scan([fact('s-a', { status: 'idle' })]));
+  r.store.scanned(scan([fact('s-a', { status: 'idle' })]));
+  assert.equal(r.store.view('s-a')?.state, 'ready');
+});
+
+test('a replayed prompt the registry still shows waiting stays, and a live line ends the reconciling', () => {
+  const r = rig();
+  r.store.apply(r.line('s-a', 'PermissionRequest', { tool: 'Bash', input: { command: 'ls' }, prompt_id: 'p1' }), { replay: true });
+  r.store.scanned(scan([fact('s-a', { status: 'waiting' })]));
+  assert.equal(r.store.block('s-a')?.promptId, 'p1');
+  r.feed('s-a', 'PreToolUse', { tool: 'Read', tool_use_id: 't2', input: { file_path: '/w/a' } });
+  r.store.scanned(scan([fact('s-a', { status: 'busy' })]));
+  assert.equal(r.store.view('s-a')?.state, 'work', 'live lines rule again once they come');
+});
+
+test('a session the registry lists as not interactive is never shown by the grace', () => {
+  const r = rig({ interactive: () => false });
+  r.feed('s-a', 'UserPromptSubmit');
+  r.store.scanned({ sessions: [], unreadable: [], other: ['s-a'] });
+  r.clock.t += SHOW_GRACE_MS + 1;
+  r.feed('s-a', 'PreToolUse', { tool: 'Bash', tool_use_id: 't1', input: { command: 'ls' } });
+  r.store.scanned({ sessions: [], unreadable: [], other: ['s-a'] });
+  assert.equal(r.store.view('s-a'), undefined);
+  assert.deepEqual(r.emitted, []);
+  r.feed('s-b', 'UserPromptSubmit');
+  r.store.scanned(scan([]));
+  r.clock.t += SHOW_GRACE_MS + 1;
+  r.store.scanned(scan([]));
+  assert.equal(r.store.view('s-b')?.session, 's-b', 'no registry entry at all: the grace still shows it');
+});
+
+test('outdated clears once a line of the current protocol is taken', () => {
+  const r = rig();
+  r.feed('s-a', 'UserPromptSubmit');
+  r.store.outdated('s-a');
+  assert.equal(r.store.view('s-a')?.outside?.outdated, true);
+  r.feed('s-a', 'PreToolUse', { tool: 'Bash', tool_use_id: 't1', input: { command: 'ls' } });
+  assert.equal(r.store.view('s-a')?.outside?.outdated, undefined);
+  assert.equal(r.emitted.at(-1)?.outside?.outdated, undefined, 'the cleared mark is sent');
+});
+
+test('a session is placed again once PLACE_TTL_MS has passed, keeping the old place until the new one comes', async () => {
+  let branch = 'main';
+  const r = rig({ place: async () => ({ project: 'api', branch }) });
+  r.feed('s-a', 'UserPromptSubmit');
+  await flush();
+  assert.equal(r.store.view('s-a')?.branch, 'main');
+  branch = 'feat/x';
+  r.clock.t += PLACE_TTL_MS - 100;
+  r.feed('s-a', 'PreToolUse', { tool: 'Bash', tool_use_id: 't1', input: { command: 'ls' } });
+  await flush();
+  assert.equal(r.store.view('s-a')?.branch, 'main', 'not yet');
+  r.clock.t += 100;
+  r.store.scanned(scan([fact('s-a')]));
+  assert.equal(r.store.view('s-a')?.branch, 'main', 'the old place stays while git answers');
+  await flush();
+  assert.equal(r.store.view('s-a')?.branch, 'feat/x');
+});
+
+test("a plugin line from under MAITRE_HOME is refused, as the registry scan skips it", () => {
+  const r = rig();
+  const inHome = r.line('s-a', 'UserPromptSubmit', { cwd: '/h/u/.maitre/rooms/r1' });
+  assert.equal(r.store.takes(inHome), false);
+  assert.equal(r.store.apply(inHome), false);
+  assert.equal(r.store.takes(r.line('s-a', 'UserPromptSubmit', { cwd: '/h/u/.maitre' })), false);
+  assert.equal(r.store.takes(r.line('s-a', 'UserPromptSubmit', { cwd: '/h/u/.maitre-other' })), true);
+  r.clock.t += SHOW_GRACE_MS + 1;
+  r.store.scanned(scan([]));
+  assert.equal(r.store.view('s-a'), undefined);
 });

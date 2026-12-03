@@ -2,12 +2,13 @@ import { homedir } from 'node:os';
 import { basename, isAbsolute } from 'node:path';
 import { warnOnce } from './floors.js';
 import type { HookLine } from './events.js';
-import { findTranscript, type OutsideScan, type OutsideSession } from './outside.js';
+import { findTranscript, roots, under, type OutsideScan, type OutsideSession } from './outside.js';
+import { maitreHome } from './paths.js';
 import { transcriptStamp, transcriptTurns } from './minutes.js';
 import { message, shownText } from './pending.js';
 import { readIndex } from './projects.js';
 import { dropBlock, modelKey, reduce, sessionPrompt, shownBlock, type Block, type LiveState, type OutsideInfo, type RoomState } from './room-state.js';
-import { placeFor, type Place } from './session-place.js';
+import { PLACE_TTL_MS, placeFor, type Place } from './session-place.js';
 import { isSessionId, safeBody } from './text.js';
 import { claudeProjectsDir } from './transcripts.js';
 
@@ -59,10 +60,15 @@ interface Entry {
   misses: number;
   // The registry showed 'waiting' since the current block opened: only then does leaving it mean the prompt is over.
   waitSeen: boolean;
+  // Folded from replayed lines with no live hook line since: the registry's status is the truer one.
+  replayed: boolean;
   // No transcript was found for the coarse reply: not looked for again before this time.
   noReplyUntil?: number;
   coarse?: { state: LiveState; since: number };
   placeFor?: string;
+  // When the place was last asked for, and which ask is current: a branch can change under the same folder.
+  placedAt?: number;
+  placeAsk?: number;
   place?: Place;
   outdated: boolean;
   shown: boolean;
@@ -103,11 +109,14 @@ export class LiveSessions {
   // the figure back, a SessionStart does, and so does the registry listing another process for the id (a resume whose
   // SessionStart was lost). With no process known, the registry listing it ENDED_GRACE_MS later counts.
   private readonly ended = new Map<string, { at: number; pid?: number; procStart?: string }>();
+  // The last scan's ids with a live registry entry that is not interactive: the grace never shows them.
+  private notInteractive = new Set<string>();
   private readonly listeners = new Set<(s: RoomState) => void>();
   private readonly now: () => number;
   private readonly home: string;
   private readonly place: (cwd: string, addDirs: string[]) => Promise<Place>;
   private readonly lastReply: (session: string) => string | undefined;
+  private readonly maitreRoots: string[];
 
   constructor(
     private readonly env: NodeJS.ProcessEnv,
@@ -117,6 +126,7 @@ export class LiveSessions {
     this.home = env.HOME || homedir();
     this.place = deps.place ?? (async (cwd, addDirs) => placeFor(cwd, addDirs, readIndex(env), env, this.now));
     this.lastReply = deps.lastReply ?? defaultLastReply(env);
+    this.maitreRoots = roots(maitreHome(env));
   }
 
   // The one gate for a plugin line, with no side effect: a room's session, an entrypoint that is not interactive,
@@ -125,6 +135,8 @@ export class LiveSessions {
     const session = line.session;
     if (!isSessionId(session) || typeof line.event !== 'string' || line.event.startsWith('Maitre')) return 'drop';
     if (!(ENTRYPOINTS as readonly unknown[]).includes(line.entrypoint) || this.deps.isRoomSession?.(session) === true) return 'drop';
+    // The registry scan's rule too: a Claude working in maître's own home is maître's.
+    if (typeof line.cwd === 'string' && isAbsolute(line.cwd) && under(line.cwd, this.maitreRoots)) return 'drop';
     if (this.entries.has(session)) return undefined;
     if (this.ended.has(session) && line.event !== 'SessionStart') return 'drop';
     return this.entries.size >= MAX_SESSIONS ? 'full' : undefined;
@@ -151,6 +163,9 @@ export class LiveSessions {
     }
     if (e.firstLine === undefined) e.firstLine = at;
     e.lastLine = at;
+    e.replayed = opts.replay === true;
+    // A live line passed the protocol check: the plugin was updated.
+    if (opts.replay !== true) e.outdated = false;
     if (typeof line.cwd === 'string' && isAbsolute(line.cwd) && !CONTROL.test(line.cwd)) e.cwd = line.cwd;
     if (typeof line.entrypoint === 'string') e.entrypoint = line.entrypoint;
     if (typeof line.permission_mode === 'string') e.permissionMode = line.permission_mode;
@@ -174,6 +189,7 @@ export class LiveSessions {
   scanned(scan: OutsideScan): void {
     const at = this.now();
     const unknown = new Set(scan.unreadable);
+    this.notInteractive = new Set(scan.other ?? []);
     const listed = new Set<string>();
     for (const f of scan.sessions) {
       if (!isSessionId(f.session) || this.deps.isRoomSession?.(f.session) === true) continue;
@@ -196,8 +212,9 @@ export class LiveSessions {
       const block = e.reduced?.block;
       if (block !== undefined) {
         if (f.status === 'waiting') e.waitSeen = true;
-        else if (e.waitSeen) this.registryClosed(e, at, f.status === 'idle');
+        else if (e.waitSeen || e.replayed) this.registryClosed(e, at, f.status === 'idle');
       }
+      if (e.replayed && f.status === 'idle' && e.reduced?.state === 'work') e.reduced = { ...e.reduced, state: 'ready', since: at, updatedAt: at };
       const state = coarseState(f);
       if (e.coarse?.state !== state) e.coarse = { state, since: f.since ?? at };
     }
@@ -266,7 +283,7 @@ export class LiveSessions {
       warnOnce(`more than ${MAX_SESSIONS} Claude Code sessions: the newer ones are not shown`);
       return undefined;
     }
-    const e: Entry = { session, found: false, misses: 0, waitSeen: false, outdated: false, shown: false };
+    const e: Entry = { session, found: false, misses: 0, waitSeen: false, replayed: false, outdated: false, shown: false };
     this.entries.set(session, e);
     return e;
   }
@@ -286,11 +303,12 @@ export class LiveSessions {
     this.blockMoved(e, was, undefined);
   }
 
-  // A plugin session with no word from the registry stays hidden until it is known interactive or SHOW_GRACE_MS has passed.
+  // A plugin session with no word from the registry stays hidden until it is known interactive or SHOW_GRACE_MS has passed;
+  // one the registry lists only as not interactive stays hidden.
   private sweep(): void {
     const at = this.now();
     for (const e of this.entries.values()) {
-      if (!e.shown && e.firstLine !== undefined && at - e.firstLine >= SHOW_GRACE_MS) {
+      if (!e.shown && e.firstLine !== undefined && at - e.firstLine >= SHOW_GRACE_MS && !this.notInteractive.has(e.session)) {
         e.shown = true;
         this.settle(e);
       }
@@ -304,11 +322,15 @@ export class LiveSessions {
 
   private ensurePlace(e: Entry): void {
     const cwd = e.facts?.cwd ?? e.cwd;
-    if (cwd === undefined || e.placeFor === cwd) return;
+    const at = this.now();
+    if (cwd === undefined || (e.placeFor === cwd && e.placedAt !== undefined && at - e.placedAt < PLACE_TTL_MS)) return;
+    if (e.placeFor !== cwd) delete e.place;
     e.placeFor = cwd;
-    delete e.place;
+    e.placedAt = at;
+    const ask = (e.placeAsk ?? 0) + 1;
+    e.placeAsk = ask;
     const found = (p: Place): void => {
-      if (this.entries.get(e.session) !== e || e.placeFor !== cwd) return;
+      if (this.entries.get(e.session) !== e || e.placeAsk !== ask) return;
       e.place = p;
       this.refresh(e);
     };

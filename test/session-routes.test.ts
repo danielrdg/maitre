@@ -746,6 +746,7 @@ test('a block with no matching PreToolUse closes on any PostToolUse (accepted: t
 
 test('a replayed PermissionRequest is read-only after a restart', async () => {
   const r = await rig();
+  r.live(SESSION, 201, { pid: 201, status: 'waiting' });
   const prompt = await r.ask(SESSION, 201);
   const board = new DecisionBoard({ now: () => r.clock.t });
   const sessions = new LiveSessions(r.env, {
@@ -1037,6 +1038,19 @@ test('message is refused while a prompt is open, and for a session with no socke
   assert.deepEqual(await messagePost(r, '0a1b2c3d-0000-4000-8000-0000000000ff', { text: 'hi' }), NOT_SENT(409, 'not running'));
   await new Promise((ok) => setTimeout(ok, 50));
   assert.deepEqual(p.got, [], 'nothing reached the socket');
+});
+
+test('message is taken after a replayed prompt the lounge cannot answer', async () => {
+  const r = await rig();
+  for (const [n, status] of [[1, 'idle'], [2, 'waiting']] as const) {
+    const id = `0a1b2c3d-0000-4000-8000-00000000004${n}`;
+    const p = await peer();
+    r.live(id, 430 + n, { pid: 430 + n, messagingSocketPath: p.path, status });
+    const line: HookLine = { v: 1, ts: r.clock.t, room: `@${id}`, session: id, event: 'PermissionRequest', entrypoint: 'cli', cwd: '/w', tool: 'Bash', input: { command: 'ls' }, prompt_id: 'old' };
+    r.sessions.apply(line, { replay: true });
+    r.scan();
+    assert.deepEqual(await messagePost(r, id, { text: 'hi' }), { status: 200, json: { kind: 'ok', lines: [PEER_SENT] } }, status);
+  }
 });
 
 test('message reports sent, with the hold note for a bypass-mode session', async () => {

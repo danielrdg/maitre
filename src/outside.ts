@@ -85,6 +85,8 @@ export interface OutsideScan {
   sessions: OutsideSession[];
   // The pids of registry files that were read and refused (a half-written one, a field of another type).
   unreadable: number[];
+  // Session ids with a live registry entry that is not interactive (headless, print, background, an IDE).
+  other?: string[];
 }
 
 const ENTRY_FILE = /^\d+\.json$/;
@@ -370,12 +372,12 @@ export function defaultScanDeps(env: NodeJS.ProcessEnv): ScanDeps {
   };
 }
 
-function under(path: string, roots: string[]): boolean {
+export function under(path: string, roots: string[]): boolean {
   const p = resolve(path);
   return roots.some((r) => p === r || p.startsWith(r.endsWith(sep) ? r : r + sep));
 }
 
-function roots(dir: string): string[] {
+export function roots(dir: string): string[] {
   const out = [resolve(dir)];
   try {
     const real = realpathSync(dir);
@@ -412,10 +414,14 @@ export function scanOutside(env: NodeJS.ProcessEnv, deps: ScanDeps): OutsideScan
     p.env.MAITRE_ROOM !== undefined || p.env.MAITRE_RECEPTION !== undefined || p.env.MAITRE_ROUTER !== undefined || under(e.cwd, home) || ours.has(e.sessionId);
 
   const groups = new Map<string, (Live & { host: Exclude<Host, 'other'> })[]>();
+  const other = new Set<string>();
   for (const { e, p } of live) {
     if (maitres(e, p) || !isClaudeExe(p.exe, p.cmdline)) continue;
     const host = hostOf(e, p);
-    if (host === 'other') continue;
+    if (host === 'other') {
+      other.add(e.sessionId);
+      continue;
+    }
     groups.set(e.sessionId, [...(groups.get(e.sessionId) ?? []), { e, p, host }]);
   }
 
@@ -448,5 +454,5 @@ export function scanOutside(env: NodeJS.ProcessEnv, deps: ScanDeps): OutsideScan
     });
   }
   sessions.sort((a, b) => (b.since ?? -Infinity) - (a.since ?? -Infinity) || b.pid - a.pid);
-  return { sessions, unreadable };
+  return { sessions, unreadable, other: [...other].sort() };
 }

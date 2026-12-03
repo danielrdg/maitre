@@ -377,16 +377,27 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
 
   if (!opts.noShortcut) actions.push(...planShortcut(opts, env, probe, p));
 
-  const pointer = runtimeContent(process.execPath, p.mh);
+  actions.push(...planPointer(probe, p, manifest, left));
+  actions.push(...planPlugin(opts, probe, answer));
+  return actions;
+}
+
+// The runtime pointer, or a note when it cannot be written: the rest of setup does not depend on it.
+function planPointer(probe: Probe, p: Paths, manifest: Manifest, left: (path: string, why: string) => Action): Action[] {
+  let pointer: string;
+  try {
+    pointer = runtimeContent(process.execPath, p.mh);
+  } catch {
+    return [{ kind: 'note', text: `left ${p.pointer}: it cannot hold ${JSON.stringify(p.mh)} or ${JSON.stringify(process.execPath)} (a quote, backslash or control character), so the plugin cannot find the lounge; use plain paths and run setup again` }];
+  }
   const current = probe.sha256(p.pointer);
   const mine = current === undefined || current === sha256Of(pointer) || manifest.files.some((f) => f.path === p.pointer && f.sha256 === current);
   const st = probe.stat?.(p.pointer);
   const uid = process.getuid?.();
   if (st !== undefined && uid !== undefined && (st.uid !== uid || (st.mode & 0o022) !== 0)) {
-    actions.push({ kind: 'note', text: `left ${p.pointer}: another user owns it or may write it, so the plugin's hook refuses it; remove it and run setup again` });
-  } else actions.push(mine ? { kind: 'write', path: p.pointer, mode: 0o600, content: pointer, hash: true } : left(p.pointer, 'remove it and run setup again to refresh it'));
-  actions.push(...planPlugin(opts, probe, answer));
-  return actions;
+    return [{ kind: 'note', text: `left ${p.pointer}: another user owns it or may write it, so the plugin's hook refuses it; remove it and run setup again` }];
+  }
+  return [mine ? { kind: 'write', path: p.pointer, mode: 0o600, content: pointer, hash: true } : left(p.pointer, 'remove it and run setup again to refresh it')];
 }
 
 const sha256Of = (s: string): string => createHash('sha256').update(s).digest('hex');

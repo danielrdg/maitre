@@ -313,7 +313,9 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     const m = checkMessage(parsed.body);
     if (typeof m === 'string') return void fail(res, 400, m);
     if (!deps.sessions.live(session)) return void fail(res, 409, NOT_RUNNING);
-    if (deps.sessions.block(session)?.promptId !== undefined) return void fail(res, 409, 'answer the prompt first');
+    // A replayed prompt is read-only (the board never opened it): it does not hold the follow-up back.
+    const open = deps.sessions.block(session)?.promptId;
+    if (open !== undefined && (deps.board === undefined || deps.board.isOpen(session, open))) return void fail(res, 409, 'answer the prompt first');
     const f = deps.sessions.facts(session);
     if (f === undefined || f.messagingSocket === undefined || actionsFor(f, deps.env).message !== true) return void fail(res, 409, CANNOT_MESSAGE);
     const sent = await sendPeerMessage(f.messagingSocket, m.text);

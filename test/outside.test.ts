@@ -312,6 +312,7 @@ test('scanOutside: headless and non-interactive entries are never listed', withW
   add(93, {}, { tty: false });
   add(94, {});
   assert.deepEqual(scanOutside(w.env, deps(w, procs)).sessions.map((s) => s.pid), [94]);
+  assert.deepEqual(scanOutside(w.env, deps(w, procs)).other, ['h-91', 'h-92', 'h-93'], 'the ids a plugin line must never be shown for');
 }));
 
 test('scanOutside: messagingSocketPath, waitingFor and the host env are passed through', withWorld((w) => {

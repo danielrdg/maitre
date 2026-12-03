@@ -613,6 +613,21 @@ test("a pointer another user owns is left with a note (the probe's owner)", () =
   assert.ok(actions.some((a) => a.kind === 'note' && /runtime\.json: another user owns it or may write it/.test(a.text)));
 });
 
+test('a MAITRE_HOME the pointer cannot hold skips the pointer with a note, and the rest of setup goes on', () => {
+  const probe: Probe = { read: () => undefined, sha256: () => undefined, which: (n) => `/fake/${n}`, gsettings: () => undefined, claudePlugins: () => undefined };
+  for (const mh of ['/h/odd"home', '/h/odd\\home']) {
+    const env = { HOME: '/h', MAITRE_HOME: mh, PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'KDE' };
+    for (const plugin of ['no', 'yes'] as const) {
+      const opts = { ...(parseSetupArgs(['--yes']) as Exclude<ReturnType<typeof parseSetupArgs>, { error: string }>), plugin };
+      const actions = planSetup(opts, env, probe);
+      assert.ok(actions.some((a) => a.kind === 'write' && a.path === join(mh, 'bin', 'maitre')), 'the wrapper is still written');
+      assert.ok(!actions.some((a) => a.kind === 'write' && a.path.endsWith('runtime.json')), 'no pointer');
+      assert.ok(actions.some((a) => a.kind === 'note' && /^left .*runtime\.json: .*cannot hold/.test(a.text)), JSON.stringify(actions.filter((a) => a.kind === 'note')));
+      assert.equal(actions.some((a) => a.kind === 'run' && a.argv[0] === 'claude'), plugin === 'yes', plugin);
+    }
+  }
+});
+
 test('--uninstall removes an unchanged pointer, keeps a changed one, and never runs claude plugin uninstall', () => {
   const unchanged = sandbox();
   assert.equal(unchanged.run('--yes', '--roots', unchanged.code).status, 0);

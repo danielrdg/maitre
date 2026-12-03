@@ -147,3 +147,5 @@ Measured read-only on a throwaway herdr 0.8.2 session `maitre-verify-<rand>` (se
 - `pane send-text <pane> $'ab\ncd'`, then `pane send-keys <pane> enter`, then `pane send-text <pane> -x`, read by `dd` on a raw tty: bytes `a b \n c d \r - x` (n=1). So send-text passes LF as LF (the byte tmux `paste-buffer -r` sends, which Claude Code takes as a new line), `enter` is a CR, and a leading `-` is literal. Texts `-h`, `--help`, `--`, `-` also arrived literally (n=4). None of this was run against a real Claude.
 
 Verdict: herdr keeps the follow-up, with the same binding as tmux: `shell_pid` must be claude's pid or an ancestor, its stdin tty claude's own, and the foreground group claude's process group. A leading `-` stays refused on herdr until it is measured against a real Claude.
+
+Since the addendum fix wave, maître does not use `UserPromptSubmit` as proof of delivery (TL;DR 5, rule 6): its plugin strips the prompt, so only the transcript line confirms a typed follow-up.

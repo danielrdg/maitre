@@ -1203,10 +1203,23 @@ test('message on herdr types with send-text in the session the socket names, the
   }
 });
 
-test('message is the browser’s alone: the token header (what the hook and the CLI hold) gets 403 and types nothing', async () => {
+test('message is the browser’s alone: the token, in the header or in ?key=, gets 403 and types nothing', async () => {
   const t = await typing();
   const res = await t.r.http('POST', `/api/sessions/${SESSION}/message`, { body: { text: SIGN_OFF } }).done;
   assert.equal(res.status, 403);
+  const port = t.r.port;
+  const byKey = await t.r.http('POST', `/api/sessions/${SESSION}/message?key=${TOKEN}`, { token: false, body: { text: SIGN_OFF } }).done;
+  assert.equal(byKey.status, 403, 'the token in ?key= without the page’s headers');
+  const keyAsPage = await new Promise<number>((resolve, reject) => {
+    const payload = JSON.stringify({ text: SIGN_OFF });
+    const req = request({ host: '127.0.0.1', port, path: `/api/sessions/${SESSION}/message?key=${TOKEN}`, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)), origin: `http://127.0.0.1:${port}`, 'x-maitre-request': '1' } }, (res) => {
+      res.resume();
+      res.on('end', () => resolve(res.statusCode ?? 0));
+    });
+    req.on('error', reject);
+    req.end(payload);
+  });
+  assert.equal(keyAsPage, 403, 'the token in ?key=, even with the page’s headers: only the cookie or a ticket');
   assert.deepEqual(t.fx.calls(), [], 'no tmux call');
 });
 

@@ -1518,7 +1518,7 @@ test('conversation: the last turns of the transcript, newest last, filtered, eac
   assert.equal(last.who, 'user');
   assert.ok(last.text.startsWith('…') && last.text.endsWith(' the end'), 'a long turn keeps its newest part');
   assert.ok(Buffer.byteLength(last.text) <= 2048);
-  assert.deepEqual(turns.at(-2), { who: 'tool', text: 'Bash npm test --bail' }, 'a tool call is one line after the turn that made it');
+  assert.deepEqual(turns.at(-2), { who: 'tool', text: 'Bash npm test' }, 'a tool call is one line after the turn that made it, a command only its program and first word');
   assert.deepEqual(turns.at(-3), { who: 'assistant', text: 'all <b>done</b>? here?' });
   assert.ok(turns.at(-4)!.text.startsWith('turn 39 '));
   const total = turns.reduce((n, t) => n + Buffer.byteLength(t.text), 0);

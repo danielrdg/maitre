@@ -11,14 +11,14 @@ import { HIDDEN_QUESTION, NO_MATCH, answerRoom, type Answer, type AnswerResult }
 import { isClosing } from './closing.js';
 import { ANSWERED_EVENT } from './events.js';
 import { roomActivity } from './activity.js';
-import { transcriptStamp, transcriptTurns, type Turn } from './minutes.js';
+import { conversationTurns } from './conversation.js';
 import { LOUNGE_LOCK_WAIT_MS, StaleDelivery, deliverToRoom, describeDelivery, isRecord, probeRoom, readEventsTail, roomEventsFile, roomLabel, type Delivered } from './room-open.js';
 import { DECLARED_TOOL, blockHidden, ownState, startingOnly, type Block, type RoomState } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { dispatchRouteDetailed, isRequestId, readRequests, routeRequests, storedRequestIds } from './router.js';
 import { storeRequest } from './requests.js';
 import { appendRoomLine } from './status.js';
-import { safeBody, unsafeLine } from './text.js';
+import { unsafeLine } from './text.js';
 import { answerTrust, type TrustAnswerResult, type TrustChoice } from './trust-answer.js';
 import { wakeRoom } from './wake.js';
 
@@ -662,56 +662,11 @@ async function message(req: IncomingMessage, res: ServerResponse, room: string, 
   told(res, room, env, sent.result === 'delivered' ? { ok: true, lines } : { ok: true, lines, needsYou: true });
 }
 
-const CONVERSATION_BYTES = 8 * 1024;
-const TURN_BYTES = 2 * 1024;
-// A tail of the transcript, not all of it: tool results make it long, and the panel asks every few seconds.
-const CONVERSATION_TAIL = 2 * 1024 * 1024;
-const ELLIPSIS = '…';
-
-// The newest part of s within `bytes`, never half a character.
-function clipTail(s: string, bytes: number): string {
-  if (Buffer.byteLength(s) <= bytes) return s;
-  const chars = Array.from(s);
-  let used = Buffer.byteLength(ELLIPSIS);
-  let i = chars.length;
-  while (i > 0 && used + Buffer.byteLength(chars[i - 1]!) <= bytes) used += Buffer.byteLength(chars[--i]!);
-  return ELLIPSIS + chars.slice(i).join('');
-}
-
-// Each open tab asks every few seconds: a transcript tail is parsed again only once its file changed.
-const MAX_CACHED = 64;
-const turnsCache = new Map<string, { stamp: string; turns: Turn[] }>();
-
-function turnsOf(room: string, path: string, session: string | undefined, env: NodeJS.ProcessEnv): Turn[] {
-  const stamp = transcriptStamp(path, session, env);
-  if (stamp === undefined) {
-    turnsCache.delete(room);
-    return [];
-  }
-  const hit = turnsCache.get(room);
-  if (hit?.stamp === stamp) return hit.turns;
-  const turns = transcriptTurns(path, session, env, CONVERSATION_TAIL);
-  turnsCache.delete(room);
-  turnsCache.set(room, { stamp, turns });
-  if (turnsCache.size > MAX_CACHED) turnsCache.delete(turnsCache.keys().next().value!);
-  return turns;
-}
-
 // The room's last turns, newest last: the session's own words as text, filtered like other outside text.
 function conversation(res: ServerResponse, room: string, env: NodeJS.ProcessEnv): void {
   if (registered(room, env) === undefined) return fail(res, 404, `no room named ${room}`);
   const activity = roomActivity(room, env);
-  const all = activity.transcript !== undefined ? turnsOf(room, activity.transcript, activity.session, env) : [];
-  const turns: { who: 'user' | 'assistant'; text: string }[] = [];
-  let left = CONVERSATION_BYTES;
-  for (let i = all.length - 1; i >= 0; i--) {
-    const text = clipTail(safeBody(all[i]!.text), TURN_BYTES);
-    const size = Buffer.byteLength(text);
-    if (size > left) break;
-    left -= size;
-    turns.unshift({ who: all[i]!.who, text });
-  }
-  send(res, 200, { turns });
+  send(res, 200, { turns: conversationTurns(room, activity.transcript, activity.session, env) });
 }
 
 const ODD_NAME = /[\u0000-\u001f\u007f/\\]/;

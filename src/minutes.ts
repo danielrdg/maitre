@@ -96,9 +96,33 @@ export interface Turn {
   text: string;
 }
 
-// The session's own words, oldest first, from the newest `bytes` of the session's transcript.
-export function transcriptTurns(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, bytes = READ_BYTES): Turn[] {
-  const turns: Turn[] = [];
+export type Voice = Turn['who'] | 'tool';
+
+export interface Step {
+  who: Voice;
+  text: string;
+}
+
+const TOOL_LINE_CHARS = 80;
+const TOOL_NAME_CHARS = 64;
+const TOOL_ARGS = ['command', 'file_path', 'notebook_path', 'pattern', 'url', 'query', 'path', 'description'];
+
+function oneLine(s: string, max: number): string {
+  const chars = Array.from(s.replace(/\s+/g, ' ').trim());
+  return chars.length <= max ? chars.join('') : `${chars.slice(0, max - 1).join('').trimEnd()}…`;
+}
+
+// "Read <path>", "Bash <command>": the tool's name and the one argument that says what it did, on one short line.
+function toolLine(block: Record<string, unknown>): string | undefined {
+  if (typeof block.name !== 'string' || block.name.trim() === '') return undefined;
+  const name = oneLine(block.name, TOOL_NAME_CHARS);
+  const input = isObject(block.input) ? block.input : {};
+  const key = TOOL_ARGS.find((k) => typeof input[k] === 'string' && (input[k] as string).trim() !== '');
+  return key === undefined ? name : `${name} ${oneLine(input[key] as string, TOOL_LINE_CHARS)}`;
+}
+
+function parseTranscript(path: string, session: string | undefined, env: NodeJS.ProcessEnv, bytes: number, tools: boolean): Step[] {
+  const turns: Step[] = [];
   for (const line of readTail(path, bytes, session, env).split('\n')) {
     if (line.trim() === '') continue;
     let obj: unknown;
@@ -110,11 +134,39 @@ export function transcriptTurns(path: string, session: string | undefined, env: 
     if (!isObject(obj) || (obj.type !== 'user' && obj.type !== 'assistant') || !isObject(obj.message)) continue;
     // Claude Code's own lines (a command, a caveat) and a subagent's turns are not the session's words.
     if (obj.isMeta === true || obj.isSidechain === true) continue;
-    const text = textOf(obj.message.content).trim();
+    const content = obj.message.content;
+    if (tools && obj.type === 'assistant' && Array.isArray(content)) {
+      let said: unknown[] = [];
+      const flush = (): void => {
+        const text = textOf(said).trim();
+        if (text !== '') turns.push({ who: 'assistant', text });
+        said = [];
+      };
+      for (const block of content) {
+        if (isObject(block) && block.type === 'tool_use') {
+          flush();
+          const text = toolLine(block);
+          if (text !== undefined) turns.push({ who: 'tool', text });
+        } else said.push(block);
+      }
+      flush();
+      continue;
+    }
+    const text = textOf(content).trim();
     if (text === '') continue;
     turns.push({ who: obj.type, text });
   }
   return turns;
+}
+
+// The session's own words, oldest first, from the newest `bytes` of the session's transcript.
+export function transcriptTurns(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, bytes = READ_BYTES): Turn[] {
+  return parseTranscript(path, session, env, bytes, false) as Turn[];
+}
+
+// The same, with one line per tool call (`who: 'tool'`) where the assistant made it.
+export function transcriptConversation(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, bytes = READ_BYTES): Step[] {
+  return parseTranscript(path, session, env, bytes, true);
 }
 
 export function transcriptExcerpt(path: string, session: string | undefined, env: NodeJS.ProcessEnv = process.env, maxChars = 40_000): string {

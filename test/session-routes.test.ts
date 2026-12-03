@@ -1,9 +1,8 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { spawn } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -881,15 +880,32 @@ test('a poll holds for the lounge’s hold, ends with wait, and a client that le
   assert.deepEqual(held, { status: 200, json: { kind: 'wait' } });
   assert.ok(Date.now() - t0 >= 250, `held ${Date.now() - t0} ms`);
 
+  const closedSeen: Promise<void>[] = [];
+  const hold = r.board.poll.bind(r.board);
+  r.board.poll = (session, id, closed) => {
+    closedSeen.push(closed);
+    return hold(session, id, closed);
+  };
   const dying = r.poll(SESSION, prompt);
   dying.done.catch(() => undefined);
-  await sleep(60);
+  await until(() => closedSeen.length === 1);
   dying.abort();
+  assert.equal(await Promise.race([closedSeen[0]!.then(() => true), sleep(2_000).then(() => false)]), true, 'the route resolves `closed` when the client leaves');
   await sleep(250);
   const click = r.answer(SESSION, { prompt, choice: 'yes-once' });
   await sleep(50);
   assert.deepEqual(await r.poll(SESSION, prompt).done, decision({ behavior: 'allow' }), 'the decision was not spent on the connection that left');
   assert.deepEqual((await click).json, { kind: 'ok', lines: ['answered'] });
+});
+
+test('a prompt that closes after the click: the click says needsYou and the hook is never handed the decision', async () => {
+  const r = await rig();
+  const prompt = await r.ask(SESSION, 201, { id: 'tu1' });
+  const click = r.answer(SESSION, { prompt, choice: 'yes-once' });
+  await until(() => !r.board.isOpen(SESSION, prompt));
+  await r.post(body({ tool: 'Bash', tool_use_id: 'tu1', response: {} }, SESSION, 'PostToolUse'));
+  assert.deepEqual(await click, { status: 200, json: { kind: 'ok', needsYou: true, lines: [NOT_PICKED] } });
+  assert.deepEqual(await r.poll(SESSION, prompt).done, GONE);
 });
 
 test('the plugin hook and the lounge agree end to end', async () => {
@@ -917,7 +933,6 @@ test('the plugin hook and the lounge agree end to end', async () => {
     if (prompt === undefined) await sleep(50);
   }
   assert.ok(prompt, 'the hook posted its PermissionRequest and got a prompt id');
-  await sleep(500);
   assert.deepEqual(await r.answer(SESSION, { prompt, choice: 'yes-once' }), { status: 200, json: { kind: 'ok', lines: ['answered'] } });
   assert.equal(await exited, 0);
   assert.equal(out.join(''), JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }));

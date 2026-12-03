@@ -26,7 +26,7 @@ interface Entry {
   picked: ((ok: boolean) => void)[];
 }
 
-const PROMPT = /^[A-Za-z0-9_-]{1,32}$/;
+export const PROMPT_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const TEXT_MAX = 500;
 const KEYS = new Set(['prompt', 'choice', 'message']);
 
@@ -125,14 +125,14 @@ export class DecisionBoard {
     });
   }
 
-  // A decision already made stays: the hook is still owed it.
+  // A decision not yet delivered goes too: the prompt was answered in the session or moved on, and a late click must never be printed into it.
   close(session: string, prompt: string): void {
     const e = this.entries.get(keyOf(session, prompt));
-    if (e !== undefined && e.decision === undefined) this.drop(e);
+    if (e !== undefined) this.drop(e);
   }
 
   closeSession(session: string): void {
-    for (const e of [...this.entries.values()]) if (e.session === session && e.decision === undefined) this.drop(e);
+    for (const e of [...this.entries.values()]) if (e.session === session) this.drop(e);
   }
 
   onDelivered(fn: (session: string, prompt: string, d: SessionDecision) => void): void {
@@ -178,7 +178,7 @@ export async function answerSession(sessions: LiveSessions, board: DecisionBoard
   const b = body as Record<string, unknown>;
   if (Object.keys(b).some((k) => !KEYS.has(k))) return bad('the body holds only prompt, choice and message');
   const { prompt, choice, message } = b;
-  if (typeof prompt !== 'string' || !PROMPT.test(prompt)) return bad('invalid prompt id');
+  if (typeof prompt !== 'string' || !PROMPT_ID.test(prompt)) return bad('invalid prompt id');
   if (typeof choice !== 'string' || choice === '' || choice.length > TEXT_MAX) return bad(`choice must be a text of 1 to ${TEXT_MAX} characters`);
   if (message !== undefined && (typeof message !== 'string' || message.length > TEXT_MAX || unsafeLine(message))) return bad(`message must be plain text of at most ${TEXT_MAX} characters`);
 

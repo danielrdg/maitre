@@ -5,7 +5,7 @@ import { warnOnce } from './floors.js';
 import type { LoungeAuth } from './lounge-server.js';
 import { defaultScanDeps, hostOf, liveFor, type ScanDeps } from './outside.js';
 import { message } from './pending.js';
-import { answerSession, type DecisionBoard } from './session-decisions.js';
+import { PROMPT_ID, answerSession, type DecisionBoard } from './session-decisions.js';
 import { HOOK_PROTOCOL } from './session-protocol.js';
 import { appendSessionLine } from './session-files.js';
 import { sessionKey, type LiveSessions } from './sessions.js';
@@ -43,7 +43,6 @@ const PR_URL = /https:\/\/github\.com\/[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,1
 const ELLIPSIS = '…';
 const MAX_COUNT = 100_000;
 const ASKED = new Set(['PreToolUse', 'PermissionRequest']);
-const PROMPT_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const ANSWER_PATH = /^\/api\/sessions\/([^/]+)\/answer$/;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -301,16 +300,18 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     return true;
   };
 
+  const forbidden = (req: IncomingMessage, res: ServerResponse): true => {
+    req.resume();
+    res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
+    res.end('Forbidden');
+    return true;
+  };
+
   return (req, res, url, auth) => {
     const board = deps.board;
     if (board !== undefined && url.pathname === '/api/hook/decision') {
       if (req.method !== 'GET') return notAllowed(req, res, 'GET');
-      if (auth !== 'header') {
-        req.resume();
-        res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
-        res.end('Forbidden');
-        return true;
-      }
+      if (auth !== 'header') return forbidden(req, res);
       guard(res, decision(req, res, board, url), '/api/hook/decision');
       return true;
     }
@@ -332,18 +333,8 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
       return true;
     }
     if (url.pathname !== '/api/hook') return false;
-    if (req.method !== 'POST') {
-      req.resume();
-      res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow: 'POST' });
-      res.end('Method not allowed');
-      return true;
-    }
-    if (auth !== 'header') {
-      req.resume();
-      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end('Forbidden');
-      return true;
-    }
+    if (req.method !== 'POST') return notAllowed(req, res, 'POST');
+    if (auth !== 'header') return forbidden(req, res);
     hook(req, res).catch((err: unknown) => {
       warnOnce(`/api/hook: ${message(err)}`);
       if (res.headersSent) res.destroy();

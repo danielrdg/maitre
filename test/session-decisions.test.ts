@@ -108,14 +108,20 @@ test('closeSession closes every prompt of that session only', async () => {
   assert.equal(board.isOpen('other', 'p3'), true);
 });
 
-test('a decision already made survives close: the hook is still owed it', async () => {
+test('close drops a decision not yet delivered: a late poll gets gone and nothing is delivered', async () => {
   const { board, delivered } = rig();
   board.open(S, 'p1');
   board.decide(S, 'p1', { behavior: 'allow' });
+  const picked = board.pickedUp(S, 'p1', 3_000);
   board.close(S, 'p1');
-  assert.deepEqual(await board.poll(S, 'p1', NEVER), { kind: 'decision', decision: { behavior: 'allow' } });
+  assert.equal(await picked, false);
+  assert.deepEqual(await board.poll(S, 'p1', NEVER), { kind: 'gone' });
   board.delivered(S, 'p1');
-  assert.equal(delivered.length, 1);
+  assert.equal(delivered.length, 0);
+  board.open(S, 'p2');
+  board.decide(S, 'p2', { behavior: 'allow' });
+  board.closeSession(S);
+  assert.deepEqual(await board.poll(S, 'p2', NEVER), { kind: 'gone' });
 });
 
 test('a prompt with no poll for 35 s is no longer open, and a poll opens it again', async () => {

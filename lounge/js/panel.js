@@ -81,7 +81,9 @@ function liveBlock(b, lang, answerable, note) {
 
 // A session's prompt gets buttons by the server's rule (answerOptions in src/session-decisions.ts); this is its copy,
 // held to it by test/fixtures/answer-options-cases.json. The server sends a hidden question filtered and marked, so the
-// raw-character check below is only the fail-safe: it reads a superset of what the server calls hidden.
+// raw-character check below is only the fail-safe: it reads a superset of what the server calls hidden (HIDE holds all
+// of \p{Cf}, so a zero-width joiner between two emoji, which the server allows, is read-only here). Stricter never
+// means an extra button.
 const APPROVE = { kind: 'none', why: 'approve it in the session' };
 const ANSWER = { kind: 'none', why: 'answer it in the session' };
 const VARIATION = /[︀-️\u{e0100}-\u{e01ef}]/gu;
@@ -120,14 +122,14 @@ export function sessionOptions(b) {
 
 // A session's prompt, answered through its hook: buttons only for what sessionOptions allows, and only when the
 // plugin's events are current and the prompt has the id the answer names. Anything else is the session's to answer.
-function sessionBlock(b, lang, outside) {
+function sessionBlock(b, lang, outside, hasSession) {
   const waits = b.tool === '' ? t(b.kind === 'permission' ? 'panel.waitsPermission' : 'panel.waitsQuestion', lang) : undefined;
   const readOnly = note => ({ ...readOnlyLive(b, lang, note), ...(waits ? { intro: waits } : {}) });
   if (outside.outdated === true) return readOnly(t('panel.outdated', lang));
   if (outside.plugin !== true) return readOnly(t('panel.noPlugin', lang));
   const inSession = t('panel.answerInSession', lang);
   const id = b.promptId;
-  if (typeof id !== 'string' || !id) return readOnly(inSession);
+  if (typeof id !== 'string' || !id || !hasSession) return readOnly(inSession);
   const o = sessionOptions(b);
   if (o.kind === 'none') return readOnly(inSession);
   const base = { live: true, session: true, key: `prompt:${id}`, id: { prompt: id } };
@@ -137,7 +139,7 @@ function sessionBlock(b, lang, outside) {
       ...base, kind: 'permission', intro: t('panel.permission', lang, { tool: b.tool }), question: null,
       input: typeof b.input === 'string' ? b.input : b.detail, truncated: cut, denyReason: true,
       options: o.choices.map(c => ({ key: null, text: t(c === 'no' ? 'panel.no' : 'panel.yesOnce', lang), detail: '', choice: c })),
-      freeText: false, ...(cut ? { note: t('panel.inputCut', lang) } : {}),
+      freeText: false, ...(cut ? { note: t('panel.inputCutSession', lang) } : {}),
     };
   }
   const q = b.questions[0];
@@ -176,6 +178,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
   // Another session under a room's marker (info.guest) has no tab of its own either.
   // A session of Claude Code that is no room's (info.outside) has no room: only the lounge's view of it, and what its hooks allow.
   const outside = info.live && info.outside && typeof info.outside === 'object' ? info.outside : undefined;
+  const hasSid = typeof info.session === 'string' && info.session !== '';
   const guest = !outside && info.live && info.guest === true;
   const room = info.live && !outside && !guest && !String(agent.id).includes('/') && agent.state !== 'queue' ? String(agent.id) : undefined;
   const parked = room !== undefined && info.parked === true;
@@ -184,7 +187,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
   // A room sent without a kind is still starting, and its record may not be written yet: not called hand-run.
   const placed = info.kind === 'code' || info.kind === 'scratch';
   const handRun = room !== undefined && !registered && placed ? t('panel.handRun', lang) : undefined;
-  const block = !b ? undefined : outside && b.kind ? sessionBlock(b, lang, outside) : b.kind ? liveBlock(b, lang, registered && !parked, guest ? t('panel.guest', lang) : handRun) : {
+  const block = !b ? undefined : outside && b.kind ? sessionBlock(b, lang, outside, hasSid) : b.kind ? liveBlock(b, lang, registered && !parked, guest ? t('panel.guest', lang) : handRun) : {
     reason: b.reason,
     options: b.options.map((o, i) => ({ key: 'ABC'[i], text: o.text, detail: o.detail, recommended: !!o.recommended })),
   };
@@ -206,8 +209,9 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     ...(registered ? { conversation: true } : {}),
     ...(guest && !b ? { guest: t('panel.guestIdle', lang) } : {}),
     ...(outside ? {
-      outside: true, session: info.session, followUp: outside.message === true,
-      ...(outside.open ? { open: outside.open } : {}), ...(outside.mayHold === true ? { mayHold: true } : {}),
+      outside: true, followUp: outside.message === true && hasSid,
+      ...(hasSid ? { session: info.session } : {}),
+      ...(outside.open && hasSid ? { open: outside.open } : {}), ...(outside.mayHold === true ? { mayHold: true } : {}),
       ...(outsideNoteOf(outside, lang) ? { outsideNote: outsideNoteOf(outside, lang) } : {}),
     } : {}),
     ...waitLine(agent, info, lang),

@@ -480,6 +480,8 @@ export function boot(doc = document) {
   stage.addEventListener('click', arm);
 
   let panelFor = null;
+  // The server always names a session's id; without one nothing is posted to api/sessions/undefined.
+  const hasSession = a => typeof a.info.session === 'string' && a.info.session !== '';
   // Kept here, not in the panel DOM: a room event re-renders the panel and re-enables its button.
   let termError = null, termBusy = false;
   // A wake takes up to a minute: who is being woken, and the last answer, outlive a re-render too.
@@ -489,7 +491,7 @@ export function boot(doc = document) {
   // text ({ agent, key, open, text }) outlives a re-render.
   const answers = answerStates({
     send: (a, body) => (a.info.outside
-      ? sendSessionAnswer(a.info.session, body, undefined, lang)
+      ? (hasSession(a) ? sendSessionAnswer(a.info.session, body, undefined, lang) : Promise.resolve({ kind: 'notSent', lines: [tr('session.answerInSession')] }))
       : sendAnswer(a.id, body, undefined, lang, answerTimeout(body))),
     // The server sends no state when a session's prompt goes stale: a 409 locks it until another prompt shows.
     sticky: a => !!a.info.outside,
@@ -511,11 +513,11 @@ export function boot(doc = document) {
     onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (message?.agent === a) message = null; convo.want(a); } },
   });
   // A session's follow-up: its own answer states, and the text being typed ({ agent, text }), like a room's message.
-  let follow = null;
+  let followDraft = null;
   const sessionMessages = answerStates({
-    send: (a, body) => sendSessionMessage(a.info.session, body.text, undefined, lang),
+    send: (a, body) => (hasSession(a) ? sendSessionMessage(a.info.session, body.text, undefined, lang) : Promise.resolve({ kind: 'notSent', lines: [tr('session.answerInSession')] })),
     onChange: a => { if (panelFor === a) openPanel(a); },
-    onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (follow?.agent === a) follow = null; } },
+    onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (followDraft?.agent === a) followDraft = null; } },
   });
   function sendSessionMessageFor(a, text) {
     const s = sessionMessages.get(a);
@@ -529,7 +531,7 @@ export function boot(doc = document) {
   }
   function closePanel() {
     panel.style.display = 'none'; panelFor = null; termError = null; woke = null; draft = null; answers.closed();
-    tab = 'details'; message = null; follow = null; convo.stop();
+    tab = 'details'; message = null; followDraft = null; convo.stop();
   }
   async function wakeFor(a) {
     const r = await wakes.run(a, lang);
@@ -542,13 +544,13 @@ export function boot(doc = document) {
     if (termBusy) return termError?.agent === a ? termError.message : null;
     termBusy = true;
     let r;
-    try { r = await (a.info.outside ? openSession(a.info.session, undefined, lang) : openTerminal(a.id, undefined, lang)); } finally { termBusy = false; }
+    try { r = await (a.info.outside ? (hasSession(a) ? openSession(a.info.session, undefined, lang) : { ok: false, message: tr('session.answerInSession') }) : openTerminal(a.id, undefined, lang)); } finally { termBusy = false; }
     termError = r.ok ? null : { agent: a, message: r.message };
     if (termError && panelFor === a) openPanel(a);
     return r.ok ? null : r.message;
   }
   function openPanel(a) {
-    if (panelFor !== a) { tab = 'details'; message = null; follow = null; convo.stop(); }
+    if (panelFor !== a) { tab = 'details'; message = null; followDraft = null; convo.stop(); }
     panelFor = a;
     const model = panelModel(a, lang);
     const key = model.block?.live ? model.block.key : undefined;
@@ -565,7 +567,7 @@ export function boot(doc = document) {
         onSessionAnswer: body => answers.answer(a, key, body), sessionAnswerState: answers.get(a),
         onOpenSession: () => terminalFor(a), openError: termError?.agent === a ? termError.message : null,
         onSessionMessage: text => sendSessionMessageFor(a, text), sessionMessageState: sessionMessages.get(a),
-        messageDraft: follow?.agent === a ? follow.text : '', onMessageDraft: text => { follow = { agent: a, text }; },
+        messageDraft: followDraft?.agent === a ? followDraft.text : '', onMessageDraft: text => { followDraft = { agent: a, text }; },
         conversation: {
           tab, ...(convo.get(a) ?? { turns: null, error: null }),
           onTab: next => { tab = next; if (next === 'conversation') convo.want(a); else convo.stop(); openPanel(a); },

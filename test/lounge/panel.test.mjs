@@ -767,7 +767,9 @@ test('a typed reason survives a re-render and every change is reported', () => {
 test('a truncated session permission offers No only', () => {
   const { root } = sessionRoot(sessionPermission({ truncated: true }));
   assert.deepEqual(answerButtons(root).map(buttonText), ['No']);
-  assert.ok(textOf(root).includes(t('panel.inputCut')));
+  assert.ok(textOf(root).includes(t('panel.inputCutSession')));
+  assert.ok(!textOf(root).includes(t('panel.inputCut')), 'the room text says terminal');
+  assert.ok(!/terminal/i.test(t('panel.inputCutSession')) && !/terminal/i.test(t('panel.inputCutSession', 'pt-BR')));
 });
 
 test('ExitPlanMode, multiSelect, several questions and hidden questions are read-only', () => {
@@ -953,4 +955,34 @@ test('a session question with no options degrades to read-only instead of throwi
   assert.equal(panelModel(sessionAgent(b)).block.readOnly, true);
   assert.deepEqual(sessionOptions(b), { kind: 'question', labels: [] });
   assert.equal(panelModel(sessionAgent(sessionQuestion({ questions: [{ question: 'Which?', options: [] }] }))).block.readOnly, true);
+});
+
+test('a session figure without a string session id offers nothing to post: read-only, no open, no follow-up, no session key', () => {
+  for (const session of [undefined, null, 7, '']) {
+    const a = sessionAgent(sessionPermission(), { open: 'tmux', message: true });
+    a.info.session = session;
+    const m = panelModel(a);
+    assert.equal(m.block.readOnly, true, String(session));
+    assert.equal(m.block.note, t('panel.answerInSession'));
+    assert.equal('open' in m, false);
+    assert.equal(m.followUp, false);
+    assert.equal('session' in m, false, String(session));
+  }
+  assert.equal(panelModel(sessionAgent(sessionPermission())).block.live, true);
+});
+
+test("the page's hidden-character rule is stricter than the server's and never offers an extra button", async () => {
+  const { answerOptions } = await import('../../dist/src/session-decisions.js');
+  const q = (label, description) => ({ kind: 'question', tool: 'AskUserQuestion', detail: '', questions: [{ question: 'Q?', options: [{ label, ...(description ? { description } : {}) }, { label: 'other' }] }] });
+  const probes = [
+    q('plain'), q('café'), q('👨‍👩'), q('a‌b'), q('a‎b'), q('ok‮gpj.exe'), q('a️'),
+    q('x', 'two\nlines\tand tabs'), q('x', 'bell\u0007'), q('x', 'soft­hyphen'),
+  ];
+  for (const b of probes) {
+    const server = answerOptions(b), page = sessionOptions(b);
+    if (page.kind === 'question') assert.equal(server.kind, 'question', JSON.stringify(b.questions[0].options[0]));
+  }
+  const joined = q('👨‍👩');
+  assert.equal(answerOptions(joined).kind, 'question', 'the server allows a joiner between two emoji');
+  assert.equal(sessionOptions(joined).kind, 'none', 'the page reads it as hidden: read-only');
 });

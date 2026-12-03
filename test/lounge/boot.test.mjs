@@ -1,0 +1,88 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { boot } from '../../lounge/js/main.js';
+
+// A page just real enough for boot(): every element is a stub, the canvas context swallows any call.
+const noop = () => {};
+function ctx2d() {
+  const store = {};
+  return new Proxy(store, {
+    get: (o, k) => (k in o ? o[k] : k === 'measureText' ? () => ({ width: 0 }) : k === 'getImageData' ? (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }) : k === 'createImageData' ? (w, h) => ({ data: new Uint8ClampedArray(w * h * 4), width: w, height: h }) : k === 'createLinearGradient' || k === 'createRadialGradient' || k === 'createPattern' ? () => ({ addColorStop: noop }) : noop),
+    set: (o, k, v) => { o[k] = v; return true; },
+  });
+}
+let ownerDoc = null;
+function element(tag) {
+  const e = {
+    ownerDocument: ownerDoc, tag, tagName: tag.toUpperCase(), children: [], style: {}, dataset: {}, className: '', textContent: '', width: 0, height: 0,
+    classList: { toggle: noop, add: noop, remove: noop, contains: () => false },
+    append(...c) { e.children.push(...c); }, appendChild(c) { e.children.push(c); return c; }, replaceChildren(...c) { e.children = c; },
+    addEventListener: noop, removeEventListener: noop, setAttribute: noop, remove: noop, focus: noop, contains: () => false,
+    querySelector: () => null, querySelectorAll: () => [], getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 800 }),
+    getContext: () => ctx2d(), toDataURL: () => '', insertBefore: noop,
+  };
+  return e;
+}
+
+function page() {
+  const frames = [];
+  const els = new Map();
+  const doc = ownerDoc = {
+    documentElement: element('html'), title: '', hidden: false,
+    getElementById: id => { if (!els.has(id)) els.set(id, element('div')); return els.get(id); },
+    createElement: element, createTextNode: text => ({ tag: '#text', textContent: text }),
+    querySelectorAll: () => [], addEventListener: noop, removeEventListener: noop,
+  };
+  doc.defaultView = {
+    location: { search: '' }, performance: { now: () => 0 }, screen: { availWidth: 1920, availHeight: 1080 },
+    outerWidth: 1280, outerHeight: 800, innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1,
+    setTimeout: () => 0, setInterval: () => 0, clearTimeout: noop, clearInterval: noop, resizeTo: noop, moveTo: noop,
+    requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, addEventListener: noop, removeEventListener: noop,
+    document: doc,
+  };
+  return { doc, frames };
+}
+
+// The live lounge and the demo are the building: a name that boot() declares must not hide one it imports.
+test('the lounge page runs frames in building mode (live and demo) without throwing', () => {
+  const sources = [];
+  class FakeSource {
+    constructor(url) { this.url = url; this.listeners = {}; sources.push(this); }
+    addEventListener(type, fn) { this.listeners[type] = fn; }
+    close() {}
+  }
+  const was = globalThis.EventSource, wasDoc = globalThis.document;
+  globalThis.EventSource = FakeSource;
+  try {
+    for (const search of ['', '?demo=1']) {
+      const { doc, frames } = page();
+      doc.defaultView.location.search = search;
+      globalThis.document = doc;
+      boot(doc);
+      assert.equal(frames.length, 1, `${search || 'live'}: the first frame is queued`);
+      if (search === '') {
+        const src = sources.at(-1);
+        const room = { room: '@s1', session: 's1', model: 'opus', state: 'blocked', since: 1, updatedAt: 1, task: 't', steps: [], subagents: [], kind: 'code', project: 'api',
+          block: { kind: 'permission', tool: 'Bash', detail: 'ls', promptId: 'p1' }, outside: { host: 'tmux', plugin: true, label: 'api', folder: '/w/api' } };
+        src.listeners.snapshot({ data: JSON.stringify({ rooms: [room], floors: [{ project: 'api', floor: 1, theme: 'deco', locked: false }] }) });
+      }
+      for (let i = 0; i < 4; i++) frames.shift()(i * 40);
+      assert.equal(frames.length, 1, `${search || 'live'}: it keeps asking for frames after four`);
+    }
+  } finally {
+    if (was === undefined) delete globalThis.EventSource; else globalThis.EventSource = was;
+    if (wasDoc === undefined) delete globalThis.document; else globalThis.document = wasDoc;
+  }
+});
+
+test('main.js declares no binding that shadows one of its imports', () => {
+  const src = readFileSync(new URL('../../lounge/js/main.js', import.meta.url), 'utf8');
+  const imported = new Set();
+  for (const m of src.matchAll(/^import \{([^}]*)\} from/gm)) {
+    for (const part of m[1].split(',')) imported.add(part.trim().split(/\s+as\s+/).pop());
+  }
+  imported.delete('');
+  const declared = [...src.matchAll(/\b(?:let|const|var|function)\s+([A-Za-z_$][\w$]*)/g)].map(m => m[1]);
+  assert.deepEqual(declared.filter(n => imported.has(n)), []);
+});

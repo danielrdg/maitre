@@ -89,7 +89,7 @@ test('the answer strings exist and are translated in both languages', () => {
 test('the session strings exist in both languages and pt-BR is translated', () => {
   const keys = [
     'panel.noPlugin', 'panel.outdated', 'panel.answerInSession', 'panel.appNote', 'panel.terminalNote', 'panel.waitsPermission', 'panel.waitsQuestion',
-    'panel.denyReason', 'panel.peerNote', 'panel.mayHold', 'panel.checkSession', 'panel.followPlaceholder',
+    'panel.denyReason', 'panel.peerNote', 'panel.mayHold', 'panel.checkSession', 'panel.followPlaceholder', 'panel.inputCutSession',
     'session.moved', 'session.notPicked', 'session.approveInSession', 'session.answerInSession', 'session.answered',
   ];
   for (const k of keys) {

@@ -2,9 +2,11 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { HOOK_EVENTS, type HookLine } from './events.js';
 import { warnOnce } from './floors.js';
+import { checkMessage, type SpawnTerminal } from './lounge-reception.js';
 import type { LoungeAuth } from './lounge-server.js';
 import { defaultScanDeps, hostOf, liveFor, type ScanDeps } from './outside.js';
 import { message } from './pending.js';
+import { CANNOT_MESSAGE, CANNOT_OPEN, NOT_DELIVERED, NOT_RUNNING, PEER_MAY_HOLD, PEER_SENT, actionsFor, openOutside, sendPeerMessage } from './session-actions.js';
 import { PROMPT_ID, answerSession, type DecisionBoard } from './session-decisions.js';
 import { HOOK_PROTOCOL } from './session-protocol.js';
 import { appendSessionLine } from './session-files.js';
@@ -37,13 +39,14 @@ export interface SessionRouteDeps {
   now?: () => number;
   scan?: Pick<ScanDeps, 'sessionsDir' | 'proc' | 'uid' | 'onlyFiles'>;
   board?: DecisionBoard;
+  spawnTerminal?: SpawnTerminal;
 }
 
 const PR_URL = /https:\/\/github\.com\/[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}\/pull\/\d{1,10}(?!\d)/;
 const ELLIPSIS = '…';
 const MAX_COUNT = 100_000;
 const ASKED = new Set(['PreToolUse', 'PermissionRequest']);
-const ANSWER_PATH = /^\/api\/sessions\/([^/]+)\/answer$/;
+const SESSION_PATH = /^\/api\/sessions\/([^/]+)\/(answer|open|message)$/;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const size = (v: unknown): number => Buffer.byteLength(JSON.stringify(v));
@@ -256,33 +259,67 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     send(res, 200, reply);
   }
 
-  async function answer(req: IncomingMessage, res: ServerResponse, board: DecisionBoard, session: string): Promise<void> {
+  // The browser routes' body: JSON, within the cap. undefined: the reply was sent.
+  async function jsonBody(req: IncomingMessage, res: ServerResponse): Promise<{ body: unknown } | undefined> {
     const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/json') {
       req.resume();
       fail(res, 400, 'the body must be JSON (content-type: application/json)');
-      return;
+      return undefined;
     }
     if (Number(req.headers['content-length'] ?? 0) > HOOK_BODY_MAX) {
       req.resume();
       tooLarge(res);
-      return;
+      return undefined;
     }
     const raw = await readBody(req);
     if (raw === undefined) {
       tooLarge(res);
-      return;
+      return undefined;
     }
-    let body: unknown;
     try {
-      body = JSON.parse(raw.toString('utf8'));
+      return { body: JSON.parse(raw.toString('utf8')) };
     } catch {
       fail(res, 400, 'the body is not valid JSON');
-      return;
+      return undefined;
     }
-    const out = await answerSession(deps.sessions, board, session, body);
+  }
+
+  async function answer(req: IncomingMessage, res: ServerResponse, board: DecisionBoard, session: string): Promise<void> {
+    const parsed = await jsonBody(req, res);
+    if (parsed === undefined) return;
+    const out = await answerSession(deps.sessions, board, session, parsed.body);
     if ('error' in out) fail(res, out.status, out.error);
     else send(res, 200, { kind: 'ok', lines: out.lines, ...(out.needsYou === true ? { needsYou: true } : {}) });
+  }
+
+  // The session's own pane, from the registry's facts: the id is all the page sends.
+  async function open(req: IncomingMessage, res: ServerResponse, session: string): Promise<void> {
+    const parsed = await jsonBody(req, res);
+    if (parsed === undefined) return;
+    if (!isObject(parsed.body) || Object.keys(parsed.body).length > 0) return void fail(res, 400, 'the request must be an empty JSON object');
+    if (!deps.sessions.live(session)) return void fail(res, 409, NOT_RUNNING);
+    const f = deps.sessions.facts(session);
+    if (f === undefined || actionsFor(f, deps.env).open === undefined) return void fail(res, 409, CANNOT_OPEN);
+    const opened = await openOutside(f, deps.env, deps.spawnTerminal !== undefined ? { spawnTerminal: deps.spawnTerminal } : {});
+    if (opened.ok) send(res, 200, { kind: 'ok' });
+    else fail(res, opened.status, opened.message);
+  }
+
+  // The panel's follow-up: written to the session's own messaging socket, never to a path a client names.
+  async function messageTo(req: IncomingMessage, res: ServerResponse, session: string): Promise<void> {
+    const parsed = await jsonBody(req, res);
+    if (parsed === undefined) return;
+    const m = checkMessage(parsed.body);
+    if (typeof m === 'string') return void fail(res, 400, m);
+    if (!deps.sessions.live(session)) return void fail(res, 409, NOT_RUNNING);
+    if (deps.sessions.block(session)?.promptId !== undefined) return void fail(res, 409, 'answer the prompt first');
+    const f = deps.sessions.facts(session);
+    if (f === undefined || f.messagingSocket === undefined || actionsFor(f, deps.env).message !== true) return void fail(res, 409, CANNOT_MESSAGE);
+    const sent = await sendPeerMessage(f.messagingSocket, m.text);
+    if (!sent.sent) return void send(res, 200, { kind: 'notSent', lines: [`${NOT_DELIVERED}: ${sent.why}`] });
+    const mayHold = f.host === 'desktop' || deps.sessions.view(session)?.outside?.mayHold === true;
+    send(res, 200, { kind: 'ok', lines: [PEER_SENT + (mayHold ? PEER_MAY_HOLD : '')] });
   }
 
   const guard = (res: ServerResponse, work: Promise<void>, what: string): void => {
@@ -315,12 +352,12 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
       guard(res, decision(req, res, board, url), '/api/hook/decision');
       return true;
     }
-    const answerFor = board !== undefined ? ANSWER_PATH.exec(url.pathname) : null;
-    if (board !== undefined && answerFor !== null) {
+    const sessionFor = SESSION_PATH.exec(url.pathname);
+    if (sessionFor !== null && (sessionFor[2] !== 'answer' || board !== undefined)) {
       if (req.method !== 'POST') return notAllowed(req, res, 'POST');
       let session: string;
       try {
-        session = decodeURIComponent(answerFor[1]!);
+        session = decodeURIComponent(sessionFor[1]!);
       } catch {
         req.resume();
         return fail(res, 400, 'invalid session id');
@@ -329,7 +366,8 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
         req.resume();
         return fail(res, 400, 'invalid session id');
       }
-      guard(res, answer(req, res, board, session), '/api/sessions/answer');
+      const what = sessionFor[2]!;
+      guard(res, what === 'answer' ? answer(req, res, board!, session) : what === 'open' ? open(req, res, session) : messageTo(req, res, session), `/api/sessions/${what}`);
       return true;
     }
     if (url.pathname !== '/api/hook') return false;

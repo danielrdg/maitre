@@ -43,7 +43,7 @@ export interface ReceptionDeps {
 }
 
 export type TerminalCommand = { cmd: string; args: string[] };
-type SpawnTerminal = (c: TerminalCommand, env: NodeJS.ProcessEnv) => void | Promise<void>;
+export type SpawnTerminal = (c: TerminalCommand, env: NodeJS.ProcessEnv) => void | Promise<void>;
 
 const MAX_BODY_BYTES = 16 * 1024;
 const MAX_WAITING = 3;
@@ -59,8 +59,8 @@ export const RECEPTION_WAIT_MS = 60_000;
 const SHOW_ENV_TIMEOUT_MS = 5_000;
 const BUSY = 'the maître is busy, try again';
 const TOO_SLOW = 'the maître took too long to answer; check the lounge before sending it again';
-const NO_DISPLAY = 'no display; run maitre in a terminal';
-const NO_TERMINAL = 'no terminal found; install x-terminal-emulator or gnome-terminal';
+export const NO_DISPLAY = 'no display; run maitre in a terminal';
+export const NO_TERMINAL = 'no terminal found; install x-terminal-emulator or gnome-terminal';
 // What a terminal needs from the graphical session; only filled in when the service env lacks them.
 const SESSION_VARS = ['DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR'];
 
@@ -184,8 +184,8 @@ function which(name: string, env: NodeJS.ProcessEnv): string | undefined {
   return undefined;
 }
 
-export function terminalCommand(env: NodeJS.ProcessEnv): TerminalCommand | undefined {
-  const attach = [which('herdr', env) ?? 'herdr', '--session', herdrSession(env)];
+export function terminalCommand(env: NodeJS.ProcessEnv, session = herdrSession(env)): TerminalCommand | undefined {
+  const attach = [which('herdr', env) ?? 'herdr', '--session', session];
   const x = which('x-terminal-emulator', env);
   if (x !== undefined) return { cmd: x, args: ['-e', ...attach] };
   const gnome = which('gnome-terminal', env);
@@ -226,7 +226,7 @@ export async function displayEnv(env: NodeJS.ProcessEnv): Promise<NodeJS.Process
   return out;
 }
 
-function spawnDetached(c: TerminalCommand, env: NodeJS.ProcessEnv): Promise<void> {
+export function spawnDetached(c: TerminalCommand, env: NodeJS.ProcessEnv): Promise<void> {
   return new Promise((resolve, reject) => {
     const child = spawn(c.cmd, c.args, { detached: true, stdio: 'ignore', env });
     child.once('error', reject);
@@ -619,7 +619,7 @@ const PLAIN_MESSAGE = 'the text holds hidden or control characters; type it in t
 const ON_A_PROMPT = 'is waiting on a prompt: answer it in the panel or its tab';
 
 // Never puts the client's text in its message. Newlines are fine: `herdr agent prompt` pastes the text whole.
-function checkMessage(body: unknown): { text: string } | string {
+export function checkMessage(body: unknown): { text: string } | string {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return 'the request must be a JSON object with a text';
   const b = body as Record<string, unknown>;
   if (Object.keys(b).some((k) => k !== 'text')) return 'the request holds an unknown field';

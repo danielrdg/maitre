@@ -11,7 +11,9 @@ import {
   agentStatus,
   closeWorkspace,
   createWorkspace,
+  HerdrError,
   ensureServer,
+  focusPaneTab,
   herdrSession,
   listWorkspaces,
   prompt,
@@ -220,4 +222,43 @@ test('a herdr call that never answers is killed after the timeout and fails with
   const t0 = Date.now();
   await assert.rejects(listWorkspaces(), { code: 'exec_failed', message: 'herdr workspace list: timed out after 0.3 s' });
   assert.ok(Date.now() - t0 < 5_000);
+});
+
+test('focusPaneTab passes the given session, not MAITRE_HERDR_SESSION', async () => {
+  process.env.MAITRE_HERDR_SESSION = 'sandbox';
+  await focusPaneTab('w1:p1', 'other');
+  assert.deepEqual(calls(), [
+    ['--session', 'other', 'pane', 'get', 'w1:p1'],
+    ['--session', 'other', 'tab', 'focus', 'w1:t1'],
+  ]);
+  assert.equal(process.env.MAITRE_HERDR_SESSION, 'sandbox', 'the process env is not changed');
+});
+
+test('focusPaneTab hands herdr no inherited HERDR_* variable, and keeps the rest', async () => {
+  const seen = join(dir, 'env.out');
+  const bin = join(dir, 'bin', 'herdr');
+  writeFileSync(bin, `#!/bin/sh\nenv > "${seen}"\necho '{"result":{"pane":{"tab_id":"w1:t1"}}}'\n`);
+  chmodSync(bin, 0o755);
+  process.env.HERDR_SOCKET_PATH = '/elsewhere/herdr.sock';
+  process.env.HERDR_PANE_ID = 'w9:p9';
+  process.env.HERDR_ENV = '1';
+  await focusPaneTab('w1:p1', 'other');
+  const env = readFileSync(seen, 'utf8');
+  assert.ok(!/^HERDR_/m.test(env), env);
+  assert.match(env, /^MAITRE_HERDR_SESSION=other$/m);
+  assert.match(env, /^PATH=/m);
+});
+
+test('focusPaneTab: a missing pane keeps herdr’s code, a reply without a tab is bad_response, and an id that looks like an option never reaches herdr', async () => {
+  process.env.FAKE_HERDR_REPLY_pane_get = JSON.stringify({ error: { code: 'pane_not_found', message: 'nf' } });
+  process.env.FAKE_HERDR_EXIT_pane_get = '1';
+  await assert.rejects(focusPaneTab('w9:p9', 'other'), (e: unknown) => e instanceof HerdrError && e.code === 'pane_not_found');
+  assert.equal(calls().length, 1, 'tab focus is not tried');
+  process.env.FAKE_HERDR_REPLY_pane_get = JSON.stringify({ id: 'x', result: { type: 'pane_info', pane: { pane_id: 'w1:p1' } } });
+  delete process.env.FAKE_HERDR_EXIT_pane_get;
+  await assert.rejects(focusPaneTab('w1:p1', 'other'), (e: unknown) => e instanceof HerdrError && e.code === 'bad_response');
+  const n = calls().length;
+  for (const bad of ['-x', '', 'a b', 'w1:p1;x']) await assert.rejects(focusPaneTab(bad, 'other'), (e: unknown) => e instanceof HerdrError && e.code === 'bad_target');
+  await assert.rejects(focusPaneTab('w1:p1', '-x'), (e: unknown) => e instanceof HerdrError && e.code === 'bad_target');
+  assert.equal(calls().length, n);
 });

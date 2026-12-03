@@ -35,6 +35,7 @@ const canned = {
   agent_send_keys: () => ok('agent:send-keys', { type: 'ok' }),
   pane_send_text: () => ok('pane:send-text', { type: 'ok' }),
   pane_get: () => ok('pane:get', { type: 'pane_info', pane }),
+  tab_focus: () => ok('tab:focus', { type: 'tab_info', tab: { tab_id: 'w1:t1', workspace_id: 'w1', focused: true } }),
   pane_run: () => '',
   pane_read: () => '$ echo hi\nhi\n$\n',
 };
@@ -296,6 +297,10 @@ function stateful(file) {
       if (rest.includes('--workspace') && !st.workspaces[w]) return fail('workspace_not_found');
       const panes = Object.keys(st.panes).filter((pid) => !rest.includes('--workspace') || st.panes[pid].ws === w).map(paneJson);
       return { out: ok('pane:list', { type: 'pane_list', panes }), code: 0 };
+    }
+    case 'tab_focus': {
+      const wid = /^(w\d+):t1$/.exec(id ?? '')?.[1];
+      return wid && st.workspaces[wid] ? { out: ok('tab:focus', { type: 'tab_info', tab: { tab_id: id, workspace_id: wid, focused: true } }), code: 0 } : fail('tab_not_found');
     }
     case 'pane_get':
       return st.panes[id] ? { out: ok('pane:get', { type: 'pane_info', pane: paneJson(id) }), code: 0 } : fail('pane_not_found');

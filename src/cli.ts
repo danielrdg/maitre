@@ -23,6 +23,7 @@ import { parseSetupArgs, runSetup, type SetupOptions } from './setup.js';
 import { recordRoomExit, reservedFlag, runRoom } from './room-run.js';
 import { pruneSessions, replaySessions } from './session-files.js';
 import { DecisionBoard, answerSession } from './session-decisions.js';
+import { actionsFor } from './session-actions.js';
 import { interactive, sessionRoutes } from './session-routes.js';
 import { LiveSessions } from './sessions.js';
 import { warnOnce } from './floors.js';
@@ -593,6 +594,7 @@ export async function main(argv: string[]): Promise<void> {
     new LiveSessions(process.env, {
       isRoomSession: (s) => rooms.knowsSession(s),
       interactive: (s) => interactive(s, scanDeps),
+      actions: (f) => actionsFor(f, process.env),
       openPrompt: (s, p) => board.isOpen(s, p),
       promptGone: (s, p) => board.close(s, p),
       sessionGone: (s) => board.closeSession(s),

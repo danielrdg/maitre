@@ -3,14 +3,17 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { spawn } from 'node:child_process';
+import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { HookLine } from '../src/events.js';
 import { LiveRooms, liveRoutes } from '../src/live-api.js';
+import type { SpawnTerminal } from '../src/lounge-reception.js';
 import { startLoungeServer, type LoungeServer } from '../src/lounge-server.js';
 import type { ProcInfo, ScanDeps } from '../src/outside.js';
 import type { RoomState } from '../src/room-state.js';
+import { NOT_DELIVERED, PEER_MAY_HOLD, PEER_SENT } from '../src/session-actions.js';
 import { DEFAULT_DENY, DecisionBoard, MOVED, NOT_PICKED, STALE_MS, answerSession } from '../src/session-decisions.js';
 import { replaySessions } from '../src/session-files.js';
 import { HOOK_BODY_MAX, HOOK_CAPS, HOOK_PROTOCOL, hookLine, interactive, sessionRoutes } from '../src/session-routes.js';
@@ -18,6 +21,8 @@ import { HOOK_EVENTS } from '../src/events.js';
 import { scanOutside } from '../src/outside.js';
 import { HOOK_PROTOCOL as PROTOCOL_FILE } from '../src/session-protocol.js';
 import { LiveSessions, MAX_SESSIONS, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
+import { fakeBin } from './fake-bin.js';
+import { herdrSandbox } from './herdr-sandbox.js';
 import { CLAUDE_EXE, fakeProc, writeEntry } from './outside-fixtures.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -74,7 +79,7 @@ interface Http {
   contentType?: string | null;
 }
 
-async function rig(deps: SessionsDeps = {}, holdMs = 1_000): Promise<Rig> {
+async function rig(deps: SessionsDeps = {}, holdMs = 1_000, routes: { env?: NodeJS.ProcessEnv; spawnTerminal?: SpawnTerminal } = {}): Promise<Rig> {
   const home = tmp('maitre-hook-api-');
   const registry = join(home, 'claude-sessions');
   const env = { HOME: home, MAITRE_HOME: join(home, '.maitre'), XDG_CONFIG_HOME: join(home, '.config'), CLAUDE_CONFIG_DIR: join(home, '.claude') };
@@ -102,7 +107,7 @@ async function rig(deps: SessionsDeps = {}, holdMs = 1_000): Promise<Rig> {
   });
   board.onDelivered((s, p, d) => sessions.answered(s, p, d.behavior === 'deny'));
   rooms.attach(sessions);
-  const hook = sessionRoutes({ sessions, env, now: () => clock.t, scan: scanDeps, board });
+  const hook = sessionRoutes({ sessions, env: { ...env, ...routes.env }, now: () => clock.t, scan: scanDeps, board, ...(routes.spawnTerminal !== undefined ? { spawnTerminal: routes.spawnTerminal } : {}) });
   const live = liveRoutes(rooms);
   const root = tmp('maitre-hook-root-');
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>x</title>');
@@ -937,4 +942,190 @@ test('the plugin hook and the lounge agree end to end', async () => {
   assert.equal(await exited, 0);
   assert.equal(out.join(''), JSON.stringify({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: { behavior: 'allow' } } }));
   assert.equal(view(r)?.block, undefined);
+});
+
+const HERDR_SOCK = '/h/.config/herdr/sessions/maitre-other/herdr.sock';
+const sockets: Server[] = [];
+after(() => {
+  for (const s of sockets) s.close();
+});
+
+async function peer(): Promise<{ path: string; got: string[] }> {
+  const path = join(tmp('mt-peer-'), 's');
+  const got: string[] = [];
+  const server = createServer((c) => {
+    c.setEncoding('utf8');
+    c.on('data', (d: string) => got.push(d));
+    c.on('error', () => {});
+  });
+  sockets.push(server);
+  await new Promise<void>((ok) => server.listen(path, ok));
+  return { path, got };
+}
+
+const openPost = (r: Rig, session: string, b: unknown = {}) => r.http('POST', `/api/sessions/${session}/open`, { browser: true, body: b }).done;
+const messagePost = (r: Rig, session: string, b: unknown) => r.http('POST', `/api/sessions/${session}/message`, { browser: true, body: b }).done;
+
+test('open is refused for a session with no verified backend', async () => {
+  const spawned: unknown[] = [];
+  const r = await rig({}, 1_000, { spawnTerminal: () => void spawned.push(1) });
+  r.live(SESSION, 301);
+  r.scan();
+  assert.deepEqual(await openPost(r, SESSION), NOT_SENT(409, 'cannot open this session from the lounge'));
+  assert.deepEqual(await openPost(r, '0a1b2c3d-0000-4000-8000-0000000000ff'), NOT_SENT(409, 'not running'), 'a session the lounge does not know');
+  await r.post(body({ reason: 'other' }, SESSION, 'SessionEnd'));
+  assert.deepEqual(await openPost(r, SESSION), NOT_SENT(409, 'not running'), 'a session that left');
+  assert.deepEqual(spawned, []);
+});
+
+test('open replies {kind: ok} when the backend opens it (herdr)', async () => {
+  const sb = herdrSandbox();
+  const fb = fakeBin();
+  try {
+    fb.add('x-terminal-emulator');
+    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle' } } });
+    const spawned: { cmd: string; args: string[] }[] = [];
+    const r = await rig({}, 1_000, { env: { DISPLAY: ':99', PATH: [fb.bin, sb.bin].join(delimiter) }, spawnTerminal: (c) => void spawned.push(c) });
+    r.live(SESSION, 302);
+    r.procs[302] = info({ env: { HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK } });
+    r.scan();
+    assert.deepEqual(await openPost(r, SESSION), { status: 200, json: { kind: 'ok' } });
+    assert.equal(spawned.length, 1);
+    assert.deepEqual(spawned[0]!.args.slice(-2), ['--session', 'maitre-other']);
+    const log = readFileSync(sb.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+    assert.deepEqual(log.at(-1), ['--session', 'maitre-other', 'tab', 'focus', 'w2:t1']);
+    sb.setState({ next: 1, workspaces: {}, panes: {} });
+    assert.deepEqual(await openPost(r, SESSION), NOT_SENT(409, 'not running'), 'the pane is gone');
+    assert.equal(spawned.length, 1);
+  } finally {
+    fb.cleanup();
+    sb.restore();
+  }
+});
+
+test('open replies {kind: ok} when the backend opens it (tmux)', async () => {
+  const fb = fakeBin();
+  try {
+    fb.add('x-terminal-emulator');
+    fb.add('tmux');
+    const spawned: { cmd: string; args: string[] }[] = [];
+    const r = await rig({}, 1_000, { env: { DISPLAY: ':99', PATH: fb.bin }, spawnTerminal: (c) => void spawned.push(c) });
+    r.live(SESSION, 303);
+    r.procs[303] = info({ env: { TMUX: '/tmp/tmux-1000/default,77,0', TMUX_PANE: '%3' } });
+    r.scan();
+    assert.deepEqual(await openPost(r, SESSION), { status: 200, json: { kind: 'ok' } });
+    assert.deepEqual(fb.calls('tmux').map((c) => c[2]), ['select-window', 'select-pane']);
+    assert.deepEqual(spawned[0]!.args.slice(1), ['tmux', '-S', '/tmp/tmux-1000/default', 'attach-session', '-t', '%3']);
+  } finally {
+    fb.cleanup();
+  }
+});
+
+test('message is refused while a prompt is open, and for a session with no socket', async () => {
+  const r = await rig();
+  const p = await peer();
+  r.live(SESSION, 401, { pid: 401, messagingSocketPath: p.path });
+  await r.ask(SESSION, 401);
+  r.scan();
+  assert.deepEqual(await messagePost(r, SESSION, { text: 'hi' }), NOT_SENT(409, 'answer the prompt first'));
+  const other = '0a1b2c3d-0000-4000-8000-000000000002';
+  r.live(other, 402);
+  await r.post(body({}, other));
+  r.scan();
+  assert.deepEqual(await messagePost(r, other, { text: 'hi' }), NOT_SENT(409, 'cannot message this session from the lounge'));
+  assert.deepEqual(await messagePost(r, '0a1b2c3d-0000-4000-8000-0000000000ff', { text: 'hi' }), NOT_SENT(409, 'not running'));
+  await new Promise((ok) => setTimeout(ok, 50));
+  assert.deepEqual(p.got, [], 'nothing reached the socket');
+});
+
+test('message reports sent, with the hold note for a bypass-mode session', async () => {
+  const r = await rig();
+  const p = await peer();
+  r.live(SESSION, 411, { pid: 411, messagingSocketPath: p.path });
+  r.scan();
+  assert.deepEqual(await messagePost(r, SESSION, { text: 'line one\nline two' }), { status: 200, json: { kind: 'ok', lines: [PEER_SENT] } });
+  const bypass = '0a1b2c3d-0000-4000-8000-000000000003';
+  const q = await peer();
+  r.live(bypass, 412, { pid: 412, messagingSocketPath: q.path });
+  await r.post(body({ permission_mode: 'bypassPermissions' }, bypass, 'UserPromptSubmit'));
+  r.scan();
+  assert.deepEqual(await messagePost(r, bypass, { text: 'go on' }), { status: 200, json: { kind: 'ok', lines: [PEER_SENT + PEER_MAY_HOLD] } });
+  const desktop = '0a1b2c3d-0000-4000-8000-000000000004';
+  const d = await peer();
+  r.live(desktop, 413, { pid: 413, messagingSocketPath: d.path, entrypoint: 'claude-desktop' });
+  r.scan();
+  assert.deepEqual(await messagePost(r, desktop, { text: 'hello' }), { status: 200, json: { kind: 'ok', lines: [PEER_SENT + PEER_MAY_HOLD] } });
+  await new Promise((ok) => setTimeout(ok, 50));
+  assert.equal(p.got.join(''), '{"type":"user","message":{"role":"user","content":"line one\\nline two"}}\n');
+  assert.equal(q.got.join(''), '{"type":"user","message":{"role":"user","content":"go on"}}\n');
+});
+
+test('message says not delivered, with status 200, when the socket refuses the connection', async () => {
+  const r = await rig();
+  const stale = join(tmp('mt-stale-'), 's');
+  const child = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(stale)}, () => console.log('up'))`], { stdio: ['ignore', 'pipe', 'ignore'] });
+  await new Promise<void>((ok) => child.stdout.once('data', () => ok()));
+  child.kill('SIGKILL');
+  await new Promise((ok) => child.once('exit', ok));
+  r.live(SESSION, 421, { pid: 421, messagingSocketPath: stale });
+  r.scan();
+  const res = await messagePost(r, SESSION, { text: 'secret words' });
+  assert.equal(res.status, 200);
+  const j = res.json as { kind: string; lines: string[] };
+  assert.equal(j.kind, 'notSent');
+  assert.equal(j.lines.length, 1);
+  assert.ok(j.lines[0]!.startsWith(`${NOT_DELIVERED}: `) && j.lines[0]!.includes('ECONNREFUSED'), j.lines[0]);
+  assert.ok(!j.lines[0]!.includes('secret') && !j.lines[0]!.includes(stale));
+});
+
+test('a client cannot choose the socket or the pane', async () => {
+  const spawned: unknown[] = [];
+  const r = await rig({}, 1_000, { spawnTerminal: () => void spawned.push(1) });
+  const p = await peer();
+  r.live(SESSION, 431, { pid: 431, messagingSocketPath: p.path });
+  r.procs[431] = info({ env: { TMUX: '/tmp/tmux-1000/default,77,0', TMUX_PANE: '%3' } });
+  r.scan();
+  const refused = async (res: Promise<{ status: number; json: unknown }>) => assert.equal((await res).status, 400);
+  await refused(messagePost(r, SESSION, { text: 'hi', path: '/tmp/x.sock' }));
+  await refused(messagePost(r, SESSION, { text: 'hi', pane: '%9' }));
+  await refused(messagePost(r, SESSION, { text: 'hi', socket: p.path }));
+  await refused(openPost(r, SESSION, { pane: '%9' }));
+  await refused(openPost(r, SESSION, { path: '/tmp/x' }));
+  await refused(openPost(r, '0a1b2c3d-0000-4000-8000-0000000000ff', { pane: '%9' }));
+  await new Promise((ok) => setTimeout(ok, 50));
+  assert.deepEqual(p.got, []);
+  assert.deepEqual(spawned, []);
+});
+
+test('the message and open routes validate their input and keep the server’s browser rules', async () => {
+  const r = await rig();
+  const p = await peer();
+  r.live(SESSION, 441, { pid: 441, messagingSocketPath: p.path });
+  r.scan();
+  const bad = async (b: unknown) => assert.equal((await messagePost(r, SESSION, b)).status, 400, JSON.stringify(b)?.slice(0, 60));
+  for (const b of [{}, { text: '' }, { text: '   ' }, { text: 5 }, { text: 'x'.repeat(2001) }, { text: 'a\x1b[2Jb' }, { text: 'bidi ‮' }, [], 'text', null]) await bad(b);
+  assert.equal((await messagePost(r, SESSION, { text: 'x'.repeat(2000) })).status, 200, 'the cap is 2000 characters');
+  for (const kind of ['message', 'open']) {
+    const path = `/api/sessions/${SESSION}/${kind}`;
+    assert.equal((await r.http('POST', path, { browser: true, raw: '{not json' }).done).status, 400, `${kind}: not JSON`);
+    assert.equal((await r.http('POST', path, { browser: true, body: { text: 'x' }, contentType: 'text/plain' }).done).status, 400, `${kind}: not a JSON content-type`);
+    assert.equal((await r.http('POST', path, { browser: true, raw: JSON.stringify({ text: 'x', pad: 'x'.repeat(HOOK_BODY_MAX) }) }).done).status, 413, `${kind}: too long`);
+    assert.equal((await r.http('GET', path, { browser: true }).done).status, 405, `${kind}: POST only`);
+    assert.equal((await r.http('POST', `/api/sessions/-rf/${kind}`, { browser: true, body: {} }).done).status, 400, `${kind}: an id that is not a session id`);
+    assert.equal((await r.http('POST', `/api/sessions/..%2F..%2Fetc/${kind}`, { browser: true, body: {} }).done).status, 400, `${kind}: an encoded path`);
+    const call = (headers: Record<string, string>) =>
+      new Promise<number>((resolve, reject) => {
+        const payload = JSON.stringify(kind === 'open' ? {} : { text: 'x' });
+        const req = request({ host: '127.0.0.1', port: r.port, path, method: 'POST', headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(payload)), cookie: `maitre_key_${r.port}=${TOKEN}`, ...headers } }, (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        });
+        req.on('error', reject);
+        req.end(payload);
+      });
+    assert.equal(await call({}), 403, `${kind}: a cookie alone`);
+    assert.equal(await call({ origin: 'http://evil.example', 'x-maitre-request': '1' }), 403, `${kind}: another origin`);
+    assert.equal(await call({ origin: `http://127.0.0.1:${r.port}` }), 403, `${kind}: no x-maitre-request`);
+  }
+  assert.equal(p.got.join('').split('\n').filter((l) => l !== '').length, 1, 'only the one valid message reached the socket');
 });

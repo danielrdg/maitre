@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>maître · conversa (3 opções)</title>
+<style>
+@font-face { font-family: 'Pixelify Sans'; src: url('fonts/PixelifySans%5Bwght%5D.ttf'); font-weight: 400 700; }
+@font-face { font-family: 'Silkscreen'; src: url('fonts/Silkscreen-Regular.ttf'); }
+:root { --gold: #e3b04b; --ink: #120806; --panel: #24100b; --cream: #f7e7c6; --read: system-ui, -apple-system, "Segoe UI", Ubuntu, sans-serif; }
+* { box-sizing: border-box; }
+body { margin: 0; background: #0b0605; color: var(--cream); font-family: 'Pixelify Sans', sans-serif; }
+header { padding: 14px 20px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-bottom: 2px solid #3a2010; }
+header h1 { font: 16px 'Silkscreen'; margin: 0 16px 0 0; color: var(--gold); }
+header button { font: 12px 'Silkscreen'; padding: 6px 12px; background: var(--panel); color: var(--cream); border: 2px solid #7a5a2a; cursor: pointer; }
+header button.on { background: var(--gold); color: #1b1206; border-color: var(--ink); }
+.why { padding: 8px 20px; font: 14px/1.4 var(--read); color: #c9b48a; min-height: 2.8em; }
+.stage { position: relative; height: calc(100vh - 110px); min-height: 520px; background: url(floor.png) center/cover no-repeat; image-rendering: pixelated; overflow: hidden; }
+.stage::after { content: ''; position: absolute; inset: 0; background: rgba(0,0,0,.15); pointer-events: none; }
+.opt { display: none; }
+.opt.on { display: block; }
+
+/* shared panel look */
+.pnl { position: absolute; z-index: 2; background: var(--panel); border: 3px solid var(--gold); outline: 3px solid var(--ink); box-shadow: 6px 6px 0 rgba(0,0,0,.5); display: flex; flex-direction: column; }
+.pnl .head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 6px; }
+.pnl .head h2 { font: 700 17px 'Pixelify Sans'; color: #ffd45c; margin: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip { font: 10px 'Silkscreen'; padding: 1px 6px; border: 2px solid var(--ink); color: var(--ink); }
+.tabs { display: flex; gap: 4px; padding: 0 12px; }
+.tabs span { font: 11px 'Silkscreen'; padding: 4px 10px; border: 2px solid #7a5a2a; border-bottom: none; color: #c9b48a; }
+.tabs span.on { background: #3a1a0e; color: var(--cream); border-color: var(--gold); }
+.turns { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 10px; background: #1a0b07; border-top: 2px solid var(--gold); }
+.turn { font: 15px/1.5 var(--read); padding: 9px 12px; border: 2px solid #6b3a22; background: #24100b; white-space: pre-wrap; }
+.turn b { display: block; font: 10px 'Silkscreen'; letter-spacing: .06em; margin-bottom: 4px; opacity: .75; }
+.turn.user { margin-right: 14%; border-color: var(--gold); background: #3a2408; }
+.turn.user b { color: #ffd45c; opacity: 1; }
+.turn.assistant { margin-left: 14%; }
+.turn code { font: 13px ui-monospace, monospace; background: var(--ink); padding: 0 4px; }
+.tool { font: 12px/1.3 ui-monospace, monospace; color: #c9b48a; margin-left: 14%; padding: 2px 10px; border-left: 2px dashed #7a5a2a; }
+.compose { display: flex; gap: 8px; padding: 10px 12px; border-top: 2px solid #5a3a1a; align-items: flex-end; }
+.compose textarea { flex: 1; font: 15px/1.4 var(--read); background: var(--ink); color: #fff; border: 2px solid #7a5a2a; padding: 8px; resize: none; height: 44px; }
+.compose button { font: 12px 'Silkscreen'; padding: 8px 14px; background: var(--gold); border: 2px solid var(--ink); color: #1b1206; }
+.compose .who { font: 12px/1.3 var(--read); color: #9fd49f; }
+.prompt { margin: 10px 12px; padding: 10px; border: 2px dashed #ff8a7a; background: #2b0f0a; font: 14px/1.4 var(--read); }
+.prompt .btns { margin-top: 8px; display: flex; gap: 6px; }
+.prompt .btns span { font: 11px 'Silkscreen'; padding: 4px 10px; background: var(--gold); color: #1b1206; border: 2px solid var(--ink); }
+.prompt .btns span.no { background: transparent; color: var(--cream); border-color: #7a5a2a; }
+.prompt pre { font: 13px ui-monospace, monospace; background: var(--ink); padding: 6px; margin: 6px 0 0; white-space: pre-wrap; }
+
+/* A: wide panel over the floor */
+#A .pnl { left: 4%; top: 5%; width: 60%; height: 88%; }
+
+/* B: side drawer, floor stays visible and live */
+#B .pnl { right: 0; top: 0; bottom: 0; width: 38%; min-width: 380px; border-right: none; outline: none; box-shadow: -6px 0 0 rgba(0,0,0,.45); }
+#B .mini { position: absolute; z-index: 2; left: 3%; top: 6%; width: 24%; background: var(--panel); border: 3px solid var(--gold); outline: 3px solid var(--ink); padding: 8px 10px; font: 13px/1.4 var(--read); }
+#B .mini .l { font: 10px 'Silkscreen'; color: var(--gold); margin: 6px 0 2px; }
+
+/* C: reading mode, full overlay with figure strip */
+#C .shade { position: absolute; inset: 0; z-index: 2; background: rgba(11,6,5,.92); display: grid; grid-template-rows: auto 1fr; }
+#C .strip { display: flex; gap: 8px; padding: 10px 16px; overflow-x: auto; border-bottom: 2px solid #3a2010; }
+#C .strip span { font: 12px 'Pixelify Sans'; padding: 5px 10px; border: 2px solid #7a5a2a; white-space: nowrap; }
+#C .strip span.on { border-color: var(--gold); background: #3a2408; color: #ffd45c; }
+#C .strip span.need { border-color: #ff8a7a; }
+#C .col { position: relative; width: min(860px, 94%); margin: 0 auto; display: flex; flex-direction: column; min-height: 0; border-left: 2px solid #3a2010; border-right: 2px solid #3a2010; background: #140805; }
+#C .col .turns { border-top: none; background: transparent; }
+#C .col .turn { font-size: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Conversa · 3 opções</h1>
+  <button data-o="A" class="on">A · Painel largo</button>
+  <button data-o="B">B · Gaveta lateral</button>
+  <button data-o="C">C · Modo leitura</button>
+</header>
+<div class="why" id="why"></div>
+<div class="stage">
+
+  <!-- A -->
+  <div class="opt on" id="A">
+    <div class="pnl">
+      <div class="head"><h2>Tarefas pendentes do projeto</h2><span class="chip" style="background:#b98cff">opus</span><span class="chip" style="background:#9fb0d8">app desktop</span></div>
+      <div class="tabs"><span>Detalhes</span><span class="on">Conversa</span></div>
+      <div class="turns" data-turns></div>
+      <div class="compose"><div style="flex:1"><textarea placeholder="Escreva para a sessão…"></textarea><div class="who">Chega como se você digitasse (Remote Control)</div></div><button>Enviar</button></div>
+    </div>
+  </div>
+
+  <!-- B -->
+  <div class="opt" id="B">
+    <div class="mini">
+      <b style="font: 700 15px 'Pixelify Sans'; color:#ffd45c">Tarefas pendentes…</b>
+      <div class="l">ONDE</div>meu-repo · dev
+      <div class="l">FAZENDO</div>Esperando você
+      <div class="l">HÁ</div>2 min
+    </div>
+    <div class="pnl">
+      <div class="head"><h2>Tarefas pendentes do projeto</h2><span class="chip" style="background:#9fb0d8">app</span></div>
+      <div class="tabs"><span>Detalhes</span><span class="on">Conversa</span></div>
+      <div class="turns" data-turns></div>
+      <div class="prompt">O Claude pede para rodar:<pre>gh workflow run nightly.yml --ref dev</pre><div class="btns"><span>Sim, desta vez</span><span class="no">Não</span></div></div>
+      <div class="compose"><div style="flex:1"><textarea placeholder="Escreva para a sessão…"></textarea><div class="who">Chega como se você digitasse</div></div><button>Enviar</button></div>
+    </div>
+  </div>
+
+  <!-- C -->
+  <div class="opt" id="C">
+    <div class="shade">
+      <div class="strip">
+        <span>← Voltar ao prédio</span>
+        <span class="on">Tarefas pendentes do projeto</span>
+        <span class="need">Automação de tickets ●</span>
+        <span>Tarefas do backlog</span>
+        <span>Jarvis autônomo robusto</span>
+        <span>maitre</span>
+      </div>
+      <div class="col">
+        <div class="tabs" style="padding-top:10px"><span>Detalhes</span><span class="on">Conversa</span></div>
+        <div class="turns" data-turns data-tools></div>
+        <div class="compose"><div style="flex:1"><textarea placeholder="Escreva para a sessão…"></textarea><div class="who">Chega como se você digitasse</div></div><button>Enviar</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const TURNS = [
+  ['user', 'Roda a próxima tarefa do backlog do projeto.'],
+  ['assistant', 'Peguei a tarefa "gate de prova do fix". Vou ler o PRD e a spec antes de mexer no código.'],
+  ['tool', 'Read  docs/prd/gate.md'],
+  ['tool', 'Grep  "Prova do fix"  (14 arquivos)'],
+  ['assistant', 'O gate exige uma seção "Prova do fix" com Status: verificado, não verificado (<motivo>) ou não se aplica. Proponho medir a eficácia daqui a duas semanas, em 2026-12-17, com uma rotina agendada na nuvem.\n\nAgendo a rotina ou abro uma issue no board?'],
+  ['user', 'Sim, agenda na nuvem mesmo.'],
+  ['assistant', 'Feito: a rotina roda em 2026-12-17 às 09:00, mede a distribuição do `Status:` e a taxa de draft, e publica o relatório no canal do squad.'],
+];
+const WHY = {
+  A: 'A · Painel largo: o painel atual cresce para ~60% da tela quando a aba Conversa está aberta. Menor mudança; o prédio fica atrás e parcialmente coberto.',
+  B: 'B · Gaveta lateral: a conversa ocupa a lateral direita na altura toda; o prédio continua visível e vivo à esquerda, com um resumo pequeno da sessão. A pergunta pendente fica fixa logo acima do campo de mensagem.',
+  C: 'C · Modo leitura: a conversa toma a tela numa coluna larga e confortável, com uma faixa no topo para trocar de sessão (● = esperando você). Mostra também, discretos, os passos de ferramenta entre as falas. Melhor para ler muito; esconde o prédio enquanto aberto.',
+};
+for (const box of document.querySelectorAll('[data-turns]')) {
+  const tools = box.hasAttribute('data-tools');
+  for (const [who, text] of TURNS) {
+    if (who === 'tool') { if (tools) { const d = document.createElement('div'); d.className = 'tool'; d.textContent = '↳ ' + text; box.append(d); } continue; }
+    const d = document.createElement('div'); d.className = 'turn ' + who;
+    const b = document.createElement('b'); b.textContent = who === 'user' ? 'VOCÊ' : 'CLAUDE';
+    d.append(b, document.createTextNode(text)); box.append(d);
+  }
+  box.scrollTop = box.scrollHeight;
+}
+const show = o => {
+  for (const el of document.querySelectorAll('.opt')) el.classList.toggle('on', el.id === o);
+  for (const b of document.querySelectorAll('header button')) b.classList.toggle('on', b.dataset.o === o);
+  document.getElementById('why').textContent = WHY[o];
+  for (const box of document.querySelectorAll('#' + o + ' [data-turns]')) box.scrollTop = box.scrollHeight;
+};
+for (const b of document.querySelectorAll('header button')) b.onclick = () => show(b.dataset.o);
+show('A');
+</script>
+</body>
+</html>

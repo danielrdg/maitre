@@ -22,7 +22,7 @@ import { attach, runReception, startMaitre } from './reception.js';
 import { parseSetupArgs, runSetup, type SetupOptions } from './setup.js';
 import { recordRoomExit, reservedFlag, runRoom } from './room-run.js';
 import { pruneSessions, replaySessions } from './session-files.js';
-import { DecisionBoard } from './session-decisions.js';
+import { DecisionBoard, answerSession } from './session-decisions.js';
 import { interactive, sessionRoutes } from './session-routes.js';
 import { LiveSessions } from './sessions.js';
 import { warnOnce } from './floors.js';
@@ -683,6 +683,7 @@ export async function main(argv: string[]): Promise<void> {
     });
     // The lounge has no page for one room: its button opens the lounge.
     notes = blockNotifier(process.env, {
+      ...(sessions !== undefined ? { answerSession: (session: string, body: Record<string, unknown>) => answerSession(sessions, board, session, body) } : {}),
       open: (denv) => {
         const lang = uiLang(process.env);
         openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${lang === 'en' ? '' : `&lang=${lang}`}`, denv);

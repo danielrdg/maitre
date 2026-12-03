@@ -7,7 +7,7 @@ import { checkMessage, type SpawnTerminal } from './lounge-reception.js';
 import type { LoungeAuth } from './lounge-server.js';
 import { defaultScanDeps, findTranscript, hostOf, liveFor, type ScanDeps } from './outside.js';
 import { message } from './pending.js';
-import { CANNOT_MESSAGE, CANNOT_OPEN, NOT_DELIVERED, NOT_RUNNING, PEER_MAY_HOLD, PEER_SENT, actionsFor, openOutside, sendPeerMessage } from './session-actions.js';
+import { CANNOT_MESSAGE, CANNOT_OPEN, NOT_RUNNING, TWO_AT_ONCE, actionsFor, fileTranscript, openOutside, typeFollowUp, type FollowUpDeps } from './session-actions.js';
 import { PROMPT_ID, answerSession, type DecisionBoard } from './session-decisions.js';
 import { HOOK_PROTOCOL } from './session-protocol.js';
 import { appendSessionLine } from './session-files.js';
@@ -44,12 +44,16 @@ export interface SessionRouteDeps {
   spawnTerminal?: SpawnTerminal;
   // Where a session's transcript is: the registry's session id is all it is given (a test sees what is asked for).
   transcript?: (session: string) => string | undefined;
+  // The follow-up's confirmation window and clock, for a test.
+  followUp?: Pick<FollowUpDeps, 'now' | 'sleep' | 'confirmMs' | 'pollMs'>;
 }
 
 const PR_URL = /https:\/\/github\.com\/[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}\/pull\/\d{1,10}(?!\d)/;
 const ELLIPSIS = '…';
 const MAX_COUNT = 100_000;
 const ASKED = new Set(['PreToolUse', 'PermissionRequest']);
+const PROMPTS_KEPT = 8;
+const MAX_PROMPT_SESSIONS = 256;
 const SESSION_PATH = /^\/api\/sessions\/([^/]+)\/(answer|open|message|conversation)$/;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -191,6 +195,18 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
   const now = deps.now ?? Date.now;
   const scan = deps.scan ?? defaultScanDeps(deps.env);
 
+  // The prompts the plugin reported lately, by session: one of them is how a typed follow-up is confirmed.
+  const prompts = new Map<string, { text: string; at: number }[]>();
+  const followNow = deps.followUp?.now ?? Date.now;
+
+  function notePrompt(session: string, text: string): void {
+    const list = prompts.get(session) ?? [];
+    list.push({ text, at: followNow() });
+    prompts.delete(session);
+    prompts.set(session, list.slice(-PROMPTS_KEPT));
+    if (prompts.size > MAX_PROMPT_SESSIONS) prompts.delete(prompts.keys().next().value!);
+  }
+
   async function hook(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
     if (type !== 'application/json') {
@@ -232,6 +248,7 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
       send(res, 200, { kind: 'ignored' });
       return;
     }
+    if (built.event === 'UserPromptSubmit' && built.agent_id === undefined && built.prompt !== undefined) notePrompt(built.session, built.prompt);
     let prompt: string | undefined;
     if (built.event === 'PermissionRequest' && interactive(built.session, scan)) {
       prompt = randomBytes(12).toString('base64url');
@@ -310,25 +327,44 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     else fail(res, opened.status, opened.message);
   }
 
-  // The panel's follow-up: written to the session's own messaging socket, never to a path a client names.
+  const typingNow = new Set<string>();
+  const transcriptOf = deps.transcript ?? ((session: string) => findTranscript(claudeProjectsDir(deps.env), session));
+
+  // The panel's follow-up: typed into the session's own pane, so it arrives as the user's words. The pane is the
+  // registry's, never one a client names; the text is all the page sends.
   async function messageTo(req: IncomingMessage, res: ServerResponse, session: string): Promise<void> {
     const parsed = await jsonBody(req, res);
     if (parsed === undefined) return;
     const m = checkMessage(parsed.body);
     if (typeof m === 'string') return void fail(res, 400, m);
     if (!deps.sessions.live(session)) return void fail(res, 409, NOT_RUNNING);
-    // A replayed prompt is read-only (the board never opened it): it does not hold the follow-up back.
-    const open = deps.sessions.block(session)?.promptId;
-    if (open !== undefined && (deps.board === undefined || deps.board.isOpen(session, open))) return void fail(res, 409, 'answer the prompt first');
     const f = deps.sessions.facts(session);
-    if (f === undefined || f.messagingSocket === undefined || actionsFor(f, deps.env).message !== true) return void fail(res, 409, CANNOT_MESSAGE);
-    const sent = await sendPeerMessage(f.messagingSocket, m.text);
-    if (!sent.sent) return void send(res, 200, { kind: 'notSent', lines: [`${NOT_DELIVERED}: ${sent.why}`] });
-    const mayHold = f.host === 'desktop' || deps.sessions.view(session)?.outside?.mayHold === true;
-    send(res, 200, { kind: 'ok', lines: [PEER_SENT + (mayHold ? PEER_MAY_HOLD : '')] });
+    if (f === undefined || actionsFor(f, deps.env).message !== true) return void fail(res, 409, CANNOT_MESSAGE);
+    // The page may send again while the first is still being confirmed: it is refused, never typed behind the first.
+    if (typingNow.has(session)) return void fail(res, 409, TWO_AT_ONCE);
+    typingNow.add(session);
+    try {
+      const out = await typeFollowUp(f, m.text, {
+        env: deps.env,
+        ...deps.followUp,
+        registry: () => {
+          const live = liveFor(session, scan);
+          const e = live[0]?.e;
+          return e === undefined ? undefined : { status: e.status ?? 'unknown', ...(e.waitingFor !== undefined ? { waitingFor: e.waitingFor } : {}), pids: live.length };
+        },
+        blocked: () => deps.sessions.view(session)?.block !== undefined,
+        transcript: fileTranscript(() => transcriptOf(session)),
+        hookSeen: (text, since) => {
+          const want = clip(text, HOOK_CAPS.prompt);
+          return (prompts.get(session) ?? []).some((p) => p.at >= since && p.text === want);
+        },
+      });
+      if (out.kind === 'refused') fail(res, out.status, out.message);
+      else send(res, 200, { kind: out.kind, lines: out.lines });
+    } finally {
+      typingNow.delete(session);
+    }
   }
-
-  const transcriptOf = deps.transcript ?? ((session: string) => findTranscript(claudeProjectsDir(deps.env), session));
 
   // The session's last turns, from its own transcript: known to the store and listed live by the registry, and found
   // from the id alone, never from a path a client sends.

@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:net';
@@ -13,15 +13,16 @@ import type { SpawnTerminal } from '../src/lounge-reception.js';
 import { startLoungeServer, type LoungeServer } from '../src/lounge-server.js';
 import type { ProcInfo, ScanDeps } from '../src/outside.js';
 import type { RoomState } from '../src/room-state.js';
-import { NOT_DELIVERED, PEER_MAY_HOLD, PEER_SENT } from '../src/session-actions.js';
+import { CANNOT_MESSAGE, actionsFor, REFUSE_BACKSLASH, REFUSE_BANG, REFUSE_BUSY, REFUSE_DRAFT, REFUSE_IN_MODE, REFUSE_SLASH, REFUSE_WAITING, TWO_AT_ONCE, TYPED, TYPED_UNCONFIRMED } from '../src/session-actions.js';
 import { DEFAULT_DENY, DecisionBoard, MOVED, NOT_PICKED, STALE_MS, answerSession } from '../src/session-decisions.js';
 import { replaySessions } from '../src/session-files.js';
-import { HOOK_BODY_MAX, HOOK_CAPS, HOOK_PROTOCOL, hookLine, interactive, sessionRoutes } from '../src/session-routes.js';
+import { HOOK_BODY_MAX, HOOK_CAPS, HOOK_PROTOCOL, hookLine, interactive, sessionRoutes, type SessionRouteDeps } from '../src/session-routes.js';
 import { HOOK_EVENTS } from '../src/events.js';
 import { scanOutside } from '../src/outside.js';
 import { HOOK_PROTOCOL as PROTOCOL_FILE } from '../src/session-protocol.js';
 import { LiveSessions, MAX_SESSIONS, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
 import { fakeBin } from './fake-bin.js';
+import { box, fakeTmux, type FakeTmux } from './fake-tmux.js';
 import { herdrSandbox } from './herdr-sandbox.js';
 import { CLAUDE_EXE, fakeProc, writeEntry } from './outside-fixtures.js';
 import { writeTranscript } from './transcript-fixtures.js';
@@ -80,7 +81,7 @@ interface Http {
   contentType?: string | null;
 }
 
-async function rig(deps: SessionsDeps = {}, holdMs = 1_000, routes: { env?: NodeJS.ProcessEnv; spawnTerminal?: SpawnTerminal; transcript?: (session: string) => string | undefined } = {}): Promise<Rig> {
+async function rig(deps: SessionsDeps = {}, holdMs = 1_000, routes: { env?: NodeJS.ProcessEnv; spawnTerminal?: SpawnTerminal; transcript?: (session: string) => string | undefined; followUp?: SessionRouteDeps['followUp'] } = {}): Promise<Rig> {
   const home = tmp('maitre-hook-api-');
   const registry = join(home, 'claude-sessions');
   const env = { HOME: home, MAITRE_HOME: join(home, '.maitre'), XDG_CONFIG_HOME: join(home, '.config'), CLAUDE_CONFIG_DIR: join(home, '.claude') };
@@ -108,7 +109,7 @@ async function rig(deps: SessionsDeps = {}, holdMs = 1_000, routes: { env?: Node
   });
   board.onDelivered((s, p, d) => sessions.answered(s, p, d.behavior === 'deny'));
   rooms.attach(sessions);
-  const hook = sessionRoutes({ sessions, env: { ...env, ...routes.env }, now: () => clock.t, scan: scanDeps, board, ...(routes.spawnTerminal !== undefined ? { spawnTerminal: routes.spawnTerminal } : {}), ...(routes.transcript !== undefined ? { transcript: routes.transcript } : {}) });
+  const hook = sessionRoutes({ sessions, env: { ...env, ...routes.env }, now: () => clock.t, scan: scanDeps, board, ...(routes.spawnTerminal !== undefined ? { spawnTerminal: routes.spawnTerminal } : {}), ...(routes.transcript !== undefined ? { transcript: routes.transcript } : {}), ...(routes.followUp !== undefined ? { followUp: routes.followUp } : {}) });
   const live = liveRoutes(rooms);
   const root = tmp('maitre-hook-root-');
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>x</title>');
@@ -1024,100 +1025,179 @@ test('open replies {kind: ok} when the backend opens it (tmux)', async () => {
   }
 });
 
-test('message is refused while a prompt is open, and for a session with no socket', async () => {
-  const r = await rig();
-  const p = await peer();
-  r.live(SESSION, 401, { pid: 401, messagingSocketPath: p.path });
-  await r.ask(SESSION, 401);
-  r.scan();
-  assert.deepEqual(await messagePost(r, SESSION, { text: 'hi' }), NOT_SENT(409, 'answer the prompt first'));
-  const other = '0a1b2c3d-0000-4000-8000-000000000002';
-  r.live(other, 402);
-  await r.post(body({}, other));
-  r.scan();
-  assert.deepEqual(await messagePost(r, other, { text: 'hi' }), NOT_SENT(409, 'cannot message this session from the lounge'));
-  assert.deepEqual(await messagePost(r, '0a1b2c3d-0000-4000-8000-0000000000ff', { text: 'hi' }), NOT_SENT(409, 'not running'));
-  await new Promise((ok) => setTimeout(ok, 50));
-  assert.deepEqual(p.got, [], 'nothing reached the socket');
+// A session in a tmux pane of the fake tmux, idle, with the box empty; the follow-up's clock and transcript are the test's.
+interface Typing {
+  r: Rig;
+  fx: FakeTmux;
+  sock: string;
+  transcript: string;
+  // What each sleep of the confirmation does (it runs once per poll).
+  onSleep: (n: number) => void | Promise<void>;
+  sleeps: number;
+}
+
+const SIGN_OFF = 'ok, go ahead with the second option';
+
+async function typing(opts: { session?: string; pid?: number; entry?: Partial<Parameters<typeof writeEntry>[1]>; confirmMs?: number } = {}): Promise<Typing> {
+  const session = opts.session ?? SESSION;
+  const pid = opts.pid ?? 501;
+  const fx = fakeTmux();
+  fx.setScreen(box());
+  fakes.push(fx);
+  const sock = (await peer()).path;
+  const dir = tmp('mt-transcript-');
+  const transcript = join(dir, `${session}.jsonl`);
+  writeFileSync(transcript, JSON.stringify({ type: 'user', origin: { kind: 'human' }, message: { role: 'user', content: 'an earlier message' } }) + '\n');
+  const t: Typing = { r: undefined as never, fx, sock, transcript, onSleep: () => {}, sleeps: 0 };
+  t.r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, {
+    env: { PATH: fx.bin },
+    transcript: () => transcript,
+    followUp: { confirmMs: opts.confirmMs ?? 1_000, pollMs: 100, sleep: async () => void (await t.onSleep(t.sleeps++)) },
+  });
+  t.r.live(session, pid, { pid, ...opts.entry });
+  t.r.procs[pid] = info({ env: { TMUX: `${sock},77,0`, TMUX_PANE: '%3' } });
+  assert.equal((await t.r.post(body({}, session))).status, 200);
+  t.r.scan();
+  return t;
+}
+
+const fakes: FakeTmux[] = [];
+after(() => {
+  for (const f of fakes) f.cleanup();
 });
 
-test('message is taken after a replayed prompt the lounge cannot answer', async () => {
-  const r = await rig();
-  for (const [n, status] of [[1, 'idle'], [2, 'waiting']] as const) {
-    const id = `0a1b2c3d-0000-4000-8000-00000000004${n}`;
-    const p = await peer();
-    r.live(id, 430 + n, { pid: 430 + n, messagingSocketPath: p.path, status });
-    const line: HookLine = { v: 1, ts: r.clock.t, room: `@${id}`, session: id, event: 'PermissionRequest', entrypoint: 'cli', cwd: '/w', tool: 'Bash', input: { command: 'ls' }, prompt_id: 'old' };
-    r.sessions.apply(line, { replay: true });
+const humanLine = (text: string): string => JSON.stringify({ type: 'user', origin: { kind: 'human' }, promptSource: 'typed', message: { role: 'user', content: text } }) + '\n';
+const keystrokes = (fx: FakeTmux): string[] => fx.subs().filter((s) => ['load-buffer', 'paste-buffer', 'send-keys'].includes(s));
+
+test('message types the text into the session’s own tmux pane and says the session received it', async () => {
+  const t = await typing();
+  t.onSleep = () => appendFileSync(t.transcript, humanLine(SIGN_OFF));
+  assert.deepEqual(await messagePost(t.r, SESSION, { text: SIGN_OFF }), { status: 200, json: { kind: 'ok', lines: [TYPED] } });
+  const calls = t.fx.calls();
+  assert.deepEqual(calls.map((c) => c.argv.slice(0, 3)), [
+    ['-S', t.sock, 'display-message'],
+    ['-S', t.sock, 'capture-pane'],
+    ['-S', t.sock, 'load-buffer'],
+    ['-S', t.sock, 'paste-buffer'],
+    ['-S', t.sock, 'send-keys'],
+  ]);
+  assert.equal(calls[2]!.stdin, SIGN_OFF);
+  assert.deepEqual(calls[4]!.argv.slice(3), ['-t', '%3', 'Enter']);
+  assert.ok(!calls.some((c) => c.argv.some((a) => a.includes('go ahead'))), 'the text is in no argv');
+});
+
+test('message confirms by the plugin’s UserPromptSubmit too, and says check the session when neither shows the text', async () => {
+  const t = await typing();
+  t.onSleep = async () => void (await t.r.post(body({ prompt: SIGN_OFF }, SESSION, 'UserPromptSubmit')));
+  assert.deepEqual(await messagePost(t.r, SESSION, { text: SIGN_OFF }), { status: 200, json: { kind: 'ok', lines: [TYPED] } });
+
+  const quiet = await typing({ session: '0a1b2c3d-0000-4000-8000-000000000002', pid: 502 });
+  assert.deepEqual(await messagePost(quiet.r, '0a1b2c3d-0000-4000-8000-000000000002', { text: SIGN_OFF }), { status: 200, json: { kind: 'ok', lines: [TYPED_UNCONFIRMED] } });
+  assert.deepEqual(keystrokes(quiet.fx), ['load-buffer', 'paste-buffer', 'send-keys'], 'Enter was pressed once');
+});
+
+test('message refuses with 409 and types nothing while the session is busy, waits on you, or shows a block', async () => {
+  const busy = await typing({ entry: { status: 'busy' } });
+  assert.deepEqual(await messagePost(busy.r, SESSION, { text: 'hi' }), NOT_SENT(409, REFUSE_BUSY));
+  const waiting = await typing({ session: '0a1b2c3d-0000-4000-8000-000000000002', pid: 502, entry: { status: 'waiting', waitingFor: 'permission prompt' } });
+  assert.deepEqual(await messagePost(waiting.r, '0a1b2c3d-0000-4000-8000-000000000002', { text: 'hi' }), NOT_SENT(409, REFUSE_WAITING));
+  const blocked = await typing({ session: '0a1b2c3d-0000-4000-8000-000000000003', pid: 503 });
+  await blocked.r.ask('0a1b2c3d-0000-4000-8000-000000000003', 503);
+  blocked.r.scan();
+  assert.deepEqual(await messagePost(blocked.r, '0a1b2c3d-0000-4000-8000-000000000003', { text: 'hi' }), NOT_SENT(409, REFUSE_WAITING));
+  for (const t of [busy, waiting, blocked]) assert.deepEqual(keystrokes(t.fx), [], 'no keystroke');
+});
+
+test('message refuses, with the reason, a draft on the prompt, a pane in a mode, and the texts that would run or submit early', async () => {
+  const t = await typing();
+  t.fx.setScreen(box('half a sentence'));
+  assert.deepEqual(await messagePost(t.r, SESSION, { text: 'hi' }), NOT_SENT(409, REFUSE_DRAFT));
+  t.fx.setScreen(box());
+  t.fx.setInMode('1');
+  assert.deepEqual(await messagePost(t.r, SESSION, { text: 'hi' }), NOT_SENT(409, REFUSE_IN_MODE));
+  t.fx.setInMode('0');
+  assert.deepEqual(await messagePost(t.r, SESSION, { text: '!echo hi' }), NOT_SENT(400, REFUSE_BANG));
+  assert.deepEqual(await messagePost(t.r, SESSION, { text: '/compact' }), NOT_SENT(400, REFUSE_SLASH));
+  assert.deepEqual(await messagePost(t.r, SESSION, { text: 'ends with a slash\\' }), NOT_SENT(400, REFUSE_BACKSLASH));
+  assert.equal((await messagePost(t.r, SESSION, { text: 'one\rtwo' })).status, 400);
+  assert.deepEqual(keystrokes(t.fx), []);
+});
+
+test('message: a desktop session, a plain terminal and two live processes get 409 and nothing is typed', async () => {
+  const fx = fakeTmux();
+  fakes.push(fx);
+  const r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, { env: { PATH: fx.bin } });
+  const sock = (await peer()).path;
+  const desktop = '0a1b2c3d-0000-4000-8000-000000000004';
+  r.live(desktop, 511, { pid: 511, entrypoint: 'claude-desktop' });
+  r.procs[511] = info({ env: { TMUX: `${sock},77,0`, TMUX_PANE: '%3' } });
+  const plain = '0a1b2c3d-0000-4000-8000-000000000005';
+  r.live(plain, 512);
+  const twice = '0a1b2c3d-0000-4000-8000-000000000006';
+  r.live(twice, 513, { pid: 513 });
+  r.live(twice, 514, { pid: 514 });
+  r.procs[513] = r.procs[514] = info({ env: { TMUX: `${sock},77,0`, TMUX_PANE: '%3' } });
+  for (const id of [desktop, plain, twice]) assert.equal((await r.post(body({}, id))).status, 200);
+  r.scan();
+  for (const id of [desktop, plain, twice]) {
+    assert.deepEqual(await messagePost(r, id, { text: 'hi' }), NOT_SENT(409, CANNOT_MESSAGE), id);
+    assert.equal(r.sessions.view(id)?.outside?.message, undefined, 'the panel is not offered the field');
+  }
+  assert.deepEqual(await messagePost(r, '0a1b2c3d-0000-4000-8000-0000000000ff', { text: 'hi' }), NOT_SENT(409, 'not running'));
+  assert.deepEqual(fx.calls(), []);
+});
+
+test('message is offered to a tmux session and a herdr session, and to nothing else', async () => {
+  const t = await typing();
+  assert.equal(t.r.sessions.view(SESSION)?.outside?.message, true);
+});
+
+test('message: a client cannot choose the pane, the socket or the path, and a second message waits for the first', async () => {
+  const t = await typing();
+  for (const extra of [{ pane: '%9' }, { socket: t.sock }, { path: '/tmp/x.sock' }, { command: true }]) assert.equal((await messagePost(t.r, SESSION, { text: 'hi', ...extra })).status, 400, JSON.stringify(extra));
+  assert.deepEqual(t.fx.calls(), [], 'nothing was called for any of them');
+  let release: () => void = () => {};
+  const held = new Promise<void>((ok) => (release = ok));
+  t.onSleep = () => held;
+  const first = messagePost(t.r, SESSION, { text: 'first' });
+  while (t.sleeps === 0) await new Promise((ok) => setTimeout(ok, 10));
+  assert.deepEqual(await messagePost(t.r, SESSION, { text: 'second' }), NOT_SENT(409, TWO_AT_ONCE));
+  release();
+  assert.equal((await first).status, 200);
+  assert.equal(t.fx.calls().filter((c) => c.argv[2] === 'load-buffer').length, 1, 'only the first was typed');
+  assert.ok(t.fx.calls().every((c) => c.argv.includes('%3') || c.argv[2] === 'load-buffer'), 'always the registry’s pane');
+});
+
+test('message on herdr types through agent prompt in the session the socket names; a blocked agent refuses', async () => {
+  const sb = herdrSandbox();
+  try {
+    process.env.FAKE_HERDR_PROMPT_HOOK = '0';
+    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle' } } });
+    const dir = tmp('mt-transcript-');
+    const transcript = join(dir, 't.jsonl');
+    writeFileSync(transcript, '');
+    let sleeps = 0;
+    const r = await rig({ actions: (f) => actionsFor(f, {}) }, 1_000, { transcript: () => transcript, followUp: { confirmMs: 1_000, pollMs: 100, sleep: async () => void (sleeps++, appendFileSync(transcript, humanLine('hello there'))) } });
+    r.live(SESSION, 521);
+    r.procs[521] = info({ env: { HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK } });
+    assert.equal((await r.post(body({}))).status, 200);
     r.scan();
-    assert.deepEqual(await messagePost(r, id, { text: 'hi' }), { status: 200, json: { kind: 'ok', lines: [PEER_SENT] } }, status);
+    assert.equal(r.sessions.view(SESSION)?.outside?.message, true);
+    assert.deepEqual(await messagePost(r, SESSION, { text: 'hello there' }), { status: 200, json: { kind: 'ok', lines: [TYPED] } });
+    const log = readFileSync(sb.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+    assert.deepEqual(log.at(-1)!.slice(0, 5), ['--session', 'maitre-other', 'agent', 'prompt', 'w2:p1']);
+    assert.equal(log.at(-1)![5], 'hello there');
+    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'blocked' } } });
+    assert.deepEqual(await messagePost(r, SESSION, { text: 'again' }), NOT_SENT(409, REFUSE_WAITING));
+  } finally {
+    sb.restore();
   }
 });
 
-test('message reports sent, with the hold note for a bypass-mode session', async () => {
-  const r = await rig();
-  const p = await peer();
-  r.live(SESSION, 411, { pid: 411, messagingSocketPath: p.path });
-  r.scan();
-  assert.deepEqual(await messagePost(r, SESSION, { text: 'line one\nline two' }), { status: 200, json: { kind: 'ok', lines: [PEER_SENT] } });
-  const bypass = '0a1b2c3d-0000-4000-8000-000000000003';
-  const q = await peer();
-  r.live(bypass, 412, { pid: 412, messagingSocketPath: q.path });
-  await r.post(body({ permission_mode: 'bypassPermissions' }, bypass, 'UserPromptSubmit'));
-  r.scan();
-  assert.deepEqual(await messagePost(r, bypass, { text: 'go on' }), { status: 200, json: { kind: 'ok', lines: [PEER_SENT + PEER_MAY_HOLD] } });
-  const desktop = '0a1b2c3d-0000-4000-8000-000000000004';
-  const d = await peer();
-  r.live(desktop, 413, { pid: 413, messagingSocketPath: d.path, entrypoint: 'claude-desktop' });
-  r.scan();
-  assert.deepEqual(await messagePost(r, desktop, { text: 'hello' }), { status: 200, json: { kind: 'ok', lines: [PEER_SENT + PEER_MAY_HOLD] } });
-  await new Promise((ok) => setTimeout(ok, 50));
-  assert.equal(p.got.join(''), '{"type":"user","message":{"role":"user","content":"line one\\nline two"}}\n');
-  assert.equal(q.got.join(''), '{"type":"user","message":{"role":"user","content":"go on"}}\n');
-});
-
-test('message says not delivered, with status 200, when the socket refuses the connection', async () => {
-  const r = await rig();
-  const stale = join(tmp('mt-stale-'), 's');
-  const child = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(stale)}, () => console.log('up'))`], { stdio: ['ignore', 'pipe', 'ignore'] });
-  await new Promise<void>((ok) => child.stdout.once('data', () => ok()));
-  child.kill('SIGKILL');
-  await new Promise((ok) => child.once('exit', ok));
-  r.live(SESSION, 421, { pid: 421, messagingSocketPath: stale });
-  r.scan();
-  const res = await messagePost(r, SESSION, { text: 'secret words' });
-  assert.equal(res.status, 200);
-  const j = res.json as { kind: string; lines: string[] };
-  assert.equal(j.kind, 'notSent');
-  assert.equal(j.lines.length, 1);
-  assert.ok(j.lines[0]!.startsWith(`${NOT_DELIVERED}: `) && j.lines[0]!.includes('ECONNREFUSED'), j.lines[0]);
-  assert.ok(!j.lines[0]!.includes('secret') && !j.lines[0]!.includes(stale));
-});
-
-test('a client cannot choose the socket or the pane', async () => {
-  const spawned: unknown[] = [];
-  const r = await rig({}, 1_000, { spawnTerminal: () => void spawned.push(1) });
-  const p = await peer();
-  r.live(SESSION, 431, { pid: 431, messagingSocketPath: p.path });
-  r.procs[431] = info({ env: { TMUX: `${p.path},77,0`, TMUX_PANE: '%3' } });
-  r.scan();
-  const refused = async (res: Promise<{ status: number; json: unknown }>) => assert.equal((await res).status, 400);
-  await refused(messagePost(r, SESSION, { text: 'hi', path: '/tmp/x.sock' }));
-  await refused(messagePost(r, SESSION, { text: 'hi', pane: '%9' }));
-  await refused(messagePost(r, SESSION, { text: 'hi', socket: p.path }));
-  await refused(openPost(r, SESSION, { pane: '%9' }));
-  await refused(openPost(r, SESSION, { path: '/tmp/x' }));
-  await refused(openPost(r, '0a1b2c3d-0000-4000-8000-0000000000ff', { pane: '%9' }));
-  await new Promise((ok) => setTimeout(ok, 50));
-  assert.deepEqual(p.got, []);
-  assert.deepEqual(spawned, []);
-});
-
 test('the message and open routes validate their input and keep the server’s browser rules', async () => {
-  const r = await rig();
-  const p = await peer();
-  r.live(SESSION, 441, { pid: 441, messagingSocketPath: p.path });
-  r.scan();
+  const t = await typing();
+  const r = t.r;
+  t.onSleep = () => appendFileSync(t.transcript, humanLine('x'.repeat(2000)));
   const bad = async (b: unknown) => assert.equal((await messagePost(r, SESSION, b)).status, 400, JSON.stringify(b)?.slice(0, 60));
   for (const b of [{}, { text: '' }, { text: '   ' }, { text: 5 }, { text: 'x'.repeat(2001) }, { text: 'a\x1b[2Jb' }, { text: 'bidi ‮' }, [], 'text', null]) await bad(b);
   assert.equal((await messagePost(r, SESSION, { text: 'x'.repeat(2000) })).status, 200, 'the cap is 2000 characters');
@@ -1143,7 +1223,7 @@ test('the message and open routes validate their input and keep the server’s b
     assert.equal(await call({ origin: 'http://evil.example', 'x-maitre-request': '1' }), 403, `${kind}: another origin`);
     assert.equal(await call({ origin: `http://127.0.0.1:${r.port}` }), 403, `${kind}: no x-maitre-request`);
   }
-  assert.equal(p.got.join('').split('\n').filter((l) => l !== '').length, 1, 'only the one valid message reached the socket');
+  assert.equal(t.fx.calls().filter((c) => c.argv[2] === 'load-buffer').length, 1, 'only the one valid message was typed');
 });
 
 // --- GET /api/sessions/<id>/conversation

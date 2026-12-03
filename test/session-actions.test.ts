@@ -1,13 +1,17 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import type { EnvName, OutsideSession } from '../src/outside.js';
-import { NOT_DELIVERED, PEER_MAY_HOLD, PEER_SENT, actionsFor, herdrTarget, openOutside, sendPeerMessage, socketOk, tmuxTarget } from '../src/session-actions.js';
+import {
+  CANNOT_MESSAGE, NOT_RUNNING, NOT_SUBMITTED, NOT_TYPED, REFUSE_BACKSLASH, REFUSE_BANG, REFUSE_BUSY, REFUSE_CR, REFUSE_DRAFT, REFUSE_HIDDEN, REFUSE_IN_MODE, REFUSE_PROMPT_UNKNOWN, REFUSE_SLASH,
+  REFUSE_WAITING, TYPED, TYPED_UNCONFIRMED, actionsFor, herdrTarget, openOutside, tmuxTarget, typeFollowUp,
+  type FollowUp, type FollowUpDeps, type TranscriptReader,
+} from '../src/session-actions.js';
 import { fakeBin } from './fake-bin.js';
+import { box, fakeTmux, suggestionBox, type FakeTmux } from './fake-tmux.js';
 import { herdrSandbox } from './herdr-sandbox.js';
 
 const UID = process.getuid?.() ?? 1000;
@@ -73,108 +77,6 @@ test('tmuxTarget needs an absolute socket and a %n pane', () => {
   assert.equal(t('/tmp/s,1,0', '-t'), undefined);
   assert.equal(t('/tmp/s,1,0', undefined), undefined);
   assert.equal(t(undefined, '%3'), undefined);
-});
-
-test('socketOk refuses a file, a symlink, another owner and a group-writable folder', async () => {
-  const dir = tmp();
-  const sock = join(dir, 's');
-  await listen(sock);
-  assert.equal(socketOk(sock, UID), true);
-  assert.equal(socketOk(sock, UID + 1), false, 'another owner');
-  assert.equal(socketOk('s', UID), false, 'relative');
-  assert.equal(socketOk(join(dir, 'missing'), UID), false);
-  writeFileSync(join(dir, 'file'), 'x');
-  assert.equal(socketOk(join(dir, 'file'), UID), false, 'a regular file');
-  symlinkSync(sock, join(dir, 'link'));
-  assert.equal(socketOk(join(dir, 'link'), UID), false, 'a symlink to a socket');
-  chmodSync(dir, 0o770);
-  assert.equal(socketOk(sock, UID), false, 'a group-writable folder');
-  chmodSync(dir, 0o705);
-  assert.equal(socketOk(sock, UID), false, 'a world-accessible folder');
-  chmodSync(dir, 0o700);
-  assert.equal(socketOk(sock, UID), true);
-});
-
-test('sendPeerMessage writes exactly one JSON line', async () => {
-  const sock = join(tmp(), 's');
-  let got = '';
-  await listen(sock, (d, end) => {
-    got += d;
-    end();
-  });
-  assert.deepEqual(await sendPeerMessage(sock, 'hi\nthere', { replyMs: 200 }), { sent: true });
-  assert.equal(got, '{"type":"user","message":{"role":"user","content":"hi\\nthere"}}\n');
-  assert.equal(got.split('\n').length, 2, 'one line and its newline');
-});
-
-test('sendPeerMessage: bytes the socket writes back change nothing, and a quiet socket ends at replyMs', async () => {
-  const dir = tmp();
-  const chatty = join(dir, 'a');
-  await listen(chatty, (_d, _end) => {});
-  const t0 = Date.now();
-  assert.deepEqual(await sendPeerMessage(chatty, 'x', { replyMs: 150 }), { sent: true });
-  const took = Date.now() - t0;
-  assert.ok(took >= 100 && took < 2000, `waited ${took} ms`);
-  const talker = join(dir, 'b');
-  const server = createServer((c) => {
-    c.on('data', () => c.write('{"type":"error","message":"nope"}\n'));
-    c.on('error', () => {});
-  });
-  servers.push(server);
-  await new Promise<void>((ok) => server.listen(talker, ok));
-  assert.deepEqual(await sendPeerMessage(talker, 'x', { replyMs: 100 }), { sent: true }, 'a reply is Task 10’s to read');
-});
-
-test('sendPeerMessage: a socket that reads the line and then drops or resets the connection is still sent', async () => {
-  const dir = tmp();
-  const reads = join(dir, 'r');
-  let got = '';
-  const reader = createServer((c) => {
-    c.setEncoding('utf8');
-    c.on('error', () => {});
-    c.on('data', (d: string) => {
-      got += d;
-      c.destroy();
-    });
-  });
-  servers.push(reader);
-  await new Promise<void>((ok) => reader.listen(reads, ok));
-  assert.deepEqual(await sendPeerMessage(reads, 'hello', { replyMs: 200 }), { sent: true });
-  assert.equal(got, '{"type":"user","message":{"role":"user","content":"hello"}}\n');
-  // Closed with the line still unread: the kernel resets the peer (ECONNRESET) after the write went through.
-  const resets = join(dir, 'x');
-  const dropper = createServer({ pauseOnConnect: true }, (c) => {
-    c.on('error', () => {});
-    setTimeout(() => c.destroy(), 50);
-  });
-  servers.push(dropper);
-  await new Promise<void>((ok) => dropper.listen(resets, ok));
-  assert.deepEqual(await sendPeerMessage(resets, 'hello', { replyMs: 500 }), { sent: true });
-});
-
-test('sendPeerMessage: a second error after it settled does not crash the process', async () => {
-  const sock = join(tmp(), 's');
-  await listen(sock, (_d, end) => end());
-  for (let i = 0; i < 5; i++) assert.deepEqual(await sendPeerMessage(sock, 'x', { replyMs: 20 }), { sent: true });
-  await new Promise((ok) => setTimeout(ok, 50));
-});
-
-test('sendPeerMessage: a refused connection is not delivered', async () => {
-  const dir = tmp();
-  const missing = join(dir, 'gone');
-  const secret = 'the text must not leak';
-  const r1 = await sendPeerMessage(missing, secret);
-  assert.equal(r1.sent, false);
-  // A socket file nobody listens on: a process that listened and was killed.
-  const stale = join(dir, 'stale');
-  const child = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(stale)}, () => console.log('up'))`], { stdio: ['ignore', 'pipe', 'ignore'] });
-  await new Promise<void>((ok) => child.stdout.once('data', () => ok()));
-  child.kill('SIGKILL');
-  await new Promise((ok) => child.once('exit', ok));
-  const r2 = await sendPeerMessage(stale, secret);
-  assert.equal(r2.sent, false);
-  assert.ok(!r2.sent && /ECONNREFUSED/.test(r2.why), JSON.stringify(r2));
-  for (const r of [r1, r2]) assert.ok(!r.sent && !r.why.includes(secret) && !r.why.includes(dir), 'the why names neither the text nor the path');
 });
 
 function sandboxEnv(extra: NodeJS.ProcessEnv = {}): { fb: ReturnType<typeof fakeBin>; env: NodeJS.ProcessEnv } {
@@ -327,24 +229,383 @@ test('actionsFor offers only what was verified and what the facts support', asyn
   const env: NodeJS.ProcessEnv = {};
   const herdrEnv = { HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK } as const;
   const tmuxEnv = { TMUX: `${await tmuxSocket()},77,0`, TMUX_PANE: '%3' } as const;
-  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', messagingSocket: sock }), env), { open: 'herdr', message: true });
-  assert.deepEqual(actionsFor(facts(tmuxEnv, { host: 'tmux', messagingSocket: sock }), env), { open: 'tmux', message: true });
-  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr' }), env), { open: 'herdr' }, 'no messaging socket');
-  assert.deepEqual(actionsFor(facts({}, { host: 'terminal', messagingSocket: sock }), env), { message: true }, 'a plain terminal can be written to, not opened');
-  assert.deepEqual(actionsFor(facts({}, { host: 'desktop', entrypoint: 'claude-desktop', messagingSocket: sock }), env), { message: true });
+  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr' }), env), { open: 'herdr', message: true });
+  assert.deepEqual(actionsFor(facts(tmuxEnv, { host: 'tmux' }), env), { open: 'tmux', message: true });
+  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', messagingSocket: sock }), env), { open: 'herdr', message: true }, 'a messaging socket changes nothing');
+  assert.deepEqual(actionsFor(facts({}, { host: 'terminal', messagingSocket: sock }), env), {}, 'a plain terminal has no pane to type into');
+  assert.deepEqual(actionsFor(facts({}, { host: 'desktop', entrypoint: 'claude-desktop', messagingSocket: sock }), env), {}, 'the desktop app is answered in the app');
   assert.deepEqual(actionsFor(facts({ HERDR_PANE_ID: 'w2:p1' }, { host: 'herdr' }), env), {}, 'herdr without a session named by its socket');
-  assert.deepEqual(actionsFor(facts({ ...herdrEnv, ...tmuxEnv }, { host: 'tmux' }), env), { open: 'tmux' }, 'the host the registry facts name decides');
+  assert.deepEqual(actionsFor(facts({ ...herdrEnv, ...tmuxEnv }, { host: 'tmux' }), env), { open: 'tmux', message: true }, 'the host the registry facts name decides');
   assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'tmux' }), env), {}, 'tmux host without tmux env');
   assert.deepEqual(actionsFor(facts(tmuxEnv, { host: 'tmux' }), env, UID + 1), {}, 'a tmux socket of another owner');
   assert.deepEqual(actionsFor(facts({ TMUX: `${join(dir, 'nope')},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' }), env), {}, 'no socket at that path');
-  writeFileSync(join(dir, 'file'), 'x');
-  assert.deepEqual(actionsFor(facts({}, { host: 'terminal', messagingSocket: join(dir, 'file') }), env), {}, 'a file is not a socket');
-  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', messagingSocket: sock, pids: 2 }), env), {}, 'two live processes for one session id: nothing is offered');
-  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', messagingSocket: sock, pids: 0 }), env), {});
+  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', pids: 2 }), env), {}, 'two live processes for one session id: nothing is offered');
+  assert.deepEqual(actionsFor(facts(herdrEnv, { host: 'herdr', pids: 0 }), env), {});
 });
 
-test('the constants the lounge says', () => {
-  assert.equal(PEER_SENT, 'sent as a message from another session');
-  assert.equal(PEER_MAY_HOLD, '; it may be held for approval');
-  assert.equal(NOT_DELIVERED, 'not delivered');
+// --- typeFollowUp ---
+
+const TEXT = 'ok, go ahead with the second option';
+const NOW = 1_000_000;
+
+interface Clock {
+  t: number;
+  now(): number;
+  sleep(ms: number): Promise<void>;
+  // Runs once the clock passes `at` ms after the start.
+  on(at: number, fn: () => void): void;
+}
+
+function clock(): Clock {
+  const c = { t: NOW, timers: [] as { at: number; fn: () => void }[] };
+  return {
+    get t() {
+      return c.t;
+    },
+    now: () => c.t,
+    sleep: async (ms) => {
+      c.t += ms;
+      for (const x of c.timers.filter((y) => y.at <= c.t)) {
+        c.timers.splice(c.timers.indexOf(x), 1);
+        x.fn();
+      }
+    },
+    on: (at, fn) => void c.timers.push({ at: NOW + at, fn }),
+  } as Clock;
+}
+
+// A transcript held in memory: an offset is a line count.
+function memoryTranscript(initial: object[] = []): { lines: string[]; reader: TranscriptReader; add(o: object): void } {
+  const lines = initial.map((o) => JSON.stringify(o));
+  return {
+    lines,
+    reader: { path: () => '/t/session.jsonl', size: () => lines.length, since: (_p, from) => lines.slice(from) },
+    add: (o) => void lines.push(JSON.stringify(o)),
+  };
+}
+
+const human = (text: string, extra: object = {}): object => ({ type: 'user', isSidechain: false, origin: { kind: 'human' }, promptSource: 'typed', message: { role: 'user', content: text }, ...extra });
+
+interface Rig {
+  deps: FollowUpDeps;
+  clock: Clock;
+  transcript: ReturnType<typeof memoryTranscript>;
+  registry: { status: string; waitingFor?: string; pids: number } | undefined;
+  blocked: boolean;
+  hook: { text: string; at: number }[];
+}
+
+function rig(env: NodeJS.ProcessEnv, extra: Partial<FollowUpDeps> = {}): Rig {
+  const c = clock();
+  const transcript = memoryTranscript([human('an earlier message')]);
+  const r: Rig = { clock: c, transcript, registry: { status: 'idle', pids: 1 }, blocked: false, hook: [], deps: undefined as never };
+  r.deps = {
+    env,
+    uid: UID,
+    registry: () => r.registry,
+    blocked: () => r.blocked,
+    transcript: transcript.reader,
+    hookSeen: (text, since) => r.hook.some((h) => h.text === text && h.at >= since),
+    now: c.now,
+    sleep: c.sleep,
+    confirmMs: 4_000,
+    pollMs: 250,
+    ...extra,
+  };
+  return r;
+}
+
+async function tmuxFollowRig(): Promise<{ fx: FakeTmux; r: Rig; f: OutsideSession; sock: string }> {
+  const fx = fakeTmux();
+  const sock = await tmuxSocket();
+  fx.setScreen(box());
+  const f = facts({ TMUX: `${sock},77,0`, TMUX_PANE: '%3' }, { host: 'tmux' });
+  return { fx, r: rig({ PATH: fx.bin }), f, sock };
+}
+
+const READ_ONLY = ['display-message', 'capture-pane'];
+
+test('typeFollowUp on tmux: the text goes to a buffer on stdin, is pasted raw into the pane, then Enter; nothing but stdin holds the text', async () => {
+  const { fx, r, f, sock } = await tmuxFollowRig();
+  try {
+    const text = '-n first line\nsecond line;';
+    r.clock.on(1_000, () => r.transcript.add(human(text)));
+    assert.deepEqual(await typeFollowUp(f, text, r.deps), { kind: 'ok', lines: [TYPED] });
+    const calls = fx.calls();
+    assert.deepEqual(calls.map((c) => c.argv.slice(0, 3)), [
+      ['-S', sock, 'display-message'],
+      ['-S', sock, 'capture-pane'],
+      ['-S', sock, 'load-buffer'],
+      ['-S', sock, 'paste-buffer'],
+      ['-S', sock, 'send-keys'],
+    ]);
+    assert.deepEqual(calls[0]!.argv.slice(3), ['-p', '-t', '%3', '#{pane_in_mode}']);
+    assert.deepEqual(calls[1]!.argv.slice(3), ['-p', '-e', '-t', '%3']);
+    const load = calls[2]!;
+    const buffer = load.argv[load.argv.indexOf('-b') + 1]!;
+    assert.match(buffer, /^maitre-[0-9a-f]{8,}$/);
+    assert.deepEqual(load.argv.slice(3), ['-b', buffer, '-']);
+    assert.equal(load.stdin, text, 'the text arrives on stdin, byte for byte');
+    assert.deepEqual(calls[3]!.argv.slice(3), ['-r', '-d', '-b', buffer, '-t', '%3']);
+    assert.deepEqual(calls[4]!.argv.slice(3), ['-t', '%3', 'Enter']);
+    for (const c of calls) assert.ok(!c.argv.some((a) => a.includes('first line') || a.includes('second line')), `no argv holds the text: ${c.argv.join(' ')}`);
+    assert.ok(r.clock.t - NOW < 4_000, 'confirmed before the window ended');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('typeFollowUp on tmux: two sends use two buffers', async () => {
+  const { fx, r, f } = await tmuxFollowRig();
+  try {
+    r.transcript.add(human('a'));
+    r.clock.on(100, () => r.transcript.add(human('a')));
+    await typeFollowUp(f, 'a', r.deps);
+    await typeFollowUp(f, 'a', r.deps);
+    const names = fx.calls().filter((c) => c.argv[2] === 'load-buffer').map((c) => c.argv[c.argv.indexOf('-b') + 1]);
+    assert.equal(names.length, 2);
+    assert.notEqual(names[0], names[1]);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('typeFollowUp on tmux: a grey suggestion on the prompt line is not a draft', async () => {
+  const { fx, r, f } = await tmuxFollowRig();
+  try {
+    fx.setScreen(suggestionBox('Try "refactor <filepath>"'));
+    r.clock.on(500, () => r.transcript.add(human(TEXT)));
+    assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'ok', lines: [TYPED] });
+    assert.deepEqual(fx.subs(), ['display-message', 'capture-pane', 'load-buffer', 'paste-buffer', 'send-keys']);
+  } finally {
+    fx.cleanup();
+  }
+});
+
+const refused = (message: string, status = 409): FollowUp => ({ kind: 'refused', status, message });
+
+test('typeFollowUp on tmux refuses, and sends nothing, for each check that fails', async () => {
+  const cases: [string, (r: Rig, fx: FakeTmux) => void, string, string, string[]][] = [
+    ['busy', (r) => void (r.registry = { status: 'busy', pids: 1 }), TEXT, REFUSE_BUSY, []],
+    ['shell', (r) => void (r.registry = { status: 'shell', pids: 1 }), TEXT, REFUSE_BUSY, []],
+    ['unknown status', (r) => void (r.registry = { status: 'unknown', pids: 1 }), TEXT, REFUSE_BUSY, []],
+    ['waiting', (r) => void (r.registry = { status: 'waiting', waitingFor: 'permission prompt', pids: 1 }), TEXT, REFUSE_WAITING, []],
+    ['idle but waitingFor set', (r) => void (r.registry = { status: 'idle', waitingFor: 'input needed', pids: 1 }), TEXT, REFUSE_WAITING, []],
+    ['the registry no longer lists it', (r) => void (r.registry = undefined), TEXT, NOT_RUNNING, []],
+    ['two live processes now', (r) => void (r.registry = { status: 'idle', pids: 2 }), TEXT, CANNOT_MESSAGE, []],
+    ['a block in the store', (r) => void (r.blocked = true), TEXT, REFUSE_WAITING, []],
+    ['pane in a mode', (_r, fx) => fx.setInMode('1'), TEXT, REFUSE_IN_MODE, READ_ONLY.slice(0, 1)],
+    ['a half-typed draft', (_r, fx) => fx.setScreen(box('my own half-typed')), TEXT, REFUSE_DRAFT, READ_ONLY],
+    ['no input box on screen', (_r, fx) => fx.setScreen(' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n'), TEXT, REFUSE_PROMPT_UNKNOWN, READ_ONLY],
+    ['vim mode', (_r, fx) => fx.setScreen(`${box()}  -- INSERT --\n`), TEXT, REFUSE_PROMPT_UNKNOWN, READ_ONLY],
+    ['a leading !', () => {}, '!rm -rf x', REFUSE_BANG, []],
+    ['a leading ! after spaces', () => {}, '  !ls', REFUSE_BANG, []],
+    ['a carriage return', () => {}, 'one\rtwo', REFUSE_CR, []],
+    ['a trailing backslash', () => {}, 'one two\\', REFUSE_BACKSLASH, []],
+    ['a trailing backslash before a newline', () => {}, 'one two\\\n', REFUSE_BACKSLASH, []],
+    ['a leading /', () => {}, '/compact', REFUSE_SLASH, []],
+    ['hidden characters', () => {}, 'a\u202eb', REFUSE_HIDDEN, []],
+  ];
+  for (const [name, setup, text, message, expected] of cases) {
+    const { fx, r, f } = await tmuxFollowRig();
+    try {
+      setup(r, fx);
+      assert.deepEqual(await typeFollowUp(f, text, r.deps), refused(message, [REFUSE_BANG, REFUSE_CR, REFUSE_BACKSLASH, REFUSE_SLASH, REFUSE_HIDDEN].includes(message) ? 400 : 409), name);
+      assert.deepEqual(fx.subs(), expected, `${name}: only reads, never a keystroke`);
+    } finally {
+      fx.cleanup();
+    }
+  }
+});
+
+test('typeFollowUp refuses a desktop session, a plain terminal, two pids and a target that fails its rules, before any call', async () => {
+  const fx = fakeTmux();
+  try {
+    const r = rig({ PATH: fx.bin });
+    const sock = await tmuxSocket();
+    const tmuxEnv = { TMUX: `${sock},77,0`, TMUX_PANE: '%3' } as const;
+    const bad: [string, OutsideSession][] = [
+      ['desktop', facts(tmuxEnv, { host: 'desktop', entrypoint: 'claude-desktop' })],
+      ['terminal', facts({}, { host: 'terminal' })],
+      ['two pids', facts(tmuxEnv, { host: 'tmux', pids: 2 })],
+      ['no pane', facts({ TMUX: `${sock},77,0` }, { host: 'tmux' })],
+      ['a socket of another owner', facts(tmuxEnv, { host: 'tmux' })],
+    ];
+    for (const [name, f] of bad) {
+      const deps = name === 'a socket of another owner' ? { ...r.deps, uid: UID + 1 } : r.deps;
+      assert.deepEqual(await typeFollowUp(f, TEXT, deps), refused(CANNOT_MESSAGE), name);
+    }
+    assert.deepEqual(fx.calls(), [], 'no tmux call at all');
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('typeFollowUp: delivery is confirmed by the transcript, by the hook, and not by anything else', async () => {
+  const seen = async (arrange: (r: Rig) => void): Promise<{ res: FollowUp; r: Rig; enters: number }> => {
+    const { fx, r, f } = await tmuxFollowRig();
+    try {
+      arrange(r);
+      const res = await typeFollowUp(f, TEXT, r.deps);
+      return { res, r, enters: fx.calls().filter((c) => c.argv[2] === 'send-keys').length };
+    } finally {
+      fx.cleanup();
+    }
+  };
+  const ok = { kind: 'ok', lines: [TYPED] };
+  const unconfirmed = { kind: 'ok', lines: [TYPED_UNCONFIRMED] };
+
+  const byTranscript = await seen((r) => r.clock.on(1_500, () => r.transcript.add(human(TEXT))));
+  assert.deepEqual(byTranscript.res, ok);
+  assert.ok(byTranscript.r.clock.t - NOW >= 1_500 && byTranscript.r.clock.t - NOW < 2_500, 'it stops waiting once the line is there');
+
+  const byArrayContent = await seen((r) => r.clock.on(300, () => r.transcript.add(human('', { message: { role: 'user', content: [{ type: 'text', text: TEXT }] } }))));
+  assert.deepEqual(byArrayContent.res, ok);
+
+  const byHook = await seen((r) => r.clock.on(700, () => r.hook.push({ text: TEXT, at: r.clock.t })));
+  assert.deepEqual(byHook.res, ok);
+
+  const nothing = await seen(() => {});
+  assert.deepEqual(nothing.res, unconfirmed);
+  assert.ok(nothing.r.clock.t - NOW >= 4_000, 'it waited the whole window');
+  assert.equal(nothing.enters, 1, 'Enter is never pressed again');
+
+  const before = await seen((r) => r.transcript.lines.push(JSON.stringify(human(TEXT))));
+  assert.deepEqual(before.res, unconfirmed, 'the same text sent earlier is not this delivery');
+
+  const hookBefore = await seen((r) => r.hook.push({ text: TEXT, at: NOW - 1 }));
+  assert.deepEqual(hookBefore.res, unconfirmed, 'a hook line from before the typing is not this delivery');
+
+  const peer = await seen((r) => r.clock.on(100, () => r.transcript.add(human(TEXT, { origin: { kind: 'peer', from: 'unknown' }, promptSource: 'system' }))));
+  assert.deepEqual(peer.res, unconfirmed, 'a peer message with the same text is not the user');
+
+  const meta = await seen((r) => r.clock.on(100, () => r.transcript.add(human(TEXT, { isMeta: true }))));
+  assert.deepEqual(meta.res, unconfirmed);
+
+  const other = await seen((r) => r.clock.on(100, () => r.transcript.add(human(`${TEXT} and more`))));
+  assert.deepEqual(other.res, unconfirmed, 'only the exact text counts');
+
+  const assistant = await seen((r) => r.clock.on(100, () => r.transcript.add({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text: TEXT }] } })));
+  assert.deepEqual(assistant.res, unconfirmed);
+});
+
+test('typeFollowUp: a transcript that did not exist before the typing counts from its first line', async () => {
+  const { fx, r, f } = await tmuxFollowRig();
+  try {
+    let path: string | undefined;
+    const lines: string[] = [];
+    r.deps.transcript = { path: () => path, size: () => 0, since: (_p, from) => lines.slice(from) };
+    r.clock.on(600, () => {
+      path = '/t/new.jsonl';
+      lines.push(JSON.stringify(human(TEXT)));
+    });
+    assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'ok', lines: [TYPED] });
+  } finally {
+    fx.cleanup();
+  }
+});
+
+test('typeFollowUp on tmux: a failed load or paste types nothing; a failed Enter says the text is in the terminal', async () => {
+  for (const sub of ['load-buffer', 'paste-buffer']) {
+    const { fx, r, f } = await tmuxFollowRig();
+    try {
+      fx.failOn(sub);
+      assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), refused(NOT_TYPED, 502), sub);
+      assert.ok(!fx.subs().includes('send-keys'), `${sub}: no Enter`);
+    } finally {
+      fx.cleanup();
+    }
+  }
+  const { fx, r, f } = await tmuxFollowRig();
+  try {
+    fx.failOn('send-keys');
+    assert.deepEqual(await typeFollowUp(f, TEXT, r.deps), { kind: 'notSent', lines: [NOT_SUBMITTED] });
+    assert.ok(r.clock.t === NOW, 'it does not wait for a delivery that cannot come');
+  } finally {
+    fx.cleanup();
+  }
+  const gone = await tmuxFollowRig();
+  try {
+    gone.fx.failOn('display-message');
+    assert.deepEqual(await typeFollowUp(gone.f, TEXT, gone.r.deps), refused(NOT_RUNNING));
+    assert.deepEqual(gone.fx.subs(), ['display-message']);
+  } finally {
+    gone.fx.cleanup();
+  }
+});
+
+const herdrFacts = (): OutsideSession => facts({ HERDR_PANE_ID: 'w2:p1', HERDR_SOCKET_PATH: HERDR_SOCK }, { host: 'herdr' });
+
+test('typeFollowUp on herdr: agent prompt in the session the socket names, the text one argv item, never a draft read', async () => {
+  const sb = herdrSandbox();
+  try {
+    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle' } } });
+    process.env.FAKE_HERDR_PROMPT_HOOK = '0';
+    const r = rig({});
+    const text = '-n two\nlines;';
+    r.clock.on(500, () => r.transcript.add(human(text)));
+    assert.deepEqual(await typeFollowUp(herdrFacts(), text, r.deps), { kind: 'ok', lines: [TYPED] });
+    const log = readFileSync(sb.log, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as string[]);
+    assert.deepEqual(log, [['--session', 'maitre-other', 'agent', 'prompt', 'w2:p1', text, '--wait', '--timeout', '4000']]);
+  } finally {
+    sb.restore();
+  }
+});
+
+test('typeFollowUp on herdr: agent_blocked is a refusal, and so is anything the registry or the store says', async () => {
+  const sb = herdrSandbox();
+  try {
+    process.env.FAKE_HERDR_PROMPT_HOOK = '0';
+    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'blocked' } } });
+    const r = rig({});
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), refused(REFUSE_WAITING));
+    assert.equal(sb.calls().length, 1, 'herdr itself refused: nothing was typed');
+    sb.setState({ next: 3, workspaces: { w2: { label: 'x' } }, panes: { 'w2:p1': { ws: 'w2', agent: 'idle' } } });
+    const before = sb.calls().length;
+    for (const [setup, message] of [
+      [(x: Rig) => void (x.registry = { status: 'busy', pids: 1 }), REFUSE_BUSY],
+      [(x: Rig) => void (x.registry = { status: 'waiting', waitingFor: 'input needed', pids: 1 }), REFUSE_WAITING],
+      [(x: Rig) => void (x.blocked = true), REFUSE_WAITING],
+    ] as const) {
+      const x = rig({});
+      setup(x);
+      assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, x.deps), refused(message));
+    }
+    for (const text of ['!ls', 'a\rb', 'a\\', '/exit']) assert.equal((await typeFollowUp(herdrFacts(), text, rig({}).deps)).kind, 'refused', text);
+    assert.equal(sb.calls().length, before, 'no herdr call for any of them');
+  } finally {
+    sb.restore();
+  }
+});
+
+function herdrThatAnswers(code: string): { restore(): void } {
+  const dir = tmp();
+  writeFileSync(join(dir, 'herdr'), `#!/bin/sh\nprintf '%s' '{"error":{"code":"${code}","message":"no"}}' >&2\nexit 1\n`, { mode: 0o755 });
+  const saved = process.env.PATH;
+  process.env.PATH = `${dir}${delimiter}${saved}`;
+  return { restore: () => void (process.env.PATH = saved) };
+}
+
+test('typeFollowUp on herdr: a timeout may have typed it, so it is checked; a missing agent is not running', async () => {
+  const late = herdrThatAnswers('timeout');
+  try {
+    const r = rig({});
+    r.clock.on(1_000, () => r.transcript.add(human(TEXT)));
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), { kind: 'ok', lines: [TYPED] });
+    const r2 = rig({});
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r2.deps), { kind: 'ok', lines: [TYPED_UNCONFIRMED] });
+  } finally {
+    late.restore();
+  }
+  const none = herdrThatAnswers('agent_not_found');
+  try {
+    assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, rig({}).deps), refused(NOT_RUNNING));
+  } finally {
+    none.restore();
+  }
+});
+
+test('the strings the lounge says', () => {
+  assert.equal(TYPED, 'typed into the terminal as you; the session received it');
+  assert.equal(TYPED_UNCONFIRMED, 'typed into the terminal, but the session has not shown it yet; check the session');
 });

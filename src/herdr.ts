@@ -242,16 +242,17 @@ export async function sendText(paneId: string, text: string): Promise<void> {
 export async function prompt(
   paneId: string,
   text: string,
-  opts: { wait?: boolean; timeoutMs?: number } = {},
+  opts: { wait?: boolean; timeoutMs?: number; session?: string } = {},
 ): Promise<'idle' | 'blocked' | 'sent'> {
   const wait = opts.wait ?? true;
+  const env = opts.session !== undefined ? sessionEnv(opts.session, paneId, 'agent prompt') : process.env;
   // herdr's parser takes the first two positionals as target and text, so a dash-leading text is safe
   // only before the options; `--` is rejected ("unknown option") by herdr 0.8.2.
   const args = ['agent', 'prompt', paneId, text];
   if (wait) args.push('--wait');
   if (opts.timeoutMs !== undefined) args.push('--timeout', String(opts.timeoutMs));
   // --wait answers when the turn ends: herdr's own --timeout, plus the usual margin, or no limit.
-  const json = await herdr(args, process.env, wait ? (opts.timeoutMs !== undefined ? opts.timeoutMs + callTimeout(process.env) : 0) : undefined);
+  const json = await herdr(args, env, wait ? (opts.timeoutMs !== undefined ? opts.timeoutMs + callTimeout(env) : 0) : undefined);
   if (json?.result?.type !== 'agent_prompted') {
     throw new HerdrError('bad_response', 'agent prompt returned an unexpected response', args);
   }
@@ -274,15 +275,22 @@ export async function focusWorkspace(workspaceId: string): Promise<void> {
 export const PANE_ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/;
 export const SESSION_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
+// The environment for a herdr call into another session than maître's own: the pane and session names must pass
+// their rules, and nothing of this process's own HERDR_* reaches the client.
+function sessionEnv(session: string, paneId: string, what: string): NodeJS.ProcessEnv {
+  if (!PANE_ID.test(paneId) || !SESSION_NAME.test(session)) throw new HerdrError('bad_target', `${what}: not a herdr pane or session name`, what.split(' '));
+  const env: NodeJS.ProcessEnv = {};
+  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('HERDR_')) env[k] = v;
+  env.MAITRE_HERDR_SESSION = session;
+  return env;
+}
+
 // Focuses the tab that holds a pane, in the herdr session that pane lives in (not maître's own). `tab focus` also
 // brings its workspace forward; `workspace focus` alone leaves the workspace's other tab showing, and `tab focus`
 // takes no pane id. A tab with several panes is shown as it was: herdr can only move focus between panes by direction.
 // A herdr client started inside another session's pane would see that session's HERDR_* variables: they are dropped.
 export async function focusPaneTab(paneId: string, session: string): Promise<void> {
-  if (!PANE_ID.test(paneId) || !SESSION_NAME.test(session)) throw new HerdrError('bad_target', 'tab focus: not a herdr pane or session name', ['tab', 'focus']);
-  const env: NodeJS.ProcessEnv = {};
-  for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('HERDR_')) env[k] = v;
-  env.MAITRE_HERDR_SESSION = session;
+  const env = sessionEnv(session, paneId, 'tab focus');
   const got = await herdr(['pane', 'get', paneId], env);
   const tab = got?.result?.pane?.tab_id;
   if (typeof tab !== 'string' || !PANE_ID.test(tab)) throw new HerdrError('bad_response', 'pane get returned no tab_id', ['pane', 'get', paneId]);

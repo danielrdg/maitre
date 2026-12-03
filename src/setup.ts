@@ -389,10 +389,11 @@ export function pluginInstalled(probe: Probe): boolean {
   return probe.which('claude') !== undefined && PLUGIN_LISTED.test(probe.claudePlugins() ?? '');
 }
 
-// The plugin is installed only on a yes (--plugin or the answer); an installed one is always kept current.
+// The plugin is installed only on a yes (--plugin or the answer); an installed one is kept current. --no-plugin runs no claude command.
 function planPlugin(opts: SetupOptions, probe: Probe, answer: boolean | undefined): Action[] {
+  if (opts.plugin === 'no') return [];
   if (probe.which('claude') === undefined) {
-    return opts.plugin === 'no' ? [] : [{ kind: 'note', text: `claude was not found on PATH, so the Claude Code plugin is not installed; ${PLUGIN_LATER}` }];
+    return [{ kind: 'note', text: `claude was not found on PATH, so the Claude Code plugin is not installed; ${PLUGIN_LATER}` }];
   }
   if (pluginInstalled(probe)) {
     return [{ kind: 'run', argv: ['claude', 'plugin', 'update', PLUGIN_ID], optional: `update it later with: claude plugin update ${PLUGIN_ID}` }];
@@ -490,6 +491,8 @@ export function describe(a: Action): string {
 const errCode = (err: unknown): string | undefined => (err as NodeJS.ErrnoException).code;
 
 export function systemProbe(env: NodeJS.ProcessEnv): Probe {
+  // claude plugin list is slow and the same for the question and the plan, so it runs once.
+  let listed: { out: string | undefined } | undefined;
   const bytes = (path: string): Buffer | undefined => {
     try {
       return readFileSync(path);
@@ -506,10 +509,12 @@ export function systemProbe(env: NodeJS.ProcessEnv): Probe {
     },
     which: (name) => findBinary(name, env),
     claudePlugins: () => {
-      const bin = findBinary('claude', env);
-      if (bin === undefined) return undefined;
-      const r = spawnSync(bin, ['plugin', 'list'], { env, encoding: 'utf8', timeout: TOOL_MS, stdio: ['ignore', 'pipe', 'ignore'] });
-      return r.status === 0 ? r.stdout : undefined;
+      if (listed === undefined) {
+        const bin = findBinary('claude', env);
+        const r = bin === undefined ? undefined : spawnSync(bin, ['plugin', 'list'], { env, encoding: 'utf8', timeout: TOOL_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+        listed = { out: r?.status === 0 ? r.stdout : undefined };
+      }
+      return listed.out;
     },
     gsettings: (args) => {
       const bin = findBinary('gsettings', env);
@@ -617,7 +622,7 @@ async function chooseRoots(opts: SetupOptions, env: NodeJS.ProcessEnv): Promise<
 }
 
 async function askPlugin(opts: SetupOptions, probe: Probe): Promise<boolean | undefined> {
-  if (opts.plugin !== 'ask' || opts.yes || !process.stdin.isTTY || !process.stdout.isTTY) return undefined;
+  if (opts.plugin !== 'ask' || opts.yes || opts.dryRun || !process.stdin.isTTY || !process.stdout.isTTY) return undefined;
   if (probe.which('claude') === undefined || pluginInstalled(probe)) return undefined;
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {

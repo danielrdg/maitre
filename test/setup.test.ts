@@ -520,7 +520,7 @@ test('an unreadable message tray is kept in installed.json, not taken as already
 
 const pointerOf = (b: Box) => join(b.config, 'maitre', 'runtime.json');
 const claudeStdout = (b: Box, text: string) => writeFileSync(join(b.logs, 'claude.stdout'), text);
-const PLUGIN_LIST = '  maitre@maitre\n    Version: 0.1.0\n    Scope: user\n';
+const PLUGIN_LIST = 'Installed plugins:\n\n  ❯ maitre@maitre\n    Version: 0.1.0\n';
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 // `plugin list` is how setup looks; what it then runs is what the tests below compare.
 const acted = (b: Box) => b.calls('claude').filter((c) => c[1] !== 'list');
@@ -554,6 +554,19 @@ test('a second setup rewrites its own pointer; one changed by hand is left with 
   assert.equal(third.status, 0, third.out);
   assert.equal(read(pointerOf(b)), mine);
   assert.match(third.out, new RegExp(`left ${pointerOf(b).replace(/[.]/g, '\\.')}: it was not written by maitre setup`));
+});
+
+test('a pointer setup wrote for another home is refreshed by its manifest hash, with no left note', () => {
+  const b = sandbox();
+  assert.equal(b.run('--yes', '--roots', b.code).status, 0);
+  const moved = join(b.home, '.maitre-moved');
+  renameSync(b.mh, moved);
+  b.env.MAITRE_HOME = moved;
+  const r = b.run('--yes', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.doesNotMatch(r.out, /left .*runtime\.json/);
+  assert.equal(read(pointerOf(b)), runtimeContent(process.execPath, moved));
+  assert.equal(mode(pointerOf(b)), 0o600);
 });
 
 test('a pointer that setup never wrote is left alone, and an identical one is taken as its own', () => {
@@ -630,12 +643,27 @@ test('--no-plugin never asks and never installs', () => {
   const b = sandbox();
   const r = b.run('--no-plugin', '--roots', b.code);
   assert.equal(r.status, 0, r.out);
-  assert.deepEqual(acted(b), []);
+  assert.deepEqual(b.calls('claude'), []);
   assert.doesNotMatch(r.out, /Claude Code plugin|claude plugin/);
 });
 
+test('--no-plugin runs no claude command at all, even with the plugin listed', () => {
+  const b = sandbox();
+  claudeStdout(b, PLUGIN_LIST);
+  const r = b.run('--yes', '--no-plugin', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(b.calls('claude'), []);
+});
+
+test('the plugin list is read once per setup', () => {
+  const b = sandbox();
+  claudeStdout(b, PLUGIN_LIST);
+  assert.equal(b.run('--yes', '--roots', b.code).status, 0);
+  assert.deepEqual(b.calls('claude').filter((c) => c[1] === 'list').length, 1);
+});
+
 test('an installed plugin is updated on every setup', () => {
-  for (const flags of [[], ['--plugin'], ['--no-plugin']]) {
+  for (const flags of [[], ['--plugin']]) {
     const b = sandbox();
     claudeStdout(b, PLUGIN_LIST);
     const r = b.run('--yes', '--roots', b.code, ...flags);
@@ -740,7 +768,8 @@ test('planSetup installs the plugin on --plugin or a yes to the question, and on
   assert.equal(installs(planFor(undefined, 'ask')).length, 0);
   assert.equal(installs(planFor(true, 'no')).length, 0);
   assert.equal(installs(planFor(true, 'ask', PLUGIN_LIST)).length, 1);
-  const update = installs(planFor(undefined, 'no', PLUGIN_LIST));
+  assert.equal(installs(planFor(undefined, 'no', PLUGIN_LIST)).length, 0);
+  const update = installs(planFor(undefined, 'ask', PLUGIN_LIST));
   assert.deepEqual(update.map((a) => a.kind === 'run' && a.argv), [['claude', 'plugin', 'update', 'maitre@maitre']]);
   assert.equal(installs(planFor(true, 'yes', undefined, false)).length, 0);
 });

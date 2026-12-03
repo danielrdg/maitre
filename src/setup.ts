@@ -410,7 +410,7 @@ function planPlugin(opts: SetupOptions, probe: Probe, answer: boolean | undefine
   return [];
 }
 
-export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe: Probe): Action[] {
+export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe: Probe, plugin: SetupOptions['plugin'] = 'ask'): Action[] {
   const p = setupPaths(env);
   const actions: Action[] = [];
   const systemctl = probe.which('systemctl') !== undefined;
@@ -465,7 +465,7 @@ export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe:
     } else if (!current.some((v) => sameAccel(v, RELEASABLE))) actions.push({ kind: 'gset', schema: TRAY_SCHEMA, key: TRAY_KEY, value: tray.previous });
     else actions.push({ kind: 'note', text: `left ${TRAY_KEY} as it is: <Super>m is already back in it` });
   }
-  if (pluginInstalled(probe)) actions.push({ kind: 'note', text: `kept maître's Claude Code plugin; remove it with: claude plugin uninstall ${PLUGIN_ID}` });
+  if (plugin !== 'no' && pluginInstalled(probe)) actions.push({ kind: 'note', text: `kept maître's Claude Code plugin; remove it with: claude plugin uninstall ${PLUGIN_ID}` });
   actions.push({ kind: 'note', text: `kept ${p.mh} (config, project index, rooms and requests); delete it by hand if you want it gone` });
   if (pending.length === 0) actions.push({ kind: 'remove', path: p.manifest });
   else {
@@ -643,7 +643,7 @@ export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = proc
         console.log(`maitre: nothing to uninstall (${manifest} not found)`);
         return 0;
       }
-      actions = planUninstall(parseManifest(text), env, probe);
+      actions = planUninstall(parseManifest(text), env, probe, opts.plugin);
     } else {
       const roots = await chooseRoots(opts, env);
       actions = planSetup({ ...opts, roots }, env, probe, await askPlugin(opts, probe));

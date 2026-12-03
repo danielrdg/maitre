@@ -606,6 +606,16 @@ test('--uninstall removes an unchanged pointer, keeps a changed one, and never r
   assert.doesNotMatch(k.out, /claude plugin uninstall/);
 });
 
+test('--uninstall --no-plugin runs no claude command, even with the plugin listed', () => {
+  const b = sandbox();
+  assert.equal(b.run('--yes', '--roots', b.code, '--no-plugin').status, 0);
+  claudeStdout(b, PLUGIN_LIST);
+  const r = b.run('--uninstall', '--no-plugin');
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(b.calls('claude'), []);
+  assert.doesNotMatch(r.out, /claude plugin uninstall/);
+});
+
 test('--uninstall says nothing about the plugin when claude does not list it or is not installed', () => {
   const none = sandbox();
   assert.equal(none.run('--yes', '--roots', none.code).status, 0);
@@ -777,9 +787,9 @@ test('planSetup installs the plugin on --plugin or a yes to the question, and on
 const SCRIPT = ['/usr/bin/script', '/bin/script'].find((f) => existsSync(f));
 
 test('the plugin question is asked on a terminal, with the commands it runs, and only a yes installs', { skip: SCRIPT === undefined && 'script(1) is not installed' }, () => {
-  const asked = (reply: string) => {
+  const asked = (reply: string, ...flags: string[]) => {
     const b = sandbox();
-    const command = [process.execPath, MAITRE, 'setup', '--roots', b.code, '--no-service', '--no-shortcut'].map((a) => `'${a}'`).join(' ');
+    const command = [process.execPath, MAITRE, 'setup', '--roots', b.code, '--no-service', '--no-shortcut', ...flags].map((a) => `'${a}'`).join(' ');
     const r = spawnSync(SCRIPT!, ['-qec', command, '/dev/null'], { env: b.env, encoding: 'utf8', input: reply });
     return { b, out: r.stdout.replace(/\r/g, '') };
   };
@@ -790,4 +800,8 @@ test('the plugin question is asked on a terminal, with the commands it runs, and
   const no = asked('\n');
   assert.ok(no.out.includes(q), no.out);
   assert.deepEqual(acted(no.b), [], no.out);
+  const dry = asked('y\n', '--dry-run');
+  assert.ok(!dry.out.includes('Install maître'), dry.out);
+  assert.deepEqual(acted(dry.b), [], dry.out);
+  assert.ok(dry.out.includes('write '), dry.out);
 });

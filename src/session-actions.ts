@@ -410,13 +410,13 @@ export async function typeFollowUp(f: OutsideSession, text: string, deps: Follow
     await tmuxRun(socket, ['delete-buffer', '-b', buffer], env);
     return out;
   };
-  const unbound = await tmuxRefusal();
-  if (unbound !== undefined) return notPasted(refuse(409, unbound));
   const screen = await tmuxRun(socket, ['capture-pane', '-p', '-e', '-t', pane], env);
   if (!screen.ok) return notPasted(refuse(409, NOT_RUNNING));
   const notEmpty = promptRefusal(screen.stdout) ?? registryRefusal(deps.registry(), f, deps.blocked());
   if (notEmpty !== undefined) return notPasted(notEmpty);
-
+  // The binding is the last call before the paste: nothing else is awaited in between.
+  const unbound = await tmuxRefusal();
+  if (unbound !== undefined) return notPasted(refuse(409, unbound));
   const pasted = await tmuxRun(socket, ['paste-buffer', '-r', '-d', '-b', buffer, '-t', pane], env);
   if (!pasted.ok) {
     await tmuxRun(socket, ['delete-buffer', '-b', buffer], env);
@@ -469,13 +469,15 @@ async function herdrFollowUp(f: OutsideSession, target: { pane: string; session:
   let screen: string;
   try {
     screen = await readPane(pane, undefined, { ansi: true, env });
-  } catch {
+  } catch (err) {
+    if (!(err instanceof HerdrError)) throw err;
     return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
   }
   if (!readyForEnter(screen, text, deps, f)) return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
   try {
     if ((await herdrBinding(f, pane, env, deps.proc)) !== undefined) return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
-  } catch {
+  } catch (err) {
+    if (!(err instanceof HerdrError)) throw err;
     return { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] };
   }
   try {

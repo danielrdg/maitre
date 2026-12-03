@@ -1086,8 +1086,8 @@ test('message types the text into the session’s own tmux pane and says the ses
   const calls = t.fx.calls();
   assert.deepEqual(calls.map((c) => c.argv.slice(0, 3)), [
     ['-S', t.sock, 'load-buffer'],
-    ['-S', t.sock, 'display-message'],
     ['-S', t.sock, 'capture-pane'],
+    ['-S', t.sock, 'display-message'],
     ['-S', t.sock, 'paste-buffer'],
     ['-S', t.sock, 'capture-pane'],
     ['-S', t.sock, 'display-message'],

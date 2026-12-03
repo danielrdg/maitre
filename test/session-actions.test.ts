@@ -333,8 +333,8 @@ async function tmuxFollowRig(): Promise<{ fx: FakeTmux; r: Rig; f: OutsideSessio
 }
 
 // The checks right before the paste: the buffer is loaded first (it is not the pane), then the binding and the box.
-const READ_ONLY = ['display-message', 'capture-pane'];
-const TYPING = ['load-buffer', 'display-message', 'capture-pane', 'paste-buffer', 'capture-pane', 'display-message'];
+const READ_ONLY = ['capture-pane', 'display-message'];
+const TYPING = ['load-buffer', 'capture-pane', 'display-message', 'paste-buffer', 'capture-pane', 'display-message'];
 // What reached the pane: loading a buffer, and deleting it again, do not.
 const paneSubs = (fx: FakeTmux): string[] => fx.subs().filter((x) => x !== 'load-buffer' && x !== 'delete-buffer');
 
@@ -351,11 +351,12 @@ test('typeFollowUp on tmux: the text goes to a buffer on stdin, is pasted raw in
     assert.match(buffer, /^maitre-[0-9a-f]{8,}$/);
     assert.deepEqual(load.argv.slice(3), ['-b', buffer, '-']);
     assert.equal(load.stdin, text, 'the text arrives on stdin, byte for byte');
-    assert.deepEqual(calls[1]!.argv.slice(3), ['-p', '-t', '%3', '#{pane_in_mode} #{pane_tty} #{pane_pid}'], 'one display-message for the mode and the binding');
-    assert.deepEqual(calls[2]!.argv.slice(3), ['-p', '-e', '-t', '%3']);
+    assert.deepEqual(calls[1]!.argv.slice(3), ['-p', '-e', '-t', '%3']);
+    assert.deepEqual(calls[2]!.argv.slice(3), ['-p', '-t', '%3', '#{pane_in_mode} #{pane_tty} #{pane_pid}'], 'one display-message for the mode and the binding');
+    assert.equal(calls[calls.findIndex((c) => c.argv[2] === 'paste-buffer') - 1]!.argv[2], 'display-message', 'the binding is the call right before the paste');
     assert.deepEqual(calls[3]!.argv.slice(3), ['-r', '-d', '-b', buffer, '-t', '%3']);
     assert.deepEqual(calls[4]!.argv.slice(3), ['-p', '-e', '-t', '%3'], 'the box is read back before Enter');
-    assert.deepEqual(calls[5]!.argv.slice(3), calls[1]!.argv.slice(3), 'the binding again, right before Enter');
+    assert.deepEqual(calls[5]!.argv.slice(3), calls[2]!.argv.slice(3), 'the binding again, right before Enter');
     assert.deepEqual(calls[6]!.argv.slice(3), ['-t', '%3', 'Enter']);
     for (const c of calls) assert.ok(!c.argv.some((a) => a.includes('first line') || a.includes('second line')), `no argv holds the text: ${c.argv.join(' ')}`);
     assert.ok(r.clock.t - NOW < 4_000, 'confirmed before the window ended');
@@ -410,18 +411,18 @@ test('typeFollowUp on tmux refuses, and sends nothing, for each check that fails
     ['the same pid, another process', (r, _fx, s) => void (r.registry = idleNow(env(s), { procStart: '101' })), TEXT, NOT_RUNNING, []],
     ['its environment names no pane now', (r) => void (r.registry = idleNow({})), TEXT, CANNOT_MESSAGE, []],
     ['a block in the store', (r) => void (r.blocked = true), TEXT, REFUSE_WAITING, []],
-    ['pane in a mode', (_r, fx) => fx.setInMode('1'), TEXT, REFUSE_IN_MODE, READ_ONLY.slice(0, 1)],
-    ['the pane is on another terminal', (_r, fx) => fx.setPane('/dev/pts/8', CLAUDE_PID), TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
-    ['the pane runs another process', (_r, fx) => fx.setPane(PTS, 999), TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
-    ['an answer that is no pane facts', (_r, fx) => fx.setPane('', 'x y'), TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
-    ['claude is stopped', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 'T' })), TEXT, REFUSE_FOREGROUND, READ_ONLY.slice(0, 1)],
-    ['claude is traced', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 't' })), TEXT, REFUSE_FOREGROUND, READ_ONLY.slice(0, 1)],
-    ['another group holds the terminal', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ tpgid: 5000 })), TEXT, REFUSE_FOREGROUND, READ_ONLY.slice(0, 1)],
-    ['claude unreadable', (r) => void delete r.procs[CLAUDE_PID], TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
-    ['another process under claude’s pid', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ start: '999' })), TEXT, NOT_RUNNING, READ_ONLY.slice(0, 1)],
-    ['no stat fields', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: undefined })), TEXT, REFUSE_PANE, READ_ONLY.slice(0, 1)],
-    ['a half-typed draft', (_r, fx) => fx.setScreen(box('my own half-typed')), TEXT, REFUSE_DRAFT, READ_ONLY],
-    ['no input box on screen', (_r, fx) => fx.setScreen(' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n'), TEXT, REFUSE_PROMPT_UNKNOWN, READ_ONLY],
+    ['pane in a mode', (_r, fx) => fx.setInMode('1'), TEXT, REFUSE_IN_MODE, READ_ONLY],
+    ['the pane is on another terminal', (_r, fx) => fx.setPane('/dev/pts/8', CLAUDE_PID), TEXT, REFUSE_PANE, READ_ONLY],
+    ['the pane runs another process', (_r, fx) => fx.setPane(PTS, 999), TEXT, REFUSE_PANE, READ_ONLY],
+    ['an answer that is no pane facts', (_r, fx) => fx.setPane('', 'x y'), TEXT, REFUSE_PANE, READ_ONLY],
+    ['claude is stopped', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 'T' })), TEXT, REFUSE_FOREGROUND, READ_ONLY],
+    ['claude is traced', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: 't' })), TEXT, REFUSE_FOREGROUND, READ_ONLY],
+    ['another group holds the terminal', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ tpgid: 5000 })), TEXT, REFUSE_FOREGROUND, READ_ONLY],
+    ['claude unreadable', (r) => void delete r.procs[CLAUDE_PID], TEXT, REFUSE_PANE, READ_ONLY],
+    ['another process under claude’s pid', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ start: '999' })), TEXT, NOT_RUNNING, READ_ONLY],
+    ['no stat fields', (r) => void (r.procs[CLAUDE_PID] = claudeProc({ state: undefined })), TEXT, REFUSE_PANE, READ_ONLY],
+    ['a half-typed draft', (_r, fx) => fx.setScreen(box('my own half-typed')), TEXT, REFUSE_DRAFT, ['capture-pane']],
+    ['no input box on screen', (_r, fx) => fx.setScreen(' Do you want to proceed?\n ❯ 1. Yes\n   2. No\n'), TEXT, REFUSE_PROMPT_UNKNOWN, ['capture-pane']],
     ['a leading !', () => {}, '!rm -rf x', REFUSE_BANG, []],
     ['a leading ! after spaces', () => {}, '  !ls', REFUSE_BANG, []],
     ['a carriage return', () => {}, 'one\rtwo', REFUSE_CR, []],
@@ -464,7 +465,7 @@ test('typeFollowUp on tmux: the pane may run a shell that runs claude, and the w
     loop.r.procs[4000] = claudeProc({ ppid: CLAUDE_PID });
     loop.fx.setPane(PTS, 77);
     assert.deepEqual(await typeFollowUp(loop.f, TEXT, loop.r.deps), refused(REFUSE_PANE));
-    assert.deepEqual(paneSubs(loop.fx), ['display-message']);
+    assert.deepEqual(paneSubs(loop.fx), READ_ONLY);
   } finally {
     loop.fx.cleanup();
   }
@@ -519,8 +520,8 @@ test('typeFollowUp on tmux: the binding is checked right before the paste and ag
   const stopped = claudeProc({ state: 'T' });
   const before = await tmuxFollowRig();
   try {
-    // Claude is suspended once the buffer is loaded: the check before the paste sees it.
-    before.r.deps.proc = { read: (pid) => (before.fx.subs().includes('load-buffer') && pid === CLAUDE_PID ? stopped : before.r.procs[pid]) };
+    // Claude is suspended once the box was read for a draft: the binding check, the last call before the paste, sees it.
+    before.r.deps.proc = { read: (pid) => (before.fx.subs().includes('capture-pane') && pid === CLAUDE_PID ? stopped : before.r.procs[pid]) };
     assert.deepEqual(await typeFollowUp(before.f, TEXT, before.r.deps), refused(REFUSE_FOREGROUND));
     assert.ok(!before.fx.subs().includes('paste-buffer'), 'no paste');
     assert.ok(before.fx.subs().includes('delete-buffer'), 'the loaded buffer is deleted');
@@ -543,7 +544,7 @@ test('typeFollowUp on tmux: the binding is checked right before the paste and ag
     const pane = moved.fx;
     const read = moved.r.deps.registry;
     moved.r.deps.registry = () => (pane.subs().includes('capture-pane') ? undefined : read());
-    assert.deepEqual(await typeFollowUp(moved.f, TEXT, moved.r.deps), refused(NOT_RUNNING), 'the registry is read again right before the paste');
+    assert.deepEqual(await typeFollowUp(moved.f, TEXT, moved.r.deps), refused(NOT_RUNNING), 'the registry is read again after the draft check');
     assert.ok(!pane.subs().includes('paste-buffer'), 'no paste');
   } finally {
     moved.fx.cleanup();
@@ -706,7 +707,7 @@ test('typeFollowUp on tmux: a failed load or paste types nothing; a failed Enter
   try {
     gone.fx.failOn('display-message');
     assert.deepEqual(await typeFollowUp(gone.f, TEXT, gone.r.deps), refused(NOT_RUNNING));
-    assert.deepEqual(paneSubs(gone.fx), ['display-message']);
+    assert.deepEqual(paneSubs(gone.fx), READ_ONLY);
   } finally {
     gone.fx.cleanup();
   }
@@ -784,6 +785,7 @@ test('typeFollowUp on herdr: the binding is checked right before send-text and a
     r.deps.proc = { read: (pid) => (existsSync(sb.log) && herdrSubs(sb).includes('pane read') && pid === CLAUDE_PID ? stopped : r.procs[pid]) };
     assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r.deps), refused(REFUSE_FOREGROUND));
     assert.ok(!herdrSubs(sb).includes('pane send-text'), 'nothing typed');
+    assert.deepEqual(herdrSubs(sb), ['agent get', 'pane read', 'pane process-info'], 'the binding is checked after the box was read');
 
     sb.setState(herdrState());
     rmSync(sb.log, { force: true });
@@ -791,6 +793,8 @@ test('typeFollowUp on herdr: the binding is checked right before send-text and a
     r2.deps.proc = { read: (pid) => (existsSync(sb.log) && herdrSubs(sb).includes('pane send-text') && pid === CLAUDE_PID ? stopped : r2.procs[pid]) };
     assert.deepEqual(await typeFollowUp(herdrFacts(), TEXT, r2.deps), { kind: 'notSent', lines: [NOT_SUBMITTED_CHECK] });
     assert.deepEqual(herdrSubs(sb), [...HERDR_TYPING, 'pane process-info'], 'no Enter');
+    const subs = herdrSubs(sb);
+    assert.equal(subs[subs.indexOf('pane send-text') - 1], 'pane process-info', 'the binding is the call right before send-text');
   } finally {
     sb.restore();
   }

@@ -115,7 +115,7 @@ export function sessionOptions(b) {
   const qs = b.questions ?? [];
   const q = qs[0];
   if (q === undefined || qs.length !== 1 || q.multiSelect === true || b.truncated === true || b.hidden === true || blockHidden(b)) return ANSWER;
-  return { kind: 'question', labels: q.options.map(o => o.label) };
+  return { kind: 'question', labels: (q.options || []).map(o => o.label) };
 }
 
 // A session's prompt, answered through its hook: buttons only for what sessionOptions allows, and only when the
@@ -144,7 +144,7 @@ function sessionBlock(b, lang, outside) {
   if (!o.labels.length) return readOnly(inSession);
   return {
     ...base, kind: 'question', intro: null, question: q.question,
-    options: q.options.map((x, i) => ({ key: letter(i), text: x.label, detail: x.description || '', choice: x.label })),
+    options: (q.options || []).map((x, i) => ({ key: letter(i), text: x.label, detail: x.description || '', choice: x.label })),
     freeText: false,
   };
 }

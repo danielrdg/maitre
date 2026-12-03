@@ -973,3 +973,12 @@ test("a blocked session's wire state yields a live card, and a room's stays as i
   const r = roomToAgents(room({ state: 'blocked', block: { kind: 'permission', tool: 'Bash', detail: 'ls', toolUseId: 't1' }, registered: true }));
   assert.equal(panelModel({ ...r.main, look: { model: r.main.model } }).block.key, 't1');
 });
+
+test("in the building a session and its sub-figure stand on its project's floor, as the server places it", () => {
+  const { world, cast } = buildingWorld([{ project: 'api', floor: 1, theme: 'deco', locked: false }]);
+  cast.snapshot([session({ subagents: [{ id: 'a1', type: 'reader', model: 'haiku' }] })]);
+  assert.deepEqual(world.agents.map(a => [a.liveId, a.place]), [['@s1', 'floor:api'], ['@s1/a1', 'floor:api']]);
+  const unplaced = buildingWorld([{ project: 'api', floor: 1, theme: 'deco', locked: false }]);
+  unplaced.cast.snapshot([session({ kind: undefined, project: undefined, branch: undefined })]);
+  assert.equal(unplaced.world.agents[0].place, 'lobby', 'no place yet: the lobby, like a room still starting');
+});

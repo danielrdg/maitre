@@ -947,3 +947,10 @@ test('session text is never HTML', () => {
   assert.ok(textOf(perm).includes(evil));
   assert.equal(/innerHTML/.test(readFileSync(new URL('../../lounge/js/panel.js', import.meta.url), 'utf8')), false, 'grep -n innerHTML lounge/js/panel.js prints nothing');
 });
+
+test('a session question with no options degrades to read-only instead of throwing', () => {
+  const b = sessionQuestion({ questions: [{ question: 'Which?' }] });
+  assert.equal(panelModel(sessionAgent(b)).block.readOnly, true);
+  assert.deepEqual(sessionOptions(b), { kind: 'question', labels: [] });
+  assert.equal(panelModel(sessionAgent(sessionQuestion({ questions: [{ question: 'Which?', options: [] }] }))).block.readOnly, true);
+});

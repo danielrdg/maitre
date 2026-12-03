@@ -15,7 +15,7 @@ const POLL_MS = HOLD_MS + 5_000;
 const WAIT_MS = 590_000;
 // A lounge answering `wait` at once must not spin the loop.
 const MIN_POLL_GAP_MS = 250;
-const MAX_REPLY_BYTES = 65_536;
+const MAX_REPLY_CHARS = 65_536;
 
 const start = Date.now();
 
@@ -59,7 +59,7 @@ function call(port, path, ms, headers, body) {
       res.setEncoding('utf8');
       res.on('data', (c) => {
         text += c;
-        if (text.length > MAX_REPLY_BYTES) finish(reject, new Error('reply too large'));
+        if (text.length > MAX_REPLY_CHARS) finish(reject, new Error('reply too large'));
       });
       res.on('end', () => {
         try {
@@ -86,7 +86,7 @@ function outputFor(p, decision) {
   else if (decision.behavior === 'deny' && !asks && typeof decision.message === 'string') out = { behavior: 'deny', message: decision.message };
   else if (decision.behavior === 'answer' && asks && isObject(p.tool_input) && Array.isArray(p.tool_input.questions) && p.tool_input.questions.length === 1) {
     const q = p.tool_input.questions[0];
-    if (isObject(q) && typeof q.question === 'string' && Array.isArray(q.options) && q.options.some((o) => isObject(o) && o.label === decision.label)) {
+    if (isObject(q) && typeof q.question === 'string' && Array.isArray(q.options) && typeof decision.label === 'string' && q.options.some((o) => isObject(o) && o.label === decision.label)) {
       out = { behavior: 'allow', updatedInput: { ...p.tool_input, answers: { [q.question]: decision.label } } };
     }
   }
@@ -116,7 +116,7 @@ async function awaitDecision(p, info, prompt, headers) {
 async function main() {
   const raw = readFileSync(0, 'utf8');
   const p = JSON.parse(raw);
-  if (!isObject(p) || typeof p.hook_event_name !== 'string' || typeof p.session_id !== 'string' || p.session_id === '') return undefined;
+  if (!isObject(p) || typeof p.hook_event_name !== 'string' || typeof p.session_id !== 'string' || p.session_id === '' || str(p.session_id, CAP.id) !== p.session_id) return undefined;
 
   const pointer = readJson(pointerPath(process.env));
   if (!isObject(pointer) || pointer.v !== POINTER_V || typeof pointer.maitreHome !== 'string' || !isAbsolute(pointer.maitreHome)) return undefined;

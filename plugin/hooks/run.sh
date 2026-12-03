@@ -28,7 +28,7 @@ if [ ! -f "$ptr" ]; then
   exit 0
 fi
 
-node=$(sed -n 's/^  "node": "\(.*\)",$/\1/p' "$ptr")
+node=$(sed -n 's/^  "node": "\(.*\)",$/\1/p' "$ptr" 2>/dev/null)
 if [ ! -f "$node" ] || [ ! -x "$node" ]; then
   cat >/dev/null
   exit 0

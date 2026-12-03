@@ -38,7 +38,6 @@ function buildLine(p, room) {
   return { v: 1, ts: Date.now(), room, ...trimEvent(p), outside: outsideRoom() || undefined };
 }
 
-
 try {
   // Drain stdin first, even when nothing is logged, so Claude Code never writes into a closed pipe.
   const raw = readFileSync(0, 'utf8');

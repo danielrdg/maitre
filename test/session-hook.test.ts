@@ -274,6 +274,14 @@ test('no pointer, or a pointer whose node is missing: exits without Node', async
   assert.equal(l.requests.length, 0);
 });
 
+test('an unreadable pointer stays silent', { skip: process.getuid?.() === 0 ? 'root reads any file' : false }, async () => {
+  const l = await fakeLounge();
+  const b = wired(l.port);
+  chmodSync(join(b.tmp, 'cfg', 'maitre', 'runtime.json'), 0o000);
+  assertQuiet(await runHook(b, stop));
+  assert.equal(l.requests.length, 0);
+});
+
 test('run.sh starts the node the pointer names', async () => {
   const l = await fakeLounge();
   const b = wired(l.port);
@@ -432,11 +440,14 @@ test('answer echoes the raw questions and adds answers', async () => {
 });
 
 test('answer with a label not among the raw options prints nothing', async () => {
+  const unlabeled = { ...askQuestion, tool_input: { questions: [{ question, options: [{ description: 'has no label' }, { label: 'Verde' }] }] } };
   const two = { ...askQuestion, tool_input: { questions: [...askInput.questions, { question: 'Outra?', options: [{ label: 'x' }] }] } };
   const rows: [string, unknown, unknown][] = [
     ['unknown label', askQuestion, { behavior: 'answer', label: 'Roxo' }],
-    ['label of a trimmed-away option', askQuestion, { behavior: 'answer', label: 'Verde ' }],
+    ['label that differs by a trailing space', askQuestion, { behavior: 'answer', label: 'Verde ' }],
     ['no label', askQuestion, { behavior: 'answer' }],
+    ['no label, and a raw option with none either', unlabeled, { behavior: 'answer' }],
+    ['a label that is not a string', unlabeled, { behavior: 'answer', label: null }],
     ['two questions', two, { behavior: 'answer', label: 'Verde' }],
     ['no questions', { ...askQuestion, tool_input: {} }, { behavior: 'answer', label: 'Verde' }],
   ];
@@ -463,6 +474,18 @@ test('allow for AskUserQuestion, or answer for Bash, prints nothing', async () =
   }
 });
 
+test('a session id the line would clip is dropped; the longest one it keeps is polled under the same id', async () => {
+  const l = await fakeLounge(decide({ behavior: 'allow' }));
+  const b = wired(l.port);
+  assertQuiet(await runHook(b, { ...askPermission, session_id: 'a'.repeat(47) }));
+  assert.equal(l.requests.length, 0);
+  const id = 'b'.repeat(46);
+  const r = await runHook(b, { ...askPermission, session_id: id });
+  assert.equal(r.stdout.trim(), JSON.stringify(ALLOW));
+  assert.equal((JSON.parse(l.at('/api/hook')[0]!.body) as { line: { session: string } }).line.session, id);
+  assert.equal(l.at('/api/hook/decision')[0]!.query.get('session'), id);
+});
+
 test('gone prints nothing and stops polling', async () => {
   const l = await fakeLounge({ hook: () => ({ body: { kind: 'ok', prompt: 'p1' } }), decision: () => ({ body: { kind: 'gone' } }) });
   assertQuiet(await runHook(wired(l.port), askPermission));
@@ -477,6 +500,25 @@ test('wait keeps polling until a decision', async () => {
   const r = await runHook(wired(l.port), askPermission);
   assert.equal(r.stdout.trim(), JSON.stringify(ALLOW));
   assert.equal(l.at('/api/hook/decision').length, 3);
+});
+
+test('a lounge that answers wait at once is not hammered', async () => {
+  const l = await fakeLounge({ hook: () => ({ body: { kind: 'ok', prompt: 'p1' } }) });
+  assertQuiet(await runHook(wired(l.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '1000' }));
+  const polls = l.at('/api/hook/decision').length;
+  assert.ok(polls >= 2 && polls <= 8, `${polls} polls in 1 s`);
+});
+
+test('a reply over 64 KiB is a failure', async () => {
+  const pad = 'x'.repeat(70_000);
+  const big = await fakeLounge({ hook: () => ({ body: { kind: 'ok', prompt: 'p1', pad } }) });
+  assertQuiet(await runHook(wired(big.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '2000' }));
+  assert.equal(big.at('/api/hook/decision').length, 0);
+  const huge = await fakeLounge({ ...decide({ behavior: 'allow' }), decision: () => ({ body: { kind: 'decision', decision: { behavior: 'allow' }, pad } }) });
+  assertQuiet(await runHook(wired(huge.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '2000' }));
+  assert.equal(huge.at('/api/hook/decision').length, 1);
+  const edge = await fakeLounge({ ...decide({ behavior: 'allow' }), decision: () => ({ body: { kind: 'decision', decision: { behavior: 'allow' }, pad: 'x'.repeat(60_000) } }) });
+  assert.equal((await runHook(wired(edge.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '2000' })).stdout.trim(), JSON.stringify(ALLOW));
 });
 
 test('only a PermissionRequest with a prompt id polls', async () => {

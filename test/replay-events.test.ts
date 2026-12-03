@@ -22,7 +22,7 @@ function replay(home: string, fixture: string, extra: string[] = []) {
 // Starts the lounge on the given home and returns the rooms its /api/state reports.
 async function loungeRooms(home: string): Promise<RoomState[]> {
   const child = spawn(process.execPath, [MAITRE, 'lounge', '--no-open', '--port', '0'], {
-    env: { PATH: process.env.PATH ?? '', MAITRE_HOME: home },
+    env: { PATH: process.env.PATH ?? '', MAITRE_HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude-config') },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const exited = new Promise<number | null>((res) => child.on('exit', (c) => res(c)));

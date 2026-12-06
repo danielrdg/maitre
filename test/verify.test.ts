@@ -9,7 +9,7 @@ import { parseArgs } from '../src/cli.js';
 import { writeIndex } from '../src/projects.js';
 import { roomDir } from '../src/paths.js';
 import { writeBrief } from '../src/room-open.js';
-import { doneCheckOf, parseVerdict, verifyArgs, verifyBrief, type VerifyInput } from '../src/verify.js';
+import { doneCheckOf, parseVerdict, runVerify, verifyArgs, verifyBrief, type VerifyInput } from '../src/verify.js';
 import { fakeBin } from './fake-bin.js';
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
@@ -377,4 +377,39 @@ test('maitre pass verify stops before the model when the PR head lacks the verif
   } finally {
     s.cleanup();
   }
+});
+
+test('runVerify with an aborted signal kills the running verifier, throws "cancelled" and removes the worktree', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-pass-'));
+  const fb = fakeBin();
+  try {
+    const repo = join(home, 'code', 'app');
+    mkdirSync(repo, { recursive: true });
+    writeIndex([{ name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }], { MAITRE_HOME: home });
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ roots: [], projects: { app: { pass: { skill: 'SKILL.md' } } } }));
+    const pr = { url: 'https://github.com/acme/app/pull/7', number: 7, title: 't', body: '', baseRefName: 'main', headRefName: 'b', headRefOid: SHA, files: [] };
+    fb.add('gh', { stdout: JSON.stringify(pr) });
+    fb.add('git', { before: ['case "$*" in', '"worktree add "*) /bin/mkdir -p "$4" && : > "$4/SKILL.md" ;;', '"worktree remove --force "*) /bin/rm -rf "$4" ;;', 'esac'].join('\n') });
+    const started = join(home, 'started');
+    fb.add('claude', { before: `: > '${started}'; exec /bin/sleep 30` });
+    const ac = new AbortController();
+    const t0 = Date.now();
+    const running = runVerify(pr.url, { PATH: fb.bin, MAITRE_HOME: home, HOME: home }, { signal: ac.signal });
+    while (!existsSync(started) && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(existsSync(started), 'the verifier started');
+    ac.abort();
+    await assert.rejects(running, /cancelled/);
+    assert.ok(Date.now() - t0 < 10_000, 'killed, not waited for');
+    assert.ok(!existsSync(join(home, 'worktrees', 'app', '.pass', `7-${SHA7}`)));
+    assert.ok(!existsSync(join(home, 'state', 'pass', 'evidence', 'app', '7', SHA7, 'verdict.json')));
+  } finally {
+    fb.cleanup();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('runVerify with a signal aborted before it starts runs nothing', async () => {
+  const ac = new AbortController();
+  ac.abort();
+  await assert.rejects(runVerify('https://github.com/acme/app/pull/7', { MAITRE_HOME: '/nonexistent', PATH: '' }, { signal: ac.signal }), /cancelled/);
 });

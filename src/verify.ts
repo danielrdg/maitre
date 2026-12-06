@@ -264,7 +264,7 @@ interface Ran {
   stderr: string;
 }
 
-function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number }): Promise<Ran> {
+function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal }): Promise<Ran> {
   return new Promise((done) => {
     const child = execFile(cmd, args, { ...opts, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
       if (err === null) return done({ stdout, stderr, code: 0, killed: false });
@@ -335,6 +335,14 @@ export interface VerifyResult {
 
 export interface VerifyDeps {
   run?: typeof run;
+  // Aborting kills the running command (`claude` itself, not what it started) and makes runVerify throw.
+  signal?: AbortSignal;
+}
+
+export class VerifyCancelled extends Error {
+  constructor() {
+    super('the verification was cancelled');
+  }
 }
 
 // The one folder the pass may force-remove: a detached checkout of a pushed SHA, with commits denied, so
@@ -358,7 +366,18 @@ function registeredHead(list: string, dir: string): string | undefined {
 }
 
 export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.env, deps: VerifyDeps = {}): Promise<VerifyResult> {
-  const exec = deps.run ?? run;
+  const signal = deps.signal;
+  const stopIfCancelled = () => {
+    if (signal?.aborted === true) throw new VerifyCancelled();
+  };
+  stopIfCancelled();
+  const run0 = deps.run ?? run;
+  const exec: typeof run = async (cmd, args, opts) => {
+    stopIfCancelled();
+    const r = await run0(cmd, args, signal !== undefined ? { ...opts, signal } : opts);
+    stopIfCancelled();
+    return r;
+  };
   const repo = repoOf(prUrl);
   if (repo === undefined) throw new Error(`not a PR url: ${prUrl}`);
   const clones = readIndex(env).filter((p) => p.remote !== undefined && repoOf(p.remote) === repo);
@@ -391,7 +410,7 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   // A plain `git worktree remove` refuses a checkout with untracked files, which a verifier always leaves.
   const removeWorktree = async (): Promise<string | undefined> => {
     guardPassDir(worktree, home, project.name, leaf);
-    const r = await git(['worktree', 'remove', '--force', worktree]);
+    const r = await run0('git', ['worktree', 'remove', '--force', worktree], { cwd: project.path, env: gitEnv, timeout: 120_000 });
     return r.code === 0 ? undefined : firstLine(r.stderr) || `exit ${String(r.code)}`;
   };
   if (existsSync(worktree)) {

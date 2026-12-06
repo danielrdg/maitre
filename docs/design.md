@@ -606,7 +606,13 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
 
 ### 6.12 The pass: the gate (P2)
 
-`src/gate.ts` decides whether a PR with a PASS verdict may merge. `readGateFacts` reads the facts through `gh` (`gh pr view --json`, the rules API with classic branch protection as fallback, and GraphQL for review threads); a read that fails is recorded, never thrown. `evaluateGate` is pure and returns failures marked hard (hold the job and ring) or soft (wait and read again): a missing or stale PASS, a closed or draft PR, another base, a conflict, a failing check, an unresolved thread, a file on a hold path (`.claude/**` always, plus `pass.holdPaths`), a hold, a disabled pass, or any read error are hard; a mergeability not yet computed and a required check not yet green are soft. `mergePr` squashes with `--match-head-commit`, so a push after the read fails the merge.
+`src/gate.ts` decides whether a PR with a PASS verdict may merge. `readGateFacts` reads the facts through `gh`: `gh pr view --json` for state, base, head, mergeability, check rollup and `changedFiles`; the paginated REST file list (`gh api --paginate --slurp repos/<o>/<r>/pulls/<n>/files`), whose count must equal `changedFiles`; the rules API with classic branch protection as fallback; and GraphQL for review threads, which must fit in one page. A read that fails is recorded, never thrown.
+
+`evaluateGate` is pure. A failure is hard (hold the job and ring) only when a new SHA or the owner must clear it: a missing or stale PASS, a PR that is not open, a file on a hold path, a hold, a disabled pass. Everything else is soft (wait and read again): draft, another base, mergeability (conflicts too), threads, checks and read errors. When the PR view itself fails, only that read failure is reported.
+
+- **Checks.** Every check in the rollup, required or not, must be completed with SUCCESS, NEUTRAL or SKIPPED, and every required check must be present. Of two runs of the same check, the newest wins only when both are dated and carry a workflow name; otherwise the one that is not passing is kept. A PR with no checks and no required checks never passes: a project without CI never merges through the gate.
+- **Hold paths.** What Claude Code loads from a checkout is always held, at any depth: `**/.claude/**`, `**/CLAUDE.md`, `**/CLAUDE.local.md`, `**/AGENTS.md`, and `.mcp.json` at the root. On top come `pass.holdPaths`. Globs are case-sensitive; `*` stays within a segment, `**` spans segments; a leading `/` is ignored and a trailing `/` means the folder and everything in it. A renamed file is matched by its old and new path.
+- **Merge.** `mergePr` squashes with `--match-head-commit`, so a push after the read fails the merge.
 
 ## 7. Milestones
 

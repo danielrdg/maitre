@@ -170,7 +170,7 @@ const SHA7 = SHA.slice(0, 7);
 
 interface Setup {
   home: string;
-  run: (verdict: unknown, opts?: { skill?: boolean; brief?: boolean; head?: string; dirty?: boolean; noClaude?: boolean; leftover?: string; twin?: boolean }) => { status: number | null; stdout: string; stderr: string; git: string[][]; claude: string[][]; gh: string[][] };
+  run: (verdict: unknown, opts?: { skill?: boolean; brief?: boolean; head?: string; dirty?: boolean; noClaude?: boolean; leftover?: string; twin?: boolean; noSkillFile?: boolean }) => { status: number | null; stdout: string; stderr: string; git: string[][]; claude: string[][]; gh: string[][] };
   cleanup: () => void;
 }
 
@@ -216,7 +216,7 @@ function setup(): Setup {
       fb.add('gh', { stdout: JSON.stringify(pr) });
       const git = [
         'case "$*" in',
-        '"worktree add "*) /bin/mkdir -p "$4" ;;',
+        `"worktree add "*) /bin/mkdir -p "$4"${opts.noSkillFile === true ? '' : ' "$4/.claude/skills/verify-app" && : > "$4/.claude/skills/verify-app/SKILL.md"'} ;;`,
         '"worktree remove --force "*) /bin/rm -rf "$4" ;;',
         `"worktree list --porcelain") ${opts.leftover !== undefined ? `printf 'worktree %s\\nHEAD %s\\ndetached\\n\\n' '${wt}' '${opts.leftover}'` : ':'} ;;`,
         `"-C ${wt} rev-parse HEAD") echo ${opts.head ?? SHA} ;;`,
@@ -360,6 +360,20 @@ test('maitre pass verify refuses two indexed clones of the same repository, nami
     assert.equal(r.status, 3);
     assert.ok(r.stderr.includes(join(s.home, 'code', 'app')) && r.stderr.includes(join(s.home, 'other', 'app')), r.stderr);
     assert.equal(r.claude.length, 0);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('maitre pass verify stops before the model when the PR head lacks the verify skill, and removes the worktree', () => {
+  const s = setup();
+  try {
+    const r = s.run(pass(), { noSkillFile: true });
+    assert.equal(r.status, 3);
+    assert.match(r.stderr, /does not contain the verify skill \.claude\/skills\/verify-app\/SKILL\.md.*rebase/);
+    assert.equal(r.claude.length, 0);
+    const wt = join(s.home, 'worktrees', 'app', '.pass', `7-${SHA7}`);
+    assert.ok(r.git.some((a) => a.join(' ') === `worktree remove --force ${wt}`));
   } finally {
     s.cleanup();
   }

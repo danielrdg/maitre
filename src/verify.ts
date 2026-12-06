@@ -410,6 +410,9 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   const warnings: string[] = [];
   let kept = false;
   try {
+    if (!existsSync(join(worktree, skill))) {
+      throw new Error(`the PR head does not contain the verify skill ${skill}: rebase the PR onto ${pr.baseRefName} and run again`);
+    }
     const runDir = join(home, 'state', 'pass', 'runs', project.name, leaf);
     rmSync(runDir, { recursive: true, force: true });
     mkdirSync(runDir, { recursive: true, mode: 0o700 });

@@ -69,7 +69,10 @@ function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms
   const gateCalls: GateInput[] = [];
   const merges: [string, string][] = [];
   let gateResult: GateResult = { ok: true, failures: [] };
-  let tellResult: string | undefined;
+  let tellResult: { why: string; transient: boolean } | undefined;
+  let gateHook: (() => void) | undefined;
+  let clock = 1_000_000;
+  let free = 100;
   let mergeResult: { merged: boolean; error?: string } = { merged: true };
   const deps: PassDeps = {
     gh,
@@ -87,6 +90,7 @@ function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms
       }),
     gate: async (input) => {
       gateCalls.push(input);
+      gateHook?.();
       return gateResult;
     },
     merge: async (url, sha) => {
@@ -98,6 +102,8 @@ function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms
       return tellResult;
     },
     ring: (m) => rung.push(m),
+    now: () => clock,
+    freeGb: () => free,
     log: () => {},
   };
   return {
@@ -112,7 +118,10 @@ function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms
     merges,
     deps,
     setGate: (r: GateResult) => (gateResult = r),
-    setTell: (r: string | undefined) => (tellResult = r),
+    setTell: (r: { why: string; transient: boolean } | undefined) => (tellResult = r),
+    setGateHook: (f: () => void) => (gateHook = f),
+    advance: (ms: number) => (clock += ms),
+    setFree: (gb: number) => (free = gb),
     setMerge: (r: { merged: boolean; error?: string }) => (mergeResult = r),
     job: (n = 7) => readJob('app', n, env)!,
     cleanup: () => rmSync(home, { recursive: true, force: true }),
@@ -235,7 +244,7 @@ test('ISSUES: the room is told once with the issues and the evidence folder; pas
 test('ISSUES for a room that cannot be told, or a job with no room, holds and rings', async () => {
   const w = world();
   try {
-    w.setTell('it is not running, and its record predates waking');
+    w.setTell({ why: 'it is not running, and its record predates waking', transient: false });
     const t = passTicker(w.deps);
     await t.tick(w.env);
     w.runs[0]!.resolve('ISSUES', [{ what: 'w', where: 'x', repro: 'y' }]);
@@ -484,4 +493,167 @@ test('passSettings: defaults, and a wrong value warns and falls back', () => {
   assert.equal(a.warnings.length, 2);
   assert.equal(passSettings(cfg, 'b').warnings.length, 1);
   assert.deepEqual(passSettings(loadConfig({ MAITRE_HOME: '/nonexistent' }), 'z').pass, { enabled: false, autoMerge: false, maxRounds: 2, holdPaths: [] });
+});
+
+test('autoMerge: a hold placed while the gate runs, or the pass turned off, means no merge', async () => {
+  for (const flip of ['hold', 'disable'] as const) {
+    const w = world({ pass: { autoMerge: true } });
+    try {
+      w.setGateHook(() => {
+        if (flip === 'hold') holdJob(URL1, w.env);
+        else writeFileSync(join(w.home, 'config.json'), JSON.stringify({ roots: [], projects: { app: { pass: { enabled: false, autoMerge: true } } } }));
+      });
+      const t = passTicker(w.deps);
+      await t.tick(w.env);
+      w.runs[0]!.resolve('PASS');
+      await t.settled();
+      await t.tick(w.env);
+      assert.equal(w.merges.length, 0, flip);
+      assert.notEqual(w.job().state, 'merged', flip);
+    } finally {
+      w.cleanup();
+    }
+  }
+});
+
+test('a merge in flight: hold refuses it, and a merging job left by a crash goes back to the gate or to merged', async () => {
+  const w = world({ pass: { autoMerge: true } });
+  try {
+    let release!: () => void;
+    const t = passTicker({
+      ...w.deps,
+      merge: async (url, sha) => {
+        w.merges.push([url, sha]);
+        assert.equal(w.job().state, 'merging');
+        assert.throws(() => holdJob(URL1, w.env), /merge in flight/);
+        await new Promise<void>((r) => (release = r));
+        return { merged: true };
+      },
+    });
+    await t.tick(w.env);
+    w.runs[0]!.resolve('PASS');
+    await t.settled();
+    const ticking = t.tick(w.env);
+    while (release === undefined) await new Promise((r) => setImmediate(r));
+    release();
+    await ticking;
+    assert.equal(w.job().state, 'merged');
+  } finally {
+    w.cleanup();
+  }
+  const c = world({ pass: { autoMerge: true } });
+  try {
+    writeJob({ url: URL1, project: 'app', repo: 'acme/app', number: 7, room: 'total-row', headSha: SHA1, state: 'merging', round: 0, onHold: false, verdicts: [{ sha: SHA1, verdict: 'PASS', at: 1, evidenceDir: '/ev' }], updatedAt: 1 }, c.env);
+    const t = passTicker({ ...c.deps, merge: async () => ({ merged: false, error: 'not now' }) });
+    c.setGate({ ok: false, failures: [{ fact: 'checks', reason: 'pending', hard: false }] });
+    await t.tick(c.env);
+    assert.equal(c.job().state, 'verifying', 'an open PR goes back to the gate');
+    assert.equal(c.gateCalls.length, 1);
+    c.prs.set(URL1, { state: 'MERGED', headRefOid: SHA1 });
+    writeJob({ ...c.job(), state: 'merging' }, c.env);
+    await t.tick(c.env);
+    assert.equal(c.job().state, 'merged');
+  } finally {
+    c.cleanup();
+  }
+});
+
+test('a busy room is told again on later ticks; held only after pass.tellMinutes', async () => {
+  const w = world();
+  try {
+    w.setTell({ why: 'another message to it is on its way', transient: true });
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    w.runs[0]!.resolve('ISSUES', [{ what: 'w', where: 'x', repro: 'y' }]);
+    await t.settled();
+    await t.tick(w.env);
+    assert.equal(w.job().state, 'issues');
+    assert.equal(w.job().toldAt, undefined);
+    w.advance(10 * 60_000);
+    await t.tick(w.env);
+    assert.equal(w.told.length, 2);
+    assert.equal(w.job().state, 'issues');
+    assert.equal(w.runs.length, 1, 'no new verifier');
+    w.setTell(undefined);
+    await t.tick(w.env);
+    assert.equal(w.told.length, 3);
+    assert.ok(w.job().toldAt !== undefined);
+    await t.tick(w.env);
+    assert.equal(w.told.length, 3, 'told once');
+    assert.equal(w.rung.length, 0);
+  } finally {
+    w.cleanup();
+  }
+  const h = world();
+  try {
+    h.setTell({ why: 'it is closing', transient: true });
+    const t = passTicker(h.deps);
+    await t.tick(h.env);
+    h.runs[0]!.resolve('ISSUES', [{ what: 'w', where: 'x', repro: 'y' }]);
+    await t.settled();
+    await t.tick(h.env);
+    h.advance(31 * 60_000);
+    await t.tick(h.env);
+    assert.equal(h.job().state, 'held');
+    assert.match(h.job().holdReason!, /could not tell/);
+    assert.equal(h.rung.length, 1);
+  } finally {
+    h.cleanup();
+  }
+});
+
+test('a gate waiting on soft facts rings once after pass.gateWaitMinutes and keeps waiting; a wired gate that throws 3 times holds', async () => {
+  const w = world();
+  try {
+    w.setGate({ ok: false, failures: [{ fact: 'checks', reason: 'ci running', hard: false }] });
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    w.runs[0]!.resolve('PASS');
+    await t.settled();
+    await t.tick(w.env);
+    w.advance(61 * 60_000);
+    await t.tick(w.env);
+    await t.tick(w.env);
+    assert.equal(w.job().state, 'verifying');
+    assert.equal(w.rung.length, 1);
+    assert.match(w.rung[0]!, /waiting/);
+  } finally {
+    w.cleanup();
+  }
+  const e = world();
+  try {
+    const t = passTicker({ ...e.deps, gate: async () => { throw new Error('rules API down'); } });
+    await t.tick(e.env);
+    e.runs[0]!.resolve('PASS');
+    await t.settled();
+    await t.tick(e.env);
+    await t.tick(e.env);
+    assert.equal(e.job().state, 'verifying');
+    await t.tick(e.env);
+    assert.equal(e.job().state, 'held');
+    assert.match(e.job().holdReason!, /rules API down/);
+    assert.equal(e.rung.length, 1);
+  } finally {
+    e.cleanup();
+  }
+});
+
+test('too little free disk leaves the job queued and rings once', async () => {
+  const w = world();
+  try {
+    w.setFree(5);
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    await t.tick(w.env);
+    assert.equal(w.job().state, 'queued');
+    assert.equal(w.runs.length, 0);
+    assert.equal(w.rung.length, 1);
+    assert.match(w.rung[0]!, /not enough disk to verify/);
+    w.setFree(50);
+    await t.tick(w.env);
+    assert.equal(w.runs.length, 1);
+    await t.stop();
+  } finally {
+    w.cleanup();
+  }
 });

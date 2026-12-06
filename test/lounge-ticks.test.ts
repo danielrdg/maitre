@@ -9,7 +9,7 @@ import { admit, doormanTick, readQueue, type DoormanResult } from '../src/doorma
 import type { JanitorDecision } from '../src/janitor.js';
 import { LiveRooms } from '../src/live-api.js';
 import { loungeFile } from '../src/lounge-file.js';
-import { AUTOWAKE_DRAFT, startTicks, type Ticks } from '../src/lounge-ticks.js';
+import { AUTOWAKE_DRAFT, startTicks, tellFailure, type Ticks } from '../src/lounge-ticks.js';
 import { roomDir } from '../src/paths.js';
 import { openingFile, writeQueue } from '../src/queue.js';
 import { readPr, writePr } from '../src/pr-state.js';
@@ -941,4 +941,11 @@ test('maitre serve: a second stop signal exits at once, without waiting for the 
   } finally {
     child.kill('SIGKILL');
   }
+});
+
+test('tellFailure: a closed room or one that cannot be woken is final; a busy one is worth another try', () => {
+  assert.equal(tellFailure(undefined).transient, false);
+  assert.equal(tellFailure('it is not running, and its record predates waking').transient, false);
+  assert.equal(tellFailure(AUTOWAKE_DRAFT).transient, true);
+  assert.equal(tellFailure('another message to it is on its way').transient, true);
 });

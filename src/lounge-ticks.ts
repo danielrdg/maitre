@@ -70,6 +70,15 @@ const MIN_INTERVAL_MS = 1_000;
 const firstLine = (s: string): string => s.split('\n').map((l) => l.trim()).find((l) => l !== '') ?? '';
 const message = (err: unknown): string => firstLine(err instanceof Error ? err.message : String(err)) || 'unknown error';
 
+const NOT_WAKEABLE = 'it is not running, and its record predates waking';
+
+// For the pass: a room that is closed, needs the person or cannot be woken will not take the line later; any
+// other refusal (busy, a draft in its input, closing, starting) may pass on a later try.
+export function tellFailure(why: string | undefined): { why: string; transient: boolean } {
+  if (why === undefined) return { why: 'it is closed, or waking it needs you', transient: false };
+  return { why, transient: why !== NOT_WAKEABLE };
+}
+
 // Why autoWake did not tell a room, in its own words: a reworded janitor reason must not change it.
 export const AUTOWAKE_DRAFT = 'a draft sits in its input box';
 const AUTOWAKE_BUSY = 'another message to it is on its way';
@@ -247,7 +256,7 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
     if (rec === undefined || !isRecord(rec) || rec.closedBy !== undefined) return { result: 'not told' };
     let woke = false;
     if ((await probe(rec, env)) === 'not running') {
-      if (!offersWake(rec)) return { result: 'not told', why: 'it is not running, and its record predates waking' };
+      if (!offersWake(rec)) return { result: 'not told', why: NOT_WAKEABLE };
       const woken = await wake(room, env, { request: lines.join('\n') });
       for (const l of woken.lines) log(`maitre: ${who}: ${l}`);
       // One asking something in its tab cannot take them now.
@@ -298,7 +307,7 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
       log: (l) => log(l),
       tell: async (room, text) => {
         const told = await wakeThenDeliver(room, [text], 'pass');
-        return told.result === 'not told' ? (told.why ?? 'it is closed, or waking it needs you') : undefined;
+        return told.result === 'not told' ? tellFailure(told.why) : undefined;
       },
     });
 

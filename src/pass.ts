@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, statfsSync } from 'node:fs';
 import { join } from 'node:path';
 import { loadConfig, passSettings, readJson, settings, writeJsonAtomic } from './config.js';
 import { withFileLock } from './file-lock.js';
@@ -29,8 +29,8 @@ export interface GateInput {
   verdict?: { verdict: 'PASS' | 'ISSUES' | 'BLOCKED'; sha: string }; onHold: boolean; enabled: boolean;
 }
 
-export type JobState = 'queued' | 'verifying' | 'issues' | 'ready' | 'merged' | 'held' | 'closed';
-const STATES: readonly string[] = ['queued', 'verifying', 'issues', 'ready', 'merged', 'held', 'closed'];
+export type JobState = 'queued' | 'verifying' | 'issues' | 'ready' | 'merging' | 'merged' | 'held' | 'closed';
+const STATES: readonly string[] = ['queued', 'verifying', 'issues', 'ready', 'merging', 'merged', 'held', 'closed'];
 const ENDED: readonly JobState[] = ['merged', 'closed'];
 
 export interface JobVerdict {
@@ -57,6 +57,12 @@ export interface Job {
   // `<sha> <reason>` of every bell rung for this job, so each rings once.
   bellRungFor?: string[];
   verdicts: JobVerdict[];
+  // In `issues`: when the room was told, and since when telling it has failed.
+  toldAt?: number;
+  tellSince?: number;
+  // With a PASS at its head: since when the gate has waited on soft facts, and how many gate runs in a row threw.
+  gateWaitSince?: number;
+  gateErrors?: number;
   updatedAt: number;
 }
 
@@ -64,9 +70,13 @@ export interface PassDeps {
   gh?: Gh;
   verify?: (url: string, env: NodeJS.ProcessEnv, opts: { signal: AbortSignal }) => Promise<Pick<VerifyResult, 'verdict' | 'evidenceDir'>>;
   gate?: (input: GateInput, gh: Gh) => Promise<GateResult>;
+  // Must merge only at `sha` (`gh pr merge --match-head-commit <sha>`), so a push since the gate makes it fail.
   merge?: (url: string, sha: string, gh: Gh) => Promise<{ merged: boolean; error?: string }>;
-  // Wakes the room if needed and delivers one line; undefined once delivered, else why not.
-  tell?: (room: string, text: string, env: NodeJS.ProcessEnv) => Promise<string | undefined>;
+  // Wakes the room if needed and delivers one line; undefined once delivered, else why not and whether a
+  // later try may work (a busy room, a draft in its input) or not (no way to wake it, it needs the person).
+  tell?: (room: string, text: string, env: NodeJS.ProcessEnv) => Promise<{ why: string; transient: boolean } | undefined>;
+  // Free space in GB on the filesystem of $MAITRE_HOME.
+  freeGb?: (home: string) => number;
   ring?: (message: string) => void;
   log?: (line: string) => void;
   now?: () => number;
@@ -84,6 +94,7 @@ const LOG_LINE_BYTES = 16 * 1024;
 const LOG_ROTATE_BYTES = 1024 * 1024;
 const TELL_MAX = 1500;
 const RUNG_MAX = 50;
+const GATE_ERRORS_MAX = 3;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const sha7 = (s: string) => s.slice(0, 7);
@@ -199,7 +210,17 @@ const passAtHead = (j: Job): boolean => {
 
 export function holdJob(url: string, env: NodeJS.ProcessEnv = process.env): Job {
   const job = findJob(url, env);
-  const after = patchJob(job.project, job.number, (j) => (j === undefined ? undefined : { ...j, onHold: true, ...(ENDED.includes(j.state) ? {} : { state: 'held', holdReason: 'held by hand' }) }), env, Date.now());
+  const after = patchJob(
+    job.project,
+    job.number,
+    (j) => {
+      if (j === undefined) return undefined;
+      if (j.state === 'merging') throw new Error(`merge in flight for ${url}`);
+      return { ...j, onHold: true, ...(ENDED.includes(j.state) ? {} : { state: 'held', holdReason: 'held by hand' }) };
+    },
+    env,
+    Date.now(),
+  );
   return after ?? job;
 }
 
@@ -257,7 +278,13 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
   const merge = deps.merge ?? notWired;
   const ring = deps.ring ?? (() => {});
   const log = deps.log ?? ((l) => console.error(l));
-  const tell = deps.tell ?? (async () => 'no way to tell a room was given');
+  const tell = deps.tell ?? (async () => ({ why: 'no way to tell a room was given', transient: false }));
+  const freeGb = deps.freeGb ?? ((home: string) => {
+    const st = statfsSync(home);
+    return (st.bavail * st.bsize) / 1e9;
+  });
+  let diskRung = false;
+  const merging = new Set<string>();
   const clock = deps.now ?? Date.now;
   const runs = new Map<string, Live>();
   const finished: Finished[] = [];
@@ -351,18 +378,35 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       else if (v.verdict === 'ISSUES') {
         if (after.round > maxRounds) hold(after, `ISSUES after ${maxRounds} rounds`);
         else if (after.room === undefined) hold(after, 'ISSUES, and no room to tell');
-        else {
-          let why: string | undefined;
-          try {
-            why = await tell(after.room, issuesLine(after, verdict, maxRounds), env);
-          } catch (err) {
-            why = message(err);
-          }
-          if (why === undefined) patch(after, (j) => (j.state === 'verifying' && j.headSha === after.headSha ? { ...j, state: 'issues' } : undefined));
-          else hold(after, `ISSUES, and could not tell ${after.room}: ${why}`);
-        }
+        else
+          patch(after, (j) => {
+            if (j.state !== 'verifying' || j.headSha !== after.headSha) return undefined;
+            const next: Job = { ...j, state: 'issues', tellSince: now };
+            delete next.toldAt;
+            return next;
+          });
       }
       // PASS: the job stays `verifying` with a PASS at its head, which sends it to the gate below.
+    }
+
+    // The rooms of jobs at `issues` not told yet: a refusal that may pass (a busy room) is tried again on the
+    // next ticks, up to pass.tellMinutes; one that cannot (no way to wake it) holds at once.
+    for (const job of listJobs(env)) {
+      if (job.state !== 'issues' || job.toldAt !== undefined || job.room === undefined) continue;
+      const last = job.verdicts.at(-1);
+      if (last === undefined) continue;
+      let failed: { why: string; transient: boolean } | undefined;
+      try {
+        failed = await tell(job.room, issuesLine(job, last, settingsOf(job.project).maxRounds), env);
+      } catch (err) {
+        failed = { why: message(err), transient: true };
+      }
+      if (failed === undefined) {
+        patch(job, (j) => (j.state === 'issues' && j.headSha === job.headSha ? { ...j, toldAt: now } : undefined));
+        continue;
+      }
+      if (!failed.transient || now - (job.tellSince ?? now) >= s.tellMs) hold(job, `ISSUES, and could not tell ${job.room}: ${failed.why}`);
+      else once(`maitre: pass: could not tell ${job.room} yet: ${failed.why}`);
     }
 
     // 2. Intake: the open PR of each room of an enabled project.
@@ -401,8 +445,14 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
           if (ENDED.includes(j.state)) return undefined;
           if (head.state === 'MERGED') return { ...j, state: 'merged' };
           if (head.state === 'CLOSED') return { ...j, state: 'closed' };
-          if (head.headRefOid === j.headSha) return undefined;
-          return { ...j, headSha: head.headRefOid, ...(j.onHold ? {} : { state: 'queued' as const }) };
+          if (head.headRefOid === j.headSha) {
+            // A merge that was in flight when the lounge stopped: the PR is still open, so back to the gate.
+            return j.state === 'merging' && !merging.has(keyOf(j)) ? { ...j, state: 'verifying' } : undefined;
+          }
+          const next: Job = { ...j, headSha: head.headRefOid, ...(j.onHold ? {} : { state: 'queued' as const }) };
+          delete next.gateWaitSince;
+          delete next.gateErrors;
+          return next;
         });
       }),
     );
@@ -427,11 +477,24 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       try {
         result = await gate({ url: job.url, repo: job.repo, projectBase, holdPaths: ps.holdPaths, verdict: { verdict: 'PASS', sha: job.headSha }, onHold: job.onHold, enabled: ps.enabled }, gh);
       } catch (err) {
-        once(`maitre: pass: gate: ${message(err)}`);
+        // Until the gate is wired, the default throws on every run: that is told once and holds nothing.
+        if (deps.gate === undefined) {
+          once(`maitre: pass: gate: ${message(err)}`);
+          continue;
+        }
+        const after = patch(job, (j) => (j.state === 'verifying' && j.headSha === job.headSha ? { ...j, gateErrors: (j.gateErrors ?? 0) + 1 } : undefined));
+        if (after !== undefined && (after.gateErrors ?? 0) >= GATE_ERRORS_MAX) hold(after, `the gate failed ${GATE_ERRORS_MAX} times in a row: ${message(err)}`);
+        else once(`maitre: pass: gate: ${message(err)}`);
         continue;
       }
       const hard = result.failures.filter((x) => x.hard);
-      if (!result.ok && hard.length === 0) continue;
+      if (!result.ok && hard.length === 0) {
+        const after = patch(job, (j) => (j.state === 'verifying' && j.headSha === job.headSha ? { ...j, gateWaitSince: j.gateWaitSince ?? now, gateErrors: 0 } : undefined));
+        if (after !== undefined && now - (after.gateWaitSince ?? now) >= s.gateWaitMs) {
+          ringFor(after, `the gate is still waiting after ${Math.round(s.gateWaitMs / 60_000)} minutes`);
+        }
+        continue;
+      }
       if (!result.ok) {
         hold(job, hard.map((x) => `${x.fact}: ${x.reason}`).join('; '));
         continue;
@@ -441,20 +504,62 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
         if (after !== undefined) ringFor(after, 'would merge');
         continue;
       }
+      // The kill switch: the record and the config are read again from disk under the lock, so a hold or the
+      // pass turned off while the gate ran stops the merge. `merging` makes a later hold refuse.
+      const claimed = patchJob(
+        job.project,
+        job.number,
+        (j) => {
+          if (j === undefined || j.state !== 'verifying' || j.headSha !== job.headSha || !passAtHead(j) || j.onHold) return undefined;
+          const now2 = passSettings(loadConfig(env), j.project).pass;
+          return now2.enabled && now2.autoMerge ? { ...j, state: 'merging' } : undefined;
+        },
+        env,
+        now,
+      );
+      if (claimed === undefined) continue;
+      const key = keyOf(claimed);
+      merging.add(key);
       let merged: { merged: boolean; error?: string };
       try {
-        merged = await merge(job.url, job.headSha, gh);
+        merged = await merge(claimed.url, claimed.headSha, gh);
       } catch (err) {
         merged = { merged: false, error: message(err) };
+      } finally {
+        merging.delete(key);
       }
-      if (merged.merged) patch(job, (j) => ({ ...j, state: 'merged' }));
-      else hold(job, `the merge failed: ${merged.error ?? 'unknown error'}`);
+      const after = patch(claimed, (j) => {
+        if (j.state !== 'merging' || j.headSha !== claimed.headSha) return undefined;
+        return merged.merged ? { ...j, state: 'merged' } : { ...j, state: 'held', holdReason: `the merge failed: ${merged.error ?? 'unknown error'}` };
+      });
+      if (after?.state === 'held') ringFor(after, after.holdReason!);
     }
 
-    // 5. Verifiers for queued jobs of enabled projects, oldest first, while a slot is free.
-    for (const job of listJobs(env)) {
+    // 5. Verifiers for queued jobs of enabled projects, oldest first, while a slot and the disk allow.
+    const startable = listJobs(env).filter((j) => j.state === 'queued' && enabled.has(j.project) && !runs.has(keyOf(j)));
+    if (startable.length > 0 && runs.size < s.verifiers) {
+      let free = Infinity;
+      try {
+        free = freeGb(home);
+      } catch (err) {
+        once(`maitre: pass: could not read the free disk space: ${message(err)}`);
+      }
+      if (free < s.minFreeGb) {
+        if (!diskRung) {
+          diskRung = true;
+          const line = `pass: not enough disk to verify (${free.toFixed(1)} GB free, ${s.minFreeGb} GB needed)`;
+          log(`maitre: ${line}`);
+          try {
+            ring(line);
+          } catch {
+            // best effort
+          }
+        }
+        startable.length = 0;
+      } else diskRung = false;
+    }
+    for (const job of startable) {
       if (runs.size >= s.verifiers) break;
-      if (job.state !== 'queued' || !enabled.has(job.project) || runs.has(keyOf(job))) continue;
       const after = patch(job, (j) => (j.state === 'queued' && j.headSha === job.headSha ? { ...j, state: 'verifying' } : undefined));
       if (after === undefined) continue;
       const key = keyOf(after);

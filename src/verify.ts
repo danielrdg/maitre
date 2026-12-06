@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { loadConfig, writeJsonAtomic } from './config.js';
 import { cleanEnv } from './env.js';
 import { maitreHome, roomDir } from './paths.js';
@@ -41,6 +41,8 @@ export interface Verdict {
   issues: Issue[];
   // Set when maître turned the verifier's answer into BLOCKED, or the run itself failed.
   reason?: string;
+  // Tool calls Claude Code refused during the run (`permission_denials` in its JSON envelope), one line each.
+  denials: string[];
 }
 
 export interface VerifyInput {
@@ -116,7 +118,7 @@ export function verifyBrief(input: VerifyInput): string {
     done,
     '',
     `How to launch, drive and observe this product: read and follow the verify skill at ${input.skill}.`,
-    `Run folder: ${input.runDir}. Save every evidence file (screenshots, videos, logs, command output) there.`,
+    `Run folder: ${input.runDir}. Save every evidence file (screenshots, videos, logs, command output) there, and keep scratch scripts and outputs in the run folder, not in the worktree.`,
     '',
     'Test the behavior the change claims on the running product, not only its unit tests, and try to break it: edge cases, bad input, the paths around the change.',
     'Do not change the code, commit, push, or comment on the PR.',
@@ -132,6 +134,12 @@ const DENY = [
   'Bash(git * push *)',
   'Bash(git commit *)',
   'Bash(git * commit *)',
+  'Bash(git checkout *)',
+  'Bash(git * checkout *)',
+  'Bash(git switch *)',
+  'Bash(git * switch *)',
+  'Bash(git reset *)',
+  'Bash(git * reset *)',
   'Bash(gh pr merge *)',
   'Bash(gh pr review *)',
   'Bash(gh pr edit *)',
@@ -148,9 +156,13 @@ const DENY = [
   'Bash(gh api *--input*)',
 ];
 
-// The repository's own settings stay (no --setting-sources), so its verify skill loads. The deny list is variadic: it goes last.
-export function verifyArgs(prompt: string): string[] {
-  return ['-p', prompt, '--model', 'opus', '--effort', 'high', '--output-format', 'json', '--no-session-persistence', '--disallowedTools', ...DENY];
+// The repository's own settings stay (no --setting-sources), so its verify skill loads; the permission mode is
+// explicit so the run does not depend on the user's default. The deny list is variadic: it goes last.
+export function verifyArgs(prompt: string, opts: { runDir: string }): string[] {
+  return [
+    '-p', prompt, '--model', 'opus', '--effort', 'high', '--output-format', 'json', '--no-session-persistence',
+    '--permission-mode', 'auto', '--add-dir', opts.runDir, '--disallowedTools', ...DENY,
+  ];
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -191,13 +203,27 @@ function inside(runDir: string, path: string): string {
   return full;
 }
 
-export function blocked(reason: string, sha = ''): Verdict {
-  return { verdict: 'BLOCKED', sha, doneCheck: '', checks: [], evidence: [], issues: [], reason };
+export function blocked(reason: string, sha = '', denials: string[] = []): Verdict {
+  return { verdict: 'BLOCKED', sha, doneCheck: '', checks: [], evidence: [], issues: [], reason, denials };
+}
+
+const DENIAL_MAX = 160;
+
+function denialsOf(envelope: unknown): string[] {
+  if (!isObject(envelope) || !Array.isArray(envelope.permission_denials)) return [];
+  return envelope.permission_denials.map((d) => {
+    const tool = isObject(d) && str(d.tool_name) ? d.tool_name : '?';
+    const input = isObject(d) ? d.tool_input : undefined;
+    const what = isObject(input) && str(input.command) ? input.command : JSON.stringify(input ?? null);
+    return oneLine(`${tool}: ${what}`, DENIAL_MAX);
+  });
 }
 
 export function parseVerdict(stdout: string, ctx: { sha: string; runDir: string }): Verdict {
+  let denials: string[] = [];
   try {
     let body = extractObject(stdout);
+    denials = denialsOf(body);
     if (isObject(body) && ('result' in body || 'is_error' in body)) {
       if (body.is_error === true) throw new Unusable(`claude reported an error${str(body.result) ? `: ${oneLine(body.result, 200)}` : ''}`);
       if (!str(body.result)) throw new Unusable('unusable answer: the envelope has no result');
@@ -214,9 +240,9 @@ export function parseVerdict(stdout: string, ctx: { sha: string; runDir: string 
     const checked = evidence.map((e) => ({ ...e, path: inside(ctx.runDir, e.path) }));
     if (verdict === 'PASS' && checks.length === 0) throw new Unusable('PASS with no check');
     if (verdict === 'PASS' && checked.length === 0) throw new Unusable('PASS with no evidence');
-    return { verdict: verdict as VerdictValue, sha, doneCheck: doneCheck ?? '', checks, evidence: checked, issues };
+    return { verdict: verdict as VerdictValue, sha, doneCheck: doneCheck ?? '', checks, evidence: checked, issues, denials };
   } catch (err) {
-    if (err instanceof Unusable) return blocked(err.message, ctx.sha);
+    if (err instanceof Unusable) return blocked(err.message, ctx.sha, denials);
     throw err;
   }
 }
@@ -311,12 +337,34 @@ export interface VerifyDeps {
   run?: typeof run;
 }
 
+// The one folder the pass may force-remove: a detached checkout of a pushed SHA, with commits denied, so
+// nothing in it is the owner's work. Anything that does not resolve to exactly that path is refused.
+function guardPassDir(dir: string, home: string, project: string, leaf: string): void {
+  const expected = join(home, 'worktrees', project, '.pass', leaf);
+  if (resolve(dir) !== expected || basename(dir) !== leaf || dirname(dir) !== join(home, 'worktrees', project, '.pass')) {
+    throw new Error(`refusing to remove ${dir}: not the pass worktree ${expected}`);
+  }
+  if (existsSync(dir) && lstatSync(dir).isSymbolicLink()) throw new Error(`refusing to remove ${dir}: it is a symlink`);
+}
+
+// The HEAD of a registered worktree at exactly `dir`, from `git worktree list --porcelain`.
+function registeredHead(list: string, dir: string): string | undefined {
+  for (const block of list.split('\n\n')) {
+    const lines = block.split('\n');
+    if (lines[0] !== `worktree ${dir}`) continue;
+    return lines.find((l) => l.startsWith('HEAD '))?.slice(5);
+  }
+  return undefined;
+}
+
 export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.env, deps: VerifyDeps = {}): Promise<VerifyResult> {
   const exec = deps.run ?? run;
   const repo = repoOf(prUrl);
   if (repo === undefined) throw new Error(`not a PR url: ${prUrl}`);
-  const project: Project | undefined = readIndex(env).find((p) => p.remote !== undefined && repoOf(p.remote) === repo);
-  if (project === undefined) throw new Error(`no indexed project has origin ${repo}; index its clone with: maitre index --root <dir>`);
+  const clones = readIndex(env).filter((p) => p.remote !== undefined && repoOf(p.remote) === repo);
+  if (clones.length === 0) throw new Error(`no indexed project has origin ${repo}; index its clone with: maitre index --root <dir>`);
+  if (clones.length > 1) throw new Error(`more than one indexed clone has origin ${repo}: ${clones.map((p) => p.path).join(', ')}`);
+  const project: Project = clones[0];
   const pass = loadConfig(env).projects[project.name]?.pass;
   const skill = isObject(pass) && str(pass.skill) && pass.skill.trim() !== '' ? pass.skill : undefined;
   if (skill === undefined) throw new Error(`no verify skill for ${project.name}: set projects.${project.name}.pass.skill in ${join(maitreHome(env), 'config.json')}`);
@@ -338,59 +386,89 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   }
 
   const home = maitreHome(env);
-  const worktree = join(home, 'worktrees', project.name, '.pass', `${pr.number}-${sha7}`);
-  if (existsSync(worktree)) throw new Error(`worktree path in use: ${worktree}; remove it with: git -C ${project.path} worktree remove ${worktree}`);
+  const leaf = `${pr.number}-${sha7}`;
+  const worktree = join(home, 'worktrees', project.name, '.pass', leaf);
+  // A plain `git worktree remove` refuses a checkout with untracked files, which a verifier always leaves.
+  const removeWorktree = async (): Promise<string | undefined> => {
+    guardPassDir(worktree, home, project.name, leaf);
+    const r = await git(['worktree', 'remove', '--force', worktree]);
+    return r.code === 0 ? undefined : firstLine(r.stderr) || `exit ${String(r.code)}`;
+  };
+  if (existsSync(worktree)) {
+    const list = await git(['worktree', 'list', '--porcelain']);
+    if (list.code !== 0 || registeredHead(list.stdout, worktree) !== sha) {
+      throw new Error(`worktree path in use: ${worktree}; it is not a pass worktree of ${sha7}, so it was left alone`);
+    }
+    const why = await removeWorktree();
+    if (why !== undefined) throw new Error(`could not remove the old pass worktree ${worktree}: ${why}`);
+  }
   mkdirSync(dirname(worktree), { recursive: true, mode: 0o700 });
   const added = await git(['worktree', 'add', '--detach', worktree, sha]);
   if (added.code !== 0) throw new Error(`git worktree add failed: ${firstLine(added.stderr)}`);
 
-  const runDir = join(home, 'state', 'pass', 'runs', project.name, `${pr.number}-${sha7}`);
-  rmSync(runDir, { recursive: true, force: true });
-  mkdirSync(runDir, { recursive: true, mode: 0o700 });
-
-  const brief = roomRequest(project.name, pr.headRefName, env);
-  const doneCheck = doneCheckOf(pr.body);
-  const prompt = verifyBrief({
-    request: brief ?? [pr.title, '', pr.body].join('\n'),
-    source: brief !== undefined ? 'brief' : 'derived',
-    prUrl: pr.url,
-    title: pr.title,
-    body: pr.body,
-    base: pr.baseRefName,
-    sha,
-    files: pr.files.map((f) => f.path),
-    skill,
-    runDir,
-    ...(doneCheck !== undefined ? { doneCheck } : {}),
-  });
-
-  const ran = await exec('claude', verifyArgs(prompt), { cwd: worktree, env: { ...cleanEnv(env), MAITRE_ROUTER: '1' }, timeout: minutes * 60_000 });
-  if (ran.code === 'ENOENT') throw new Error('`claude` was not found on PATH; install Claude Code first');
-  const verdict =
-    ran.killed
-      ? blocked(`the verifier timed out after ${minutes} minutes`, sha)
-      : ran.code !== 0
-        ? blocked(`the verifier failed (exit ${String(ran.code)})${firstLine(ran.stderr) === '' ? '' : `: ${firstLine(ran.stderr)}`}`, sha)
-        : parseVerdict(ran.stdout, { sha, runDir });
-
-  const evidenceDir = join(home, 'state', 'pass', 'evidence', project.name, String(pr.number), sha7);
-  rmSync(evidenceDir, { recursive: true, force: true });
-  mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
-  const root = realpathSync(runDir);
-  const kept = verdict.evidence.map((e) => {
-    const to = join(evidenceDir, relative(root, realpathSync(e.path)));
-    cpSync(e.path, to);
-    return { ...e, path: to };
-  });
-  const saved: Verdict = { ...verdict, evidence: kept };
-  writeJsonAtomic(join(evidenceDir, 'verdict.json'), saved);
-
+  let saved: Verdict | undefined;
   const warnings: string[] = [];
-  if (saved.verdict === 'BLOCKED') return { verdict: saved, evidenceDir, worktree, warnings };
-  const removed = await git(['worktree', 'remove', worktree]);
-  if (removed.code !== 0) {
-    warnings.push(`could not remove the worktree ${worktree}: ${firstLine(removed.stderr)}`);
-    return { verdict: saved, evidenceDir, worktree, warnings };
+  let kept = false;
+  try {
+    const runDir = join(home, 'state', 'pass', 'runs', project.name, leaf);
+    rmSync(runDir, { recursive: true, force: true });
+    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+
+    const brief = roomRequest(project.name, pr.headRefName, env);
+    const doneCheck = doneCheckOf(pr.body);
+    const prompt = verifyBrief({
+      request: brief ?? [pr.title, '', pr.body].join('\n'),
+      source: brief !== undefined ? 'brief' : 'derived',
+      prUrl: pr.url,
+      title: pr.title,
+      body: pr.body,
+      base: pr.baseRefName,
+      sha,
+      files: pr.files.map((f) => f.path),
+      skill,
+      runDir,
+      ...(doneCheck !== undefined ? { doneCheck } : {}),
+    });
+
+    // MAITRE_ROUTER keeps this headless run out of the lounge and the plugin's hooks, as for the router.
+    const ran = await exec('claude', verifyArgs(prompt, { runDir }), { cwd: worktree, env: { ...cleanEnv(env), MAITRE_ROUTER: '1' }, timeout: minutes * 60_000 });
+    if (ran.code === 'ENOENT') throw new Error('`claude` was not found on PATH; install Claude Code first');
+    let verdict =
+      ran.killed
+        ? blocked(`the verifier timed out after ${minutes} minutes`, sha)
+        : ran.code !== 0
+          ? blocked(`the verifier failed (exit ${String(ran.code)})${firstLine(ran.stderr) === '' ? '' : `: ${firstLine(ran.stderr)}`}`, sha)
+          : parseVerdict(ran.stdout, { sha, runDir });
+
+    // The verdict holds only for the SHA it was asked about, unchanged: untracked files are fine.
+    if (verdict.verdict !== 'BLOCKED') {
+      const head = await exec('git', ['-C', worktree, 'rev-parse', 'HEAD'], { cwd: project.path, env: gitEnv });
+      const status = await exec('git', ['-C', worktree, 'status', '--porcelain', '--untracked-files=no'], { cwd: project.path, env: gitEnv });
+      if (head.code !== 0 || head.stdout.trim() !== sha) verdict = blocked(`the worktree's HEAD is ${head.stdout.trim() || 'unreadable'}, not ${sha}`, sha, verdict.denials);
+      else if (status.code !== 0 || status.stdout.trim() !== '') verdict = blocked('the worktree has tracked changes after the run', sha, verdict.denials);
+    }
+
+    const evidenceDir = join(home, 'state', 'pass', 'evidence', project.name, String(pr.number), sha7);
+    rmSync(evidenceDir, { recursive: true, force: true });
+    mkdirSync(evidenceDir, { recursive: true, mode: 0o700 });
+    const root = realpathSync(runDir);
+    const copied = verdict.evidence.map((e) => {
+      const to = join(evidenceDir, relative(root, realpathSync(e.path)));
+      cpSync(e.path, to);
+      return { ...e, path: to };
+    });
+    saved = { ...verdict, evidence: copied };
+    writeJsonAtomic(join(evidenceDir, 'verdict.json'), saved);
+    kept = saved.verdict === 'BLOCKED';
+    return kept ? { verdict: saved, evidenceDir, worktree, warnings } : { verdict: saved, evidenceDir, warnings };
+  } finally {
+    if (!kept) {
+      const why = await removeWorktree().catch((err: Error) => err.message);
+      if (why !== undefined) {
+        warnings.push(`could not remove the worktree ${worktree}: ${why}`);
+        // A throw carries its own error out; this one would otherwise be lost.
+        if (saved === undefined) process.stderr.write(`maitre: warning: could not remove the worktree ${worktree}: ${why}\n`);
+      }
+    }
   }
-  return { verdict: saved, evidenceDir, warnings };
 }

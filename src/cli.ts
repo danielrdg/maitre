@@ -81,7 +81,7 @@ const ROUTE_USAGE = 'usage: maitre route <id> [<id>...] [--json]';
 const DISPATCH_USAGE = 'usage: maitre dispatch <id>';
 const JANITOR_USAGE = 'usage: maitre janitor [--dry-run]';
 const STATS_USAGE = 'usage: maitre stats [--days <n>]';
-const PASS_USAGE = 'usage: maitre pass verify <pr-url>';
+const PASS_USAGE = 'usage: maitre pass verify <pr-url> (exit 0 PASS, 1 ISSUES, 2 BLOCKED, 3 error)';
 const HISTORY_USAGE = 'usage: maitre history import [--days <n>] [--dry-run] [--yes]';
 const STATUS_USAGE = `usage: maitre status <${STATUSES.join('|')}> "<text>" [--option <o>]...`;
 
@@ -308,7 +308,7 @@ Commands:
   janitor       Close rooms idle with nothing pending, with minutes (--dry-run: only print the decisions)
   stats         Print how closed rooms turned out, per task type and model (numbers only)
   history import Import your own Claude Code sessions as context for stats (one Haiku call per new session)
-  pass verify   Verify one PR on the running product with a headless Opus verifier and print its verdict (merges nothing)
+  pass verify   Verify one PR on the running product with a headless Opus verifier and print its verdict (merges nothing; exit 0 PASS, 1 ISSUES, 2 BLOCKED, 3 error)
   reception     Run the reception in this terminal (the maître session starts it for you)
   status        Inside a room, declare what it is doing (blocked: offer --option choices)
 
@@ -329,6 +329,8 @@ export function formatVerify(r: VerifyResult): string[] {
     `done check: ${v.doneCheck === '' ? '-' : safeLine(v.doneCheck)}`,
     ...(v.checks.length === 0 ? [] : ['checks:', ...v.checks.map((c) => `  ${safeLine(c.name)}: ${safeLine(c.command)} (exit ${c.exit}) ${safeLine(c.summary)}`)]),
     ...(v.issues.length === 0 ? [] : ['issues:', ...v.issues.map((i) => `  ${safeLine(i.what)} at ${safeLine(i.where)}; repro: ${safeLine(i.repro)}`)]),
+    `permission denials: ${v.denials.length}`,
+    ...v.denials.map((d) => `  ${safeLine(d)}`),
     `evidence: ${r.evidenceDir}`,
     ...(r.worktree !== undefined ? [`worktree kept: ${r.worktree}`] : []),
   ];
@@ -558,7 +560,7 @@ export async function main(argv: string[]): Promise<void> {
       process.exitCode = r.verdict.verdict === 'PASS' ? 0 : r.verdict.verdict === 'ISSUES' ? 1 : 2;
     } catch (err) {
       console.error(`maitre: ${(err as Error).message}`);
-      process.exitCode = 1;
+      process.exitCode = 3;
     }
     return;
   }

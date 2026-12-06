@@ -51,6 +51,7 @@ test('verifyBrief keeps the request, title and body inside one fence they cannot
   assert.match(prompt, /"verdict": "PASS" \| "ISSUES" \| "BLOCKED"/);
   assert.match(prompt, /JSON object only/);
   assert.match(prompt, /the room's brief/);
+  assert.match(prompt, /scratch scripts and outputs in the run folder, not in the worktree/);
 });
 
 test('verifyBrief says a request derived from the PR is derived, and asks for a done check when the PR states none', () => {
@@ -66,13 +67,13 @@ test('doneCheckOf reads a done check line or section from the PR body', () => {
   assert.equal(doneCheckOf('nothing here'), undefined);
 });
 
-test('verifyArgs runs Opus at high effort, JSON out, no session, the repository settings kept, and the deny list last', () => {
-  const args = verifyArgs('P');
-  assert.deepEqual(args.slice(0, 9), ['-p', 'P', '--model', 'opus', '--effort', 'high', '--output-format', 'json', '--no-session-persistence']);
-  assert.equal(args[9], '--disallowedTools');
+test('verifyArgs runs Opus at high effort, JSON out, no session, explicit permissions, the repository settings kept, and the deny list last', () => {
+  const args = verifyArgs('P', { runDir: '/runs/x' });
+  assert.deepEqual(args.slice(0, 14), ['-p', 'P', '--model', 'opus', '--effort', 'high', '--output-format', 'json', '--no-session-persistence', '--permission-mode', 'auto', '--add-dir', '/runs/x', '--disallowedTools']);
   assert.ok(!args.includes('--setting-sources'));
-  const deny = args.slice(10);
-  for (const rule of ['Bash(git push *)', 'Bash(git commit *)', 'Bash(gh pr merge *)', 'Bash(gh pr review *)', 'Bash(gh pr edit *)', 'Bash(gh pr close *)', 'Bash(gh pr comment *)', 'Bash(gh issue *)']) {
+  assert.ok(!args.includes('--allowedTools'));
+  const deny = args.slice(14);
+  for (const rule of ['Bash(git checkout *)', 'Bash(git * checkout *)', 'Bash(git switch *)', 'Bash(git * switch *)', 'Bash(git reset *)', 'Bash(git * reset *)', 'Bash(git push *)', 'Bash(git commit *)', 'Bash(gh pr merge *)', 'Bash(gh pr review *)', 'Bash(gh pr edit *)', 'Bash(gh pr close *)', 'Bash(gh pr comment *)', 'Bash(gh issue *)']) {
     assert.ok(deny.includes(rule), rule);
   }
   assert.ok(deny.some((r) => r.startsWith('Bash(gh api ') && r.includes('-X')));
@@ -107,6 +108,10 @@ test('parseVerdict accepts a good PASS from the envelope, with evidence relative
     assert.equal(v.reason, undefined);
     assert.equal(v.checks[0].exit, 0);
     assert.equal(v.evidence[0].path, join(dir, 'shot.png'));
+    const denied = parseVerdict(JSON.stringify({ type: 'result', is_error: false, result: JSON.stringify(pass()), permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'git push origin x' } }, { tool_name: 'Edit', tool_input: { file_path: '/etc/x' } }] }), { sha: SHA, runDir: dir });
+    assert.equal(denied.verdict, 'PASS', denied.reason);
+    assert.deepEqual(denied.denials, ['Bash: git push origin x', 'Edit: {"file_path":"/etc/x"}']);
+    assert.deepEqual(v.denials, []);
     const abs = parseVerdict(envelope(pass({ evidence: [{ path: join(dir, 'shot.png'), kind: 'screenshot', shows: 's' }] })), { sha: SHA, runDir: dir });
     assert.equal(abs.verdict, 'PASS', abs.reason);
   } finally {
@@ -165,7 +170,7 @@ const SHA7 = SHA.slice(0, 7);
 
 interface Setup {
   home: string;
-  run: (verdict: unknown, opts?: { skill?: boolean; brief?: boolean }) => { status: number | null; stdout: string; stderr: string; git: string[][]; claude: string[][]; gh: string[][] };
+  run: (verdict: unknown, opts?: { skill?: boolean; brief?: boolean; head?: string; dirty?: boolean; noClaude?: boolean; leftover?: string; twin?: boolean }) => { status: number | null; stdout: string; stderr: string; git: string[][]; claude: string[][]; gh: string[][] };
   cleanup: () => void;
 }
 
@@ -174,7 +179,11 @@ function setup(): Setup {
   const repo = join(home, 'code', 'app');
   mkdirSync(repo, { recursive: true });
   const env = { MAITRE_HOME: home };
-  writeIndex([{ name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }], env);
+  const index = (twin: boolean) =>
+    writeIndex(
+      [{ name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }, ...(twin ? [{ name: 'app-2', path: join(home, 'other', 'app'), remote: 'https://github.com/acme/app', base: 'main', branchPrefix: 'maitre/' }] : [])],
+      env,
+    );
   const pr = {
     url: 'https://github.com/acme/app/pull/7',
     number: 7,
@@ -192,6 +201,9 @@ function setup(): Setup {
       const fb = fakeBin();
       fbs.push(fb);
       const runFolder = join(home, 'state', 'pass', 'runs', 'app', `7-${SHA7}`);
+      const wt = join(home, 'worktrees', 'app', '.pass', `7-${SHA7}`);
+      index(opts.twin === true);
+      if (opts.leftover !== undefined) mkdirSync(wt, { recursive: true });
       writeFileSync(
         join(home, 'config.json'),
         JSON.stringify({ roots: [], projects: opts.skill === false ? { app: {} } : { app: { pass: { skill: '.claude/skills/verify-app/SKILL.md' } } } }),
@@ -202,8 +214,17 @@ function setup(): Setup {
         writeBrief('total-row', 'Add a total row to the table.', env);
       }
       fb.add('gh', { stdout: JSON.stringify(pr) });
-      fb.add('git', { before: 'if [ "$1" = worktree ] && [ "$2" = add ]; then /bin/mkdir -p "$4"; fi' });
-      fb.add('claude', { stdout: envelope(verdict), before: `/bin/mkdir -p '${runFolder}' && echo png > '${runFolder}/shot.png'` });
+      const git = [
+        'case "$*" in',
+        '"worktree add "*) /bin/mkdir -p "$4" ;;',
+        '"worktree remove --force "*) /bin/rm -rf "$4" ;;',
+        `"worktree list --porcelain") ${opts.leftover !== undefined ? `printf 'worktree %s\\nHEAD %s\\ndetached\\n\\n' '${wt}' '${opts.leftover}'` : ':'} ;;`,
+        `"-C ${wt} rev-parse HEAD") echo ${opts.head ?? SHA} ;;`,
+        `"-C ${wt} status --porcelain --untracked-files=no") ${opts.dirty === true ? 'echo " M src/total.ts"' : ':'} ;;`,
+        'esac',
+      ].join('\n');
+      fb.add('git', { before: git });
+      if (opts.noClaude !== true) fb.add('claude', { stdout: envelope(verdict), before: `/bin/mkdir -p '${runFolder}' && echo png > '${runFolder}/shot.png'` });
       const r = spawnSync(process.execPath, [MAITRE, 'pass', 'verify', pr.url], { env: { PATH: fb.bin, MAITRE_HOME: home, HOME: home }, encoding: 'utf8' });
       return { status: r.status, stdout: r.stdout, stderr: r.stderr, git: fb.calls('git'), claude: fb.calls('claude'), gh: fb.calls('gh') };
     },
@@ -223,8 +244,11 @@ test('maitre pass verify on a PASS prints the verdict, keeps the evidence, remov
     const wt = join(s.home, 'worktrees', 'app', '.pass', `7-${SHA7}`);
     assert.deepEqual(r.git[0], ['fetch', 'origin', SHA]);
     assert.deepEqual(r.git[1], ['worktree', 'add', '--detach', wt, SHA]);
-    assert.deepEqual(r.git[2], ['worktree', 'remove', wt]);
-    assert.ok(r.git.flat().every((a) => a !== '--force'));
+    assert.deepEqual(r.git[2], ['-C', wt, 'rev-parse', 'HEAD']);
+    assert.deepEqual(r.git[3], ['-C', wt, 'status', '--porcelain', '--untracked-files=no']);
+    assert.deepEqual(r.git[4], ['worktree', 'remove', '--force', wt]);
+    assert.ok(!existsSync(wt));
+    assert.match(r.stdout, /^permission denials: 0$/m);
     assert.equal(r.claude.length, 1);
     const args = r.claude[0];
     assert.equal(args[0], '-p');
@@ -275,10 +299,67 @@ test('maitre pass verify without a verify skill in the config stops before any m
   const s = setup();
   try {
     const r = s.run(pass(), { skill: false });
-    assert.equal(r.status, 1);
+    assert.equal(r.status, 3);
     assert.match(r.stderr, /projects\.app\.pass\.skill/);
     assert.equal(r.claude.length, 0);
     assert.ok(!r.git.some((a) => a[0] === 'worktree'));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('maitre pass verify blocks when the worktree left the head SHA or has tracked changes after the run', () => {
+  for (const opts of [{ head: 'e'.repeat(40) }, { dirty: true }]) {
+    const s = setup();
+    try {
+      const r = s.run(pass(), opts);
+      assert.equal(r.status, 2, r.stderr);
+      assert.match(r.stdout, /^verdict: BLOCKED$/m);
+      assert.match(r.stdout, opts.dirty ? /reason: .*tracked changes/ : /reason: .*HEAD/);
+    } finally {
+      s.cleanup();
+    }
+  }
+});
+
+test('maitre pass verify removes the worktree when the run throws, and exits 3', () => {
+  const s = setup();
+  try {
+    const r = s.run(pass(), { noClaude: true });
+    assert.equal(r.status, 3);
+    assert.match(r.stderr, /claude/);
+    const wt = join(s.home, 'worktrees', 'app', '.pass', `7-${SHA7}`);
+    assert.ok(r.git.some((a) => a.join(' ') === `worktree remove --force ${wt}`));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('maitre pass verify replaces a leftover worktree of the same SHA, and refuses any other path in use', () => {
+  const s = setup();
+  try {
+    const wt = join(s.home, 'worktrees', 'app', '.pass', `7-${SHA7}`);
+    const ok = s.run(pass(), { leftover: SHA });
+    assert.equal(ok.status, 0, ok.stderr);
+    const i = ok.git.findIndex((a) => a.join(' ') === `worktree remove --force ${wt}`);
+    const add = ok.git.findIndex((a) => a[0] === 'worktree' && a[1] === 'add');
+    assert.ok(i >= 0 && i < add);
+    const bad = s.run(pass(), { leftover: 'd'.repeat(40) });
+    assert.equal(bad.status, 3);
+    assert.match(bad.stderr, /path in use/);
+    assert.equal(bad.claude.length, 0);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('maitre pass verify refuses two indexed clones of the same repository, naming both', () => {
+  const s = setup();
+  try {
+    const r = s.run(pass(), { twin: true });
+    assert.equal(r.status, 3);
+    assert.ok(r.stderr.includes(join(s.home, 'code', 'app')) && r.stderr.includes(join(s.home, 'other', 'app')), r.stderr);
+    assert.equal(r.claude.length, 0);
   } finally {
     s.cleanup();
   }

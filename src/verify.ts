@@ -346,6 +346,9 @@ export class VerifyCancelled extends Error {
   }
 }
 
+// Another process is verifying the same PR at the same SHA right now.
+export class VerifyLive extends Error {}
+
 const CLEANUP_MS = 5 * 60_000;
 
 // A run folder whose pid file names a process still running (the same one: its start time matches).
@@ -447,7 +450,7 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
     const r = await run0('/bin/sh', ['-c', `${cleanupCmd} "$1"`, 'sh', runDir], { cwd: worktree, env: verifierEnv, timeout: CLEANUP_MS });
     if (r.code !== 0) warnings.push(`the cleanup command failed (${r.killed ? 'timed out' : `exit ${String(r.code)}`})${firstLine(r.stderr) === '' ? '' : `: ${firstLine(r.stderr)}`}`);
   };
-  if (liveRun(pidFile)) throw new Error(`a run is live for ${prUrl} at ${sha7}`);
+  if (liveRun(pidFile)) throw new VerifyLive(`a run is live for ${prUrl} at ${sha7}`);
   if (existsSync(worktree)) {
     const list = await git(['worktree', 'list', '--porcelain']);
     if (list.code !== 0 || registeredHead(list.stdout, worktree) !== sha) {

@@ -23,7 +23,7 @@ import { writePr } from '../src/pr-state.js';
 import type { Gh } from '../src/pr-watch.js';
 import { writeIndex } from '../src/projects.js';
 import { writeRoom } from '../src/rooms.js';
-import { VerifyCancelled, type Verdict, type VerdictValue } from '../src/verify.js';
+import { VerifyCancelled, VerifyLive, type Verdict, type VerdictValue } from '../src/verify.js';
 
 const SHA1 = 'a'.repeat(40);
 const SHA2 = 'b'.repeat(40);
@@ -658,6 +658,59 @@ test('too little free disk leaves the job queued and rings once', async () => {
     await t.tick(w.env);
     assert.equal(w.runs.length, 1);
     await t.stop();
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('a project missing from the index is held at the gate, not left waiting', async () => {
+  const w = world();
+  try {
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    writeIndex([], w.env);
+    w.runs[0]!.resolve('PASS');
+    await t.settled();
+    await t.tick(w.env);
+    assert.equal(w.job().state, 'held');
+    assert.match(w.job().holdReason ?? '', /not in the index/);
+    assert.equal(w.gateCalls.length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('a run live in another process sends the job back to the queue instead of holding it', async () => {
+  const w = world();
+  try {
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    w.runs[0]!.reject(new VerifyLive('a run is live for x at abc1234'));
+    await t.settled();
+    await t.tick(w.env);
+    assert.notEqual(w.job().state, 'held');
+    assert.equal(w.rung.length, 0);
+    assert.equal(w.runs.length, 2, 'it is verified again on a later tick');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('holdPaths changed while the gate runs stop the merge', async () => {
+  const w = world({ pass: { autoMerge: true } });
+  try {
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    w.setGateHook(() => {
+      const cfg = JSON.parse(readFileSync(join(w.home, 'config.json'), 'utf8'));
+      cfg.projects.app.pass.holdPaths = ['src/**'];
+      writeFileSync(join(w.home, 'config.json'), JSON.stringify(cfg));
+    });
+    w.runs[0]!.resolve('PASS');
+    await t.settled();
+    await t.tick(w.env);
+    assert.equal(w.merges.length, 0);
+    assert.equal(w.job().state, 'verifying');
   } finally {
     w.cleanup();
   }

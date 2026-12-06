@@ -205,6 +205,7 @@ export async function readGateFacts(
     f.isDraft = v.isDraft === true;
     f.mergeable = str(v.mergeable);
     f.baseRef = str(v.baseRefName);
+    if (f.baseRef === '') f.readErrors.push('pr view: no baseRefName in the answer');
     f.checks = toChecks(v.statusCheckRollup);
     if (files.status === 'fulfilled' && files.value.count !== v.changedFiles)
       f.readErrors.push(`files: read ${files.value.count}, the PR has ${String(v.changedFiles)}`);

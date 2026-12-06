@@ -10,7 +10,7 @@ import { ghRunner, limiter, type Gh } from './pr-watch.js';
 import { readIndex } from './projects.js';
 import { listRooms } from './rooms.js';
 import { safeLine } from './text.js';
-import { PR_URL, repoOf, runVerify, VerifyCancelled, type Issue, type VerdictValue, type VerifyResult } from './verify.js';
+import { PR_URL, repoOf, runVerify, VerifyCancelled, VerifyLive, type Issue, type VerdictValue, type VerifyResult } from './verify.js';
 
 import { evaluateGate, mergePr, readGateFacts, type GateResult } from './gate.js';
 
@@ -338,6 +338,11 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       if (job === undefined || job.state !== 'verifying' || job.headSha !== f.live.sha) continue;
       if ('error' in f) {
         if (f.error instanceof VerifyCancelled) continue;
+        if (f.error instanceof VerifyLive) {
+          once(`maitre: pass: ${message(f.error)}; ${job.url} waits for it`);
+          patch(job, (j) => (j.state === 'verifying' && j.headSha === job.headSha ? { ...j, state: 'queued' } : undefined));
+          continue;
+        }
         hold(job, `the verifier failed: ${message(f.error)}`);
         continue;
       }
@@ -459,6 +464,10 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       if (job.state !== 'verifying' || runs.has(keyOf(job)) || !passAtHead(job)) continue;
       const ps = settingsOf(job.project);
       const projectBase = readIndex(env).find((p) => p.name === job.project)?.base ?? '';
+      if (projectBase === '') {
+        hold(job, `project ${job.project} is not in the index; run maitre index`);
+        continue;
+      }
       let result: GateResult;
       try {
         result = await gate({ url: job.url, repo: job.repo, projectBase, holdPaths: ps.holdPaths, verdict: { verdict: 'PASS', sha: job.headSha }, onHold: job.onHold, enabled: ps.enabled }, gh);
@@ -493,7 +502,8 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
         (j) => {
           if (j === undefined || j.state !== 'verifying' || j.headSha !== job.headSha || !passAtHead(j) || j.onHold) return undefined;
           const now2 = passSettings(loadConfig(env), j.project).pass;
-          return now2.enabled && now2.autoMerge ? { ...j, state: 'merging' } : undefined;
+          const sameHolds = JSON.stringify(now2.holdPaths) === JSON.stringify(ps.holdPaths);
+          return now2.enabled && now2.autoMerge && sameHolds ? { ...j, state: 'merging' } : undefined;
         },
         env,
         now,

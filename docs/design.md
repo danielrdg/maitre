@@ -604,6 +604,10 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
 - **Limits.** The deny list matches command prefixes and patterns, so a write written another way (a script that calls `git push`, say) is not caught; the verifier's tools are not otherwise sandboxed.
 - **Before auto-merge (not built).** A PR can change `.claude/**` or the verify skill itself in the worktree the verifier runs from, and so change how it is judged. Before `pass.autoMerge` is honored, those paths go in a default hold list, or the skill loads from the base branch.
 
+### 6.12 The pass: the gate (P2)
+
+`src/gate.ts` decides whether a PR with a PASS verdict may merge. `readGateFacts` reads the facts through `gh` (`gh pr view --json`, the rules API with classic branch protection as fallback, and GraphQL for review threads); a read that fails is recorded, never thrown. `evaluateGate` is pure and returns failures marked hard (hold the job and ring) or soft (wait and read again): a missing or stale PASS, a closed or draft PR, another base, a conflict, a failing check, an unresolved thread, a file on a hold path (`.claude/**` always, plus `pass.holdPaths`), a hold, a disabled pass, or any read error are hard; a mergeability not yet computed and a required check not yet green are soft. `mergePr` squashes with `--match-head-commit`, so a push after the read fails the merge.
+
 ## 7. Milestones
 
 - **M0 · Repo:** skeleton, license and the v5 mockup in `lounge/` running in `--demo` mode.

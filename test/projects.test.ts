@@ -238,6 +238,9 @@ test('settings: defaults with no config', () => {
       danceMs: 3 * 60_000,
       pollMs: 2 * 60_000,
       verifiers: 1,
+      tellMs: 30 * 60_000,
+      gateWaitMs: 60 * 60_000,
+      minFreeGb: 15,
       warnings: [],
     });
   });
@@ -255,6 +258,9 @@ test('settings: valid values are used', () => {
       danceMs: 3 * 60_000,
       pollMs: 2 * 60_000,
       verifiers: 1,
+      tellMs: 30 * 60_000,
+      gateWaitMs: 60 * 60_000,
+      minFreeGb: 15,
       warnings: [],
     });
   });
@@ -262,6 +268,10 @@ test('settings: valid values are used', () => {
 
 test('settings: pass.verifiers is used', () => {
   withConfig({ roots: [], projects: {}, pass: { verifiers: 3 } }, (env) => assert.equal(settings(env).verifiers, 3));
+  withConfig({ roots: [], projects: {}, pass: { tellMinutes: 5, gateWaitMinutes: 10, minFreeGb: 0 } }, (env) => {
+    const s = settings(env);
+    assert.deepEqual([s.tellMs, s.gateWaitMs, s.minFreeGb], [300_000, 600_000, 0]);
+  });
 });
 
 test('settings: seat and PR values are used', () => {
@@ -293,6 +303,9 @@ test('settings: each invalid value falls back to its default with one warning', 
     ['pr.pollMinutes', null],
     ['pass.verifiers', 0],
     ['pass.verifiers', 1.5],
+    ['pass.tellMinutes', 0],
+    ['pass.gateWaitMinutes', 'x'],
+    ['pass.minFreeGb', -1],
   ];
   for (const [key, value] of bad) {
     const raw: Record<string, unknown> = { roots: [], projects: {} };

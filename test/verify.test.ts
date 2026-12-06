@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -379,32 +379,135 @@ test('maitre pass verify stops before the model when the PR head lacks the verif
   }
 });
 
-test('runVerify with an aborted signal kills the running verifier, throws "cancelled" and removes the worktree', async () => {
+// runVerify in this process against fakes; `claudeBefore`/`gitAddBefore` run in the fakes ahead of their default.
+function inproc(opts: { claudeBefore?: string; gitAddExtra?: string; claudeOut?: unknown; pass?: Record<string, unknown>; noSkillFile?: boolean } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'maitre-pass-'));
   const fb = fakeBin();
+  const repo = join(home, 'code', 'app');
+  mkdirSync(repo, { recursive: true });
+  writeIndex([{ name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }], { MAITRE_HOME: home });
+  const cleanupLog = join(home, 'cleanup.log');
+  const cleanupScript = join(home, 'cleanup.sh');
+  writeFileSync(cleanupScript, `#!/bin/sh\necho "$PWD $1 $FOO" >> '${cleanupLog}'\n`);
+  chmodSync(cleanupScript, 0o755);
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ roots: [], projects: { app: { pass: { skill: 'SKILL.md', cleanup: `${cleanupScript}`, env: { FOO: 'bar' }, ...opts.pass } } } }));
+  const pr = { url: 'https://github.com/acme/app/pull/7', number: 7, title: 't', body: '', baseRefName: 'main', headRefName: 'b', headRefOid: SHA, files: [] };
+  fb.add('gh', { stdout: JSON.stringify(pr) });
+  const wt = join(home, 'worktrees', 'app', '.pass', `7-${SHA7}`);
+  const runDir = join(home, 'state', 'pass', 'runs', 'app', `7-${SHA7}`);
+  fb.add('git', {
+    before: [
+      'case "$*" in',
+      `"worktree add "*) /bin/mkdir -p "$4" ${opts.noSkillFile === true ? '' : '&& : > "$4/SKILL.md"'}; ${opts.gitAddExtra ?? ':'} ;;`,
+      '"worktree remove --force "*) /bin/rm -rf "$4" ;;',
+      `"worktree list --porcelain") printf 'worktree %s\\nHEAD %s\\ndetached\\n\\n' '${wt}' '${SHA}' ;;`,
+      `"-C ${wt} rev-parse HEAD") echo ${SHA} ;;`,
+      'esac',
+    ].join('\n'),
+  });
+  fb.add('claude', { before: opts.claudeBefore ?? ':', stdout: envelope(opts.claudeOut ?? { verdict: 'ISSUES', sha: SHA, doneCheck: 'd', checks: [], evidence: [], issues: [{ what: 'w', where: 'x', repro: 'y' }] }) });
+  const env = { PATH: fb.bin, MAITRE_HOME: home, HOME: home };
+  return {
+    home, env, wt, runDir, pr, fb,
+    cleanups: () => (existsSync(cleanupLog) ? readFileSync(cleanupLog, 'utf8').trim().split('\n') : []),
+    done: () => {
+      fb.cleanup();
+      rmSync(home, { recursive: true, force: true });
+    },
+  };
+}
+
+const waitFor = async (path: string) => {
+  const t0 = Date.now();
+  while (!existsSync(path) && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(existsSync(path), `${path} appeared`);
+};
+
+test('runVerify with an aborted signal kills the running verifier, throws "cancelled", runs the cleanup and removes the worktree', async () => {
+  const started = join(tmpdir(), `maitre-started-${process.pid}-${Date.now()}`);
+  const w = inproc({ claudeBefore: `: > '${started}'; exec /bin/sleep 30` });
   try {
-    const repo = join(home, 'code', 'app');
-    mkdirSync(repo, { recursive: true });
-    writeIndex([{ name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }], { MAITRE_HOME: home });
-    writeFileSync(join(home, 'config.json'), JSON.stringify({ roots: [], projects: { app: { pass: { skill: 'SKILL.md' } } } }));
-    const pr = { url: 'https://github.com/acme/app/pull/7', number: 7, title: 't', body: '', baseRefName: 'main', headRefName: 'b', headRefOid: SHA, files: [] };
-    fb.add('gh', { stdout: JSON.stringify(pr) });
-    fb.add('git', { before: ['case "$*" in', '"worktree add "*) /bin/mkdir -p "$4" && : > "$4/SKILL.md" ;;', '"worktree remove --force "*) /bin/rm -rf "$4" ;;', 'esac'].join('\n') });
-    const started = join(home, 'started');
-    fb.add('claude', { before: `: > '${started}'; exec /bin/sleep 30` });
     const ac = new AbortController();
     const t0 = Date.now();
-    const running = runVerify(pr.url, { PATH: fb.bin, MAITRE_HOME: home, HOME: home }, { signal: ac.signal });
-    while (!existsSync(started) && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 20));
-    assert.ok(existsSync(started), 'the verifier started');
+    const running = runVerify(w.pr.url, w.env, { signal: ac.signal });
+    await waitFor(started);
     ac.abort();
     await assert.rejects(running, /cancelled/);
     assert.ok(Date.now() - t0 < 10_000, 'killed, not waited for');
-    assert.ok(!existsSync(join(home, 'worktrees', 'app', '.pass', `7-${SHA7}`)));
-    assert.ok(!existsSync(join(home, 'state', 'pass', 'evidence', 'app', '7', SHA7, 'verdict.json')));
+    assert.ok(!existsSync(w.wt));
+    assert.ok(!existsSync(join(w.home, 'state', 'pass', 'evidence', 'app', '7', SHA7, 'verdict.json')));
+    assert.deepEqual(w.cleanups(), [`${w.wt} ${w.runDir} bar`]);
   } finally {
-    fb.cleanup();
-    rmSync(home, { recursive: true, force: true });
+    rmSync(started, { force: true });
+    w.done();
+  }
+});
+
+test('runVerify cancelled while the worktree is being added still removes it', async () => {
+  const started = join(tmpdir(), `maitre-adding-${process.pid}-${Date.now()}`);
+  const w = inproc({ gitAddExtra: `: > '${started}'; /bin/sleep 1` });
+  try {
+    const ac = new AbortController();
+    const running = runVerify(w.pr.url, w.env, { signal: ac.signal });
+    await waitFor(started);
+    ac.abort();
+    await assert.rejects(running, /cancelled/);
+    assert.ok(!existsSync(w.wt));
+    assert.equal(w.fb.calls('claude').length, 0);
+  } finally {
+    rmSync(started, { force: true });
+    w.done();
+  }
+});
+
+test('runVerify runs the cleanup command in the worktree with the run folder on every exit, and passes pass.env to the verifier', async () => {
+  const seen = join(tmpdir(), `maitre-env-${process.pid}-${Date.now()}`);
+  const w = inproc({ claudeBefore: `echo "$FOO" > '${seen}'` });
+  try {
+    const r = await runVerify(w.pr.url, w.env);
+    assert.equal(r.verdict.verdict, 'ISSUES');
+    assert.equal(readFileSync(seen, 'utf8').trim(), 'bar');
+    assert.deepEqual(w.cleanups(), [`${w.wt} ${w.runDir} bar`]);
+    assert.ok(!existsSync(join(w.runDir, '.pid')), 'the pid file goes with the run');
+  } finally {
+    rmSync(seen, { force: true });
+    w.done();
+  }
+  const t = inproc({ noSkillFile: true });
+  try {
+    await assert.rejects(runVerify(t.pr.url, t.env), /verify skill/);
+    assert.equal(t.cleanups().length, 1);
+    assert.ok(!existsSync(t.wt));
+  } finally {
+    t.done();
+  }
+  const f = inproc({ pass: { cleanup: '/bin/false' } });
+  try {
+    const r = await runVerify(f.pr.url, f.env);
+    assert.equal(r.verdict.verdict, 'ISSUES', 'a failing cleanup does not fail the run');
+    assert.ok(r.warnings.some((x) => /cleanup/.test(x)), r.warnings.join('; '));
+  } finally {
+    f.done();
+  }
+});
+
+test('runVerify refuses a worktree whose run is live, and recovers one whose run is dead, cleaning up first', async () => {
+  const w = inproc();
+  const child = spawn('/bin/sleep', ['30']);
+  try {
+    mkdirSync(w.wt, { recursive: true });
+    mkdirSync(w.runDir, { recursive: true });
+    writeFileSync(join(w.runDir, '.pid'), JSON.stringify({ pid: child.pid }));
+    await assert.rejects(runVerify(w.pr.url, w.env), /a run is live for https:\/\/github\.com\/acme\/app\/pull\/7 at a1b2c3d/);
+    assert.ok(existsSync(w.wt), 'a live run is left alone');
+    child.kill('SIGKILL');
+    await new Promise((r) => child.once('exit', r));
+    const r = await runVerify(w.pr.url, w.env);
+    assert.equal(r.verdict.verdict, 'ISSUES');
+    assert.equal(w.cleanups().length, 2, 'once for the dead run, once for this one');
+  } finally {
+    child.kill('SIGKILL');
+    w.done();
   }
 });
 

@@ -18,6 +18,10 @@ export interface PassConfig {
   autoMerge?: boolean;
   maxRounds?: number;
   holdPaths?: string[];
+  // Run in the verifier's worktree with the run folder as its argument, whenever a run ends.
+  cleanup?: string;
+  // Added to the verifier's environment.
+  env?: Record<string, string>;
 }
 
 export interface ProjectOverride {
@@ -39,7 +43,7 @@ export interface MaitreConfig {
   seat?: { releaseMinutes?: number };
   pr?: { autoWake?: boolean; danceMinutes?: number; pollMinutes?: number };
   // A cap on verifier runs at once, across all projects.
-  pass?: { verifiers?: number };
+  pass?: { verifiers?: number; tellMinutes?: number; gateWaitMinutes?: number; minFreeGb?: number };
   [key: string]: unknown;
 }
 
@@ -55,6 +59,9 @@ export interface Settings {
   danceMs: number;
   pollMs: number;
   verifiers: number;
+  tellMs: number;
+  gateWaitMs: number;
+  minFreeGb: number;
   warnings: string[];
 }
 
@@ -100,7 +107,7 @@ const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 
 // What each setting is when config.json leaves it out (or cannot be read, for callers that go on without it).
-export const DEFAULTS = { capacity: 6, idleHours: 4, intervalMinutes: 5, releaseMinutes: 30, danceMinutes: 3, pollMinutes: 2, verifiers: 1, maxRounds: 2 } as const;
+export const DEFAULTS = { capacity: 6, idleHours: 4, intervalMinutes: 5, releaseMinutes: 30, danceMinutes: 3, pollMinutes: 2, verifiers: 1, maxRounds: 2, tellMinutes: 30, gateWaitMinutes: 60, minFreeGb: 15 } as const;
 
 export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
   const cfg = loadConfig(env);
@@ -132,6 +139,9 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
   const danceMinutes = pick('pr.danceMinutes', pr.danceMinutes, positive, DEFAULTS.danceMinutes, 'a number above 0');
   const pollMinutes = pick('pr.pollMinutes', pr.pollMinutes, positive, DEFAULTS.pollMinutes, 'a number above 0');
   const verifiers = pick('pass.verifiers', pass.verifiers, (x): x is number => Number.isInteger(x) && (x as number) >= 1, DEFAULTS.verifiers, 'an integer of at least 1');
+  const tellMinutes = pick('pass.tellMinutes', pass.tellMinutes, positive, DEFAULTS.tellMinutes, 'a number above 0');
+  const gateWaitMinutes = pick('pass.gateWaitMinutes', pass.gateWaitMinutes, positive, DEFAULTS.gateWaitMinutes, 'a number above 0');
+  const minFreeGb = pick('pass.minFreeGb', pass.minFreeGb, (x): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0, DEFAULTS.minFreeGb, 'a number of at least 0');
   return {
     capacity,
     idleMs: idleHours * HOUR_MS,
@@ -142,6 +152,9 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
     danceMs: danceMinutes * MINUTE_MS,
     pollMs: pollMinutes * MINUTE_MS,
     verifiers,
+    tellMs: tellMinutes * MINUTE_MS,
+    gateWaitMs: gateWaitMinutes * MINUTE_MS,
+    minFreeGb,
     warnings,
   };
 }

@@ -591,6 +591,18 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
     - IDE sessions, and macOS.
     - **The owner's check with real desktop-app sessions and a herdr room at once**, which is the last step of M6: the install through `./setup --plugin`, the figures per session (including a plain terminal `claude`, outside herdr and tmux), an allow, a deny and a question, the card closing when the session is answered in the app, a follow-up typed into a real tmux pane and a real herdr pane (it arrives with `origin.kind: "human"`, and the refusals hold), a try of the candidate "Open in app" URL by hand (Ruling 17; no button ships), and the lounge stopped with the sessions unaffected.
 
+### 6.11 The pass: verify by hand (P1)
+
+`maitre pass verify <pr-url>` runs one verification of a PR and prints the verdict. It writes no job record, changes no lounge state, merges nothing and comments nothing (`src/verify.ts`).
+
+- **Setup.** The project is the indexed clone whose origin has the PR's owner and repository. `projects.<name>.pass.skill` in `config.json` names the project's verify skill, relative to the repository root; without it the command stops before any model call. `projects.<name>.pass.verifyMinutes` is the time budget (default 30).
+- **Isolation.** maître fetches the head SHA (else `pull/<n>/head`) and adds a detached worktree at `$MAITRE_HOME/worktrees/<project>/.pass/<n>-<sha7>`. The verifier runs there, with a run folder at `$MAITRE_HOME/state/pass/runs/<project>/<n>-<sha7>` for its evidence.
+- **Brief.** The request is the `brief.md` of the room whose branch is the PR's head; with none, the PR title and body stand in and the brief says the request was derived. The request, title and body sit in one data fence, as data, never instructions, with the PR url, base, head SHA, changed files, the skill path, the run folder and the PR's done check when its body states one.
+- **Run.** `claude -p --model opus --effort high --output-format json --no-session-persistence` with the repository's own settings (so its skills load) and a deny list on top: `git push`, `git commit`, `gh pr merge|review|edit|close|comment`, `gh issue`, and `gh api` with a method, a field or an input. The env is cleaned like the router's.
+- **Verdict.** Code reads the JSON envelope and checks the verdict. It turns into BLOCKED, with the reason: a `sha` that is not the PR's head, an evidence file that does not exist or resolves outside the run folder (symlinks included), a PASS with no check or no evidence, an unknown verdict, or unusable JSON. A timeout or a failed `claude` is BLOCKED too.
+- **After.** The evidence files and `verdict.json` are copied to `$MAITRE_HOME/state/pass/evidence/<project>/<n>/<sha7>/`. The worktree is removed (never with `--force`) unless the verdict is BLOCKED, when it is kept for the owner. Exit 0 on PASS, 1 on ISSUES, 2 on BLOCKED.
+- **Limits.** The deny list matches command prefixes and patterns, so a write written another way (a script that calls `git push`, say) is not caught; the verifier's tools are not otherwise sandboxed.
+
 ## 7. Milestones
 
 - **M0 · Repo:** skeleton, license and the v5 mockup in `lounge/` running in `--demo` mode.

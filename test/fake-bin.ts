@@ -8,13 +8,14 @@ const FAKE = fileURLToPath(new URL('../../test/fixtures/fake-bin.mjs', import.me
 export interface FakeBin {
   dir: string;
   bin: string;
-  add(name: string, opts?: { stdout?: string; exit?: number; spawn?: string[] }): void;
+  add(name: string, opts?: { stdout?: string; exit?: number; spawn?: string[]; before?: string }): void;
   calls(name: string): string[][];
   waitCalls(name: string, n?: number, ms?: number): Promise<string[][]>;
   cleanup(): void;
 }
 
 // A directory of recording fakes, meant to be the whole PATH so no real program can be reached.
+// `before`: shell lines run ahead of the recording, for a side effect the caller relies on.
 export function fakeBin(): FakeBin {
   const dir = mkdtempSync(join(tmpdir(), 'maitre-fakes-'));
   const bin = join(dir, 'bin');
@@ -30,7 +31,7 @@ export function fakeBin(): FakeBin {
     bin,
     add(name, opts = {}) {
       const path = join(bin, name);
-      writeFileSync(path, `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "${logs}" "${name}" "$@"\n`);
+      writeFileSync(path, `#!/bin/sh\n${opts.before !== undefined ? `${opts.before}\n` : ''}exec "${process.execPath}" "${FAKE}" "${logs}" "${name}" "$@"\n`);
       chmodSync(path, 0o755);
       if (opts.stdout !== undefined) writeFileSync(join(logs, `${name}.stdout`), opts.stdout);
       if (opts.exit !== undefined) writeFileSync(join(logs, `${name}.exit`), String(opts.exit));

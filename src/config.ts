@@ -10,10 +10,19 @@ export function isThemeId(x: unknown): x is ThemeId {
   return typeof x === 'string' && (THEME_IDS as readonly string[]).includes(x);
 }
 
+// The pass: `skill` is the project's verify skill, relative to the repository root. `enabled` and `autoMerge` are not read yet.
+export interface PassConfig {
+  skill?: string;
+  verifyMinutes?: number;
+  enabled?: boolean;
+  autoMerge?: boolean;
+}
+
 export interface ProjectOverride {
   base?: string;
   branchPrefix?: string;
   theme?: string;
+  pass?: PassConfig;
 }
 
 export type UiLang = 'en' | 'pt-BR';

@@ -30,6 +30,7 @@ import { warnOnce } from './floors.js';
 import { wakeRoom } from './wake.js';
 import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './router.js';
 import { loadTable } from './routing-table.js';
+import { PR_URL, runVerify, type VerifyResult } from './verify.js';
 import { isTaskType } from './task-types.js';
 import { readOutcomes } from './outcome-read.js';
 import { HISTORY, readHistory } from './history.js';
@@ -57,6 +58,7 @@ export type CliArgs =
   | { cmd: 'room-wake'; room: string }
   | { cmd: 'janitor'; dryRun: boolean }
   | { cmd: 'stats'; days: number }
+  | { cmd: 'pass-verify'; url: string }
   | { cmd: 'history-import'; days: number; dryRun: boolean; yes: boolean }
   | { cmd: 'status'; status: RoomStatus; text: string; options: string[] }
   | { cmd: 'index'; roots: string[] }
@@ -79,6 +81,7 @@ const ROUTE_USAGE = 'usage: maitre route <id> [<id>...] [--json]';
 const DISPATCH_USAGE = 'usage: maitre dispatch <id>';
 const JANITOR_USAGE = 'usage: maitre janitor [--dry-run]';
 const STATS_USAGE = 'usage: maitre stats [--days <n>]';
+const PASS_USAGE = 'usage: maitre pass verify <pr-url>';
 const HISTORY_USAGE = 'usage: maitre history import [--days <n>] [--dry-run] [--yes]';
 const STATUS_USAGE = `usage: maitre status <${STATUSES.join('|')}> "<text>" [--option <o>]...`;
 
@@ -227,6 +230,9 @@ export function parseArgs(argv: string[]): CliArgs {
     return argv.length === 3 && argv[1] === '--days' && n !== undefined ? { cmd: 'stats', days: n } : usage(STATS_USAGE);
   }
   if (argv[0] === 'history') return parseHistory(argv.slice(1));
+  if (argv[0] === 'pass') {
+    return argv.length === 3 && argv[1] === 'verify' && PR_URL.test(argv[2]) ? { cmd: 'pass-verify', url: argv[2] } : usage(PASS_USAGE);
+  }
   if (argv[0] === 'janitor') {
     if (argv.length === 1) return { cmd: 'janitor', dryRun: false };
     return argv.length === 2 && argv[1] === '--dry-run' ? { cmd: 'janitor', dryRun: true } : usage(JANITOR_USAGE);
@@ -278,6 +284,7 @@ Usage:
   maitre janitor [--dry-run]
   maitre stats [--days <n>]
   maitre history import [--days <n>] [--dry-run] [--yes]
+  maitre pass verify <pr-url>
   maitre reception
   maitre --version
 
@@ -301,6 +308,7 @@ Commands:
   janitor       Close rooms idle with nothing pending, with minutes (--dry-run: only print the decisions)
   stats         Print how closed rooms turned out, per task type and model (numbers only)
   history import Import your own Claude Code sessions as context for stats (one Haiku call per new session)
+  pass verify   Verify one PR on the running product with a headless Opus verifier and print its verdict (merges nothing)
   reception     Run the reception in this terminal (the maître session starts it for you)
   status        Inside a room, declare what it is doing (blocked: offer --option choices)
 
@@ -310,6 +318,21 @@ Options:
   --no-open     Do not open a browser window
   --lang <l>    Interface language: en or pt-BR (default en)
 `;
+
+// The verifier's text is agent text: one safe line each.
+export function formatVerify(r: VerifyResult): string[] {
+  const v = r.verdict;
+  return [
+    `verdict: ${v.verdict}`,
+    ...(v.reason !== undefined ? [`reason: ${safeLine(v.reason)}`] : []),
+    `sha: ${v.sha}`,
+    `done check: ${v.doneCheck === '' ? '-' : safeLine(v.doneCheck)}`,
+    ...(v.checks.length === 0 ? [] : ['checks:', ...v.checks.map((c) => `  ${safeLine(c.name)}: ${safeLine(c.command)} (exit ${c.exit}) ${safeLine(c.summary)}`)]),
+    ...(v.issues.length === 0 ? [] : ['issues:', ...v.issues.map((i) => `  ${safeLine(i.what)} at ${safeLine(i.where)}; repro: ${safeLine(i.repro)}`)]),
+    `evidence: ${r.evidenceDir}`,
+    ...(r.worktree !== undefined ? [`worktree kept: ${r.worktree}`] : []),
+  ];
+}
 
 function formatRows(rows: RoomRow[]): string[] {
   const cells = rows.map((r) => [r.room, r.project ?? 'scratch', r.model, r.herdr, r.lounge]);
@@ -525,6 +548,18 @@ export async function main(argv: string[]): Promise<void> {
     const h = readHistory(process.env);
     if (h.warning !== undefined) console.error(`maitre: warning: ${h.warning}`);
     for (const line of formatHistory(summarizeHistory(h.sessions, { now: Date.now(), days: args.days }), h, args.days)) console.log(line);
+    return;
+  }
+  if (args.cmd === 'pass-verify') {
+    try {
+      const r = await runVerify(args.url, process.env);
+      for (const w of r.warnings) console.error(`maitre: warning: ${w}`);
+      for (const line of formatVerify(r)) console.log(line);
+      process.exitCode = r.verdict.verdict === 'PASS' ? 0 : r.verdict.verdict === 'ISSUES' ? 1 : 2;
+    } catch (err) {
+      console.error(`maitre: ${(err as Error).message}`);
+      process.exitCode = 1;
+    }
     return;
   }
   if (args.cmd === 'history-import') {

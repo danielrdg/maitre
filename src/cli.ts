@@ -31,6 +31,7 @@ import { wakeRoom } from './wake.js';
 import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './router.js';
 import { loadTable } from './routing-table.js';
 import { PR_URL, runVerify, type VerifyResult } from './verify.js';
+import { formatStatus, holdJob, listJobs, releaseJob } from './pass.js';
 import { isTaskType } from './task-types.js';
 import { readOutcomes } from './outcome-read.js';
 import { HISTORY, readHistory } from './history.js';
@@ -59,6 +60,9 @@ export type CliArgs =
   | { cmd: 'janitor'; dryRun: boolean }
   | { cmd: 'stats'; days: number }
   | { cmd: 'pass-verify'; url: string }
+  | { cmd: 'pass-status' }
+  | { cmd: 'pass-hold'; url: string }
+  | { cmd: 'pass-release'; url: string }
   | { cmd: 'history-import'; days: number; dryRun: boolean; yes: boolean }
   | { cmd: 'status'; status: RoomStatus; text: string; options: string[] }
   | { cmd: 'index'; roots: string[] }
@@ -81,7 +85,7 @@ const ROUTE_USAGE = 'usage: maitre route <id> [<id>...] [--json]';
 const DISPATCH_USAGE = 'usage: maitre dispatch <id>';
 const JANITOR_USAGE = 'usage: maitre janitor [--dry-run]';
 const STATS_USAGE = 'usage: maitre stats [--days <n>]';
-const PASS_USAGE = 'usage: maitre pass verify <pr-url> (exit 0 PASS, 1 ISSUES, 2 BLOCKED, 3 error)';
+const PASS_USAGE = 'usage: maitre pass verify <pr-url> (exit 0 PASS, 1 ISSUES, 2 BLOCKED, 3 error) | maitre pass status | maitre pass hold|release <pr-url>';
 const HISTORY_USAGE = 'usage: maitre history import [--days <n>] [--dry-run] [--yes]';
 const STATUS_USAGE = `usage: maitre status <${STATUSES.join('|')}> "<text>" [--option <o>]...`;
 
@@ -231,6 +235,8 @@ export function parseArgs(argv: string[]): CliArgs {
   }
   if (argv[0] === 'history') return parseHistory(argv.slice(1));
   if (argv[0] === 'pass') {
+    if (argv.length === 2 && argv[1] === 'status') return { cmd: 'pass-status' };
+    if (argv.length === 3 && (argv[1] === 'hold' || argv[1] === 'release') && PR_URL.test(argv[2])) return { cmd: argv[1] === 'hold' ? 'pass-hold' : 'pass-release', url: argv[2] };
     return argv.length === 3 && argv[1] === 'verify' && PR_URL.test(argv[2]) ? { cmd: 'pass-verify', url: argv[2] } : usage(PASS_USAGE);
   }
   if (argv[0] === 'janitor') {
@@ -285,6 +291,8 @@ Usage:
   maitre stats [--days <n>]
   maitre history import [--days <n>] [--dry-run] [--yes]
   maitre pass verify <pr-url>
+  maitre pass status
+  maitre pass hold|release <pr-url>
   maitre reception
   maitre --version
 
@@ -309,6 +317,9 @@ Commands:
   stats         Print how closed rooms turned out, per task type and model (numbers only)
   history import Import your own Claude Code sessions as context for stats (one Haiku call per new session)
   pass verify   Verify one PR on the running product with a headless Opus verifier and print its verdict (merges nothing; exit 0 PASS, 1 ISSUES, 2 BLOCKED, 3 error)
+  pass status   List the open pass jobs: project, PR number, state, round, short SHA and why a job is held
+  pass hold     Hold a PR's pass job: nothing verifies or merges it until it is released
+  pass release  Release a held pass job: back to the gate after a PASS at its head, else back to the queue
   reception     Run the reception in this terminal (the maître session starts it for you)
   status        Inside a room, declare what it is doing (blocked: offer --option choices)
 
@@ -550,6 +561,20 @@ export async function main(argv: string[]): Promise<void> {
     const h = readHistory(process.env);
     if (h.warning !== undefined) console.error(`maitre: warning: ${h.warning}`);
     for (const line of formatHistory(summarizeHistory(h.sessions, { now: Date.now(), days: args.days }), h, args.days)) console.log(line);
+    return;
+  }
+  if (args.cmd === 'pass-status') {
+    for (const line of formatStatus(listJobs(process.env))) console.log(line);
+    return;
+  }
+  if (args.cmd === 'pass-hold' || args.cmd === 'pass-release') {
+    try {
+      const j = args.cmd === 'pass-hold' ? holdJob(args.url, process.env) : releaseJob(args.url, process.env);
+      for (const line of formatStatus([j])) console.log(line);
+    } catch (err) {
+      console.error(`maitre: ${(err as Error).message}`);
+      process.exitCode = 1;
+    }
     return;
   }
   if (args.cmd === 'pass-verify') {

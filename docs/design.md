@@ -604,6 +604,19 @@ A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmat
 - **Limits.** The deny list matches command prefixes and patterns, so a write written another way (a script that calls `git push`, say) is not caught; the verifier's tools are not otherwise sandboxed.
 - **Before auto-merge (not built).** A PR can change `.claude/**` or the verify skill itself in the worktree the verifier runs from, and so change how it is judged. Before `pass.autoMerge` is honored, those paths go in a default hold list, or the skill loads from the base branch.
 
+### 6.12 The pass: jobs (P2)
+
+The lounge runs the pass on the PR timer, right after the PR watcher and under the same guard, so two never run at once (`src/pass.ts`). A failure is logged and the next poll runs.
+
+- **Config.** `projects.<name>.pass`: `enabled` (default `false`), `autoMerge` (`false`), `maxRounds` (2), `holdPaths` (`[]`). The top-level `pass.verifiers` (default 1) caps verifier runs across all projects: a run takes minutes and gigabytes. A wrong value is a warning and its default.
+- **Record.** One job per PR at `state/pass/<project>/<n>.json`, changed only under its file lock: url, project, repository, number, room, head SHA, state, round, `onHold`, hold reason, the bells rung, and the verdicts (SHA, verdict, time, evidence folder, issues). Each state or SHA change is one line in `state/pass.log` (JSONL, rotated at 1 MB like `janitor.log`).
+- **States.** `queued`, `verifying`, `issues`, `ready`, `merged`, `held`, `closed`. A room of an enabled project whose `pr.json` is open gets a job at `queued` with the head SHA from `gh`. Every tick reads each open job's PR: merged or closed by anyone ends the job; a new head SHA sends it to `queued` and cancels its verifier, unless it is on hold. A job stays `verifying` with a PASS at its head while the gate waits on a soft fact; a job left `verifying` with no run (the lounge restarted) goes back to `queued`.
+- **Verifiers.** Queued jobs of enabled projects start oldest first while a slot is free. A run is a promise the tick does not await; its verdict is recorded on the next tick, only if the job is still `verifying` at that SHA. Cancelling aborts `runVerify`, which kills `claude` (not what it started) and removes the worktree. Stopping the lounge cancels every run.
+- **Verdicts.** ISSUES adds a round; past `maxRounds` the job is held. Otherwise the room gets one line (woken first, the same path as `pr.autoWake`) with the issues and the evidence folder, and the job waits at `issues` for a new SHA. A job with no room, or a room that cannot be told, is held. BLOCKED, or a verifier that fails, holds the job. PASS runs the gate.
+- **Gate.** Injected (`gate`, `merge`). A gate that holds merges with `autoMerge` (a failed merge holds the job), else the job goes to `ready` and the bell rings once ("would merge"). Soft failures only: the gate runs again next tick. Any hard failure holds the job with the reasons. A gate that throws changes nothing and is logged once.
+- **Bell.** The desktop notification, once per job, SHA and reason.
+- **CLI.** `maitre pass status` prints one line per open job: project, number, state, round, short SHA, hold reason. `maitre pass hold <url>` holds a job and stops its verifier on the next tick. `maitre pass release <url>` clears the hold and the round count; a held job goes back to the gate when its last verdict is a PASS at its head, else to `queued`.
+
 ## 7. Milestones
 
 - **M0 · Repo:** skeleton, license and the v5 mockup in `lounge/` running in `--demo` mode.

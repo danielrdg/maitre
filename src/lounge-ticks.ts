@@ -4,6 +4,7 @@ import { doormanTick, type DoormanResult } from './doorman.js';
 import { ensureServer } from './herdr.js';
 import { janitorTick, type JanitorDecision } from './janitor.js';
 import { notifyDesktop } from './open-app.js';
+import { passTicker } from './pass.js';
 import { NOTICE_PROMPT, readPr } from './pr-state.js';
 import { prTick, type PrEvent } from './pr-watch.js';
 import { liveReservations } from './queue.js';
@@ -35,6 +36,8 @@ export interface TickDeps {
   wake?: (room: string, env: NodeJS.ProcessEnv, deps?: WakeDeps) => Promise<Woken>;
   // Refuses a draft in the room's input box (DraftInBox) before typing.
   deliver?: (room: string, text: string, env: NodeJS.ProcessEnv, opts: { closing: string; woken: boolean }) => Promise<Pick<Delivered, 'result'>>;
+  // The pass, run on the PR timer right after the PR watcher; stop cancels its running verifiers.
+  pass?: { tick: (env: NodeJS.ProcessEnv) => Promise<void>; stop: () => Promise<void> };
 }
 
 export interface Ticks {
@@ -236,46 +239,68 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
     ghFailing = new Set(failing.keys());
   };
 
-  // One room, its notices of this poll: woken if its Claude is gone, then told one line per notice.
+  // Woken if its Claude is gone, then told one line each. `in brief`: a fresh Claude has the lines in its
+  // brief. `not told` with no reason: the room is closed, or waking it needs the person.
+  type Told = { result: 'told' | 'in brief' } | { result: 'not told'; why?: string };
+  const wakeThenDeliver = async (room: string, lines: string[], who: string): Promise<Told> => {
+    const rec = readRoom(room, env);
+    if (rec === undefined || !isRecord(rec) || rec.closedBy !== undefined) return { result: 'not told' };
+    let woke = false;
+    if ((await probe(rec, env)) === 'not running') {
+      if (!offersWake(rec)) return { result: 'not told', why: 'it is not running, and its record predates waking' };
+      const woken = await wake(room, env, { request: lines.join('\n') });
+      for (const l of woken.lines) log(`maitre: ${who}: ${l}`);
+      // One asking something in its tab cannot take them now.
+      if (woken.needsYou) return { result: 'not told' };
+      if (!woken.resumed) return { result: 'in brief' };
+      woke = true;
+    }
+    // The closing marker keeps the janitor's park or close (its /exit) off the room while it is told.
+    const held = takeClosing(room, env);
+    if (held === 'busy') return { result: 'not told', why: 'it is closing' };
+    try {
+      const now = readRoom(room, env);
+      if (now === undefined || now.closedBy !== undefined) return { result: 'not told' };
+      if ((await probe(now, env)) === 'not running') return { result: 'not told', why: 'it is not running' };
+      for (const l of lines) {
+        let sent: Pick<Delivered, 'result'>;
+        try {
+          sent = await deliver(room, l, env, { closing: held.token, woken: woke });
+        } catch (err) {
+          if (err instanceof DraftInBox) return { result: 'not told', why: err.reason === UNSENT_TEXT ? AUTOWAKE_DRAFT : err.reason };
+          if (err instanceof DeliveryBusy) return { result: 'not told', why: AUTOWAKE_BUSY };
+          throw err;
+        }
+        if (sent.result === 'unsent') return { result: 'not told', why: 'the line may be typed in its input, not sent' };
+      }
+    } finally {
+      releaseClosing(room, held.token, env);
+    }
+    return { result: 'told' };
+  };
+
+  // One room, its notices of this poll.
   const tell = async (room: string, events: PrEvent[]) => {
     const rec = readRoom(room, env);
     if (rec === undefined || !isRecord(rec) || rec.closedBy !== undefined) return;
     const pr = readPr(room, env);
     if (pr === undefined || pr.state !== 'OPEN' || !PR_URL.test(pr.url)) return;
     const lines = events.map((e) => noticeLine(e.kind as 'ci' | 'review', pr.url, e.login));
-    const skip = (why: string) => log(`maitre: pr: did not tell ${room} about its PR: ${why}`);
-    let woke = false;
-    if ((await probe(rec, env)) === 'not running') {
-      if (!offersWake(rec)) return skip('it is not running, and its record predates waking');
-      const woken = await wake(room, env, { request: lines.join('\n') });
-      for (const l of woken.lines) log(`maitre: pr: ${l}`);
-      // A fresh Claude has the lines in its brief; one asking something in its tab cannot take them now.
-      if (!woken.resumed || woken.needsYou) return;
-      woke = true;
-    }
-    // The closing marker keeps the janitor's park or close (its /exit) off the room while it is told.
-    const held = takeClosing(room, env);
-    if (held === 'busy') return skip('it is closing');
-    try {
-      const now = readRoom(room, env);
-      if (now === undefined || now.closedBy !== undefined) return;
-      if ((await probe(now, env)) === 'not running') return skip('it is not running');
-      for (const l of lines) {
-        let sent: Pick<Delivered, 'result'>;
-        try {
-          sent = await deliver(room, l, env, { closing: held.token, woken: woke });
-        } catch (err) {
-          if (err instanceof DraftInBox) return skip(err.reason === UNSENT_TEXT ? AUTOWAKE_DRAFT : err.reason);
-          if (err instanceof DeliveryBusy) return skip(AUTOWAKE_BUSY);
-          throw err;
-        }
-        if (sent.result === 'unsent') return skip('the line may be typed in its input, not sent');
-      }
-    } finally {
-      releaseClosing(room, held.token, env);
-    }
-    log(`maitre: pr: told ${room} about its PR (${events.map((e) => e.kind).join(', ')})`);
+    const told = await wakeThenDeliver(room, lines, 'pr');
+    if (told.result === 'not told' && told.why !== undefined) log(`maitre: pr: did not tell ${room} about its PR: ${told.why}`);
+    if (told.result === 'told') log(`maitre: pr: told ${room} about its PR (${events.map((e) => e.kind).join(', ')})`);
   };
+
+  const pass =
+    deps.pass ??
+    passTicker({
+      ring: (m) => notify(m),
+      log: (l) => log(l),
+      tell: async (room, text) => {
+        const told = await wakeThenDeliver(room, [text], 'pass');
+        return told.result === 'not told' ? (told.why ?? 'it is closed, or waking it needs you') : undefined;
+      },
+    });
 
   const autoWake = async (events: PrEvent[]) => {
     if (!autoWakeOn()) return;
@@ -324,6 +349,12 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
       if (stopped) return;
       report(events);
       await autoWake(events);
+      if (stopped) return;
+      try {
+        await pass.tick(env);
+      } catch (err) {
+        warn(`maitre: pass: ${message(err)}`);
+      }
       if (danceOver()) run('full');
       try {
         deps.after?.();
@@ -422,6 +453,7 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
       clearInterval(seats);
       clearTimeout(debounce);
       debounce = undefined;
+      await pass.stop().catch((err) => warn(`maitre: pass: ${message(err)}`));
       while (running !== undefined || polling !== undefined) {
         if (polling !== undefined) await polling;
         if (running !== undefined) await running;

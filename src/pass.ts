@@ -12,22 +12,10 @@ import { listRooms } from './rooms.js';
 import { safeLine } from './text.js';
 import { PR_URL, repoOf, runVerify, VerifyCancelled, type Issue, type VerdictValue, type VerifyResult } from './verify.js';
 
-// --- The gate's interface (src/gate.ts). Declared here under the same names until the gate is merged in.
-export interface GateCheck { name: string; status: string; conclusion: string | null }
-export interface GateFacts {
-  url: string; headSha: string; state: string; isDraft: boolean; mergeable: string;
-  baseRef: string; projectBase: string;
-  verdict?: { verdict: 'PASS' | 'ISSUES' | 'BLOCKED'; sha: string };
-  requiredChecks: string[]; checks: GateCheck[];
-  unresolvedThreads: number; files: string[]; holdPaths: string[];
-  onHold: boolean; enabled: boolean; readErrors: string[];
-}
-export interface GateFailure { fact: string; reason: string; hard: boolean }
-export interface GateResult { ok: boolean; failures: GateFailure[] }
-export interface GateInput {
-  url: string; repo: string; projectBase: string; holdPaths: string[];
-  verdict?: { verdict: 'PASS' | 'ISSUES' | 'BLOCKED'; sha: string }; onHold: boolean; enabled: boolean;
-}
+import { evaluateGate, mergePr, readGateFacts, type GateResult } from './gate.js';
+
+export type { GateCheck, GateFacts, GateFailure, GateResult } from './gate.js';
+export type GateInput = Parameters<typeof readGateFacts>[0];
 
 export type JobState = 'queued' | 'verifying' | 'issues' | 'ready' | 'merging' | 'merged' | 'held' | 'closed';
 const STATES: readonly string[] = ['queued', 'verifying', 'issues', 'ready', 'merging', 'merged', 'held', 'closed'];
@@ -260,9 +248,7 @@ function issuesLine(job: Job, v: JobVerdict, maxRounds: number): string {
   return head + shownText(issues === '' ? 'see the evidence' : issues, Math.max(80, TELL_MAX - head.length - tail.length)) + tail;
 }
 
-const notWired = (): never => {
-  throw new Error('gate not wired yet');
-};
+const realGate = async (input: GateInput, gh: Gh): Promise<GateResult> => evaluateGate(await readGateFacts(input, gh));
 
 interface Live {
   sha: string;
@@ -274,8 +260,8 @@ type Finished = { key: string; live: Live } & ({ result: Pick<VerifyResult, 'ver
 
 export function passTicker(deps: PassDeps = {}): PassTicker {
   const verify = deps.verify ?? ((url, env, o) => runVerify(url, env, { signal: o.signal }));
-  const gate = deps.gate ?? notWired;
-  const merge = deps.merge ?? notWired;
+  const gate = deps.gate ?? realGate;
+  const merge = deps.merge ?? mergePr;
   const ring = deps.ring ?? (() => {});
   const log = deps.log ?? ((l) => console.error(l));
   const tell = deps.tell ?? (async () => ({ why: 'no way to tell a room was given', transient: false }));
@@ -477,11 +463,6 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       try {
         result = await gate({ url: job.url, repo: job.repo, projectBase, holdPaths: ps.holdPaths, verdict: { verdict: 'PASS', sha: job.headSha }, onHold: job.onHold, enabled: ps.enabled }, gh);
       } catch (err) {
-        // Until the gate is wired, the default throws on every run: that is told once and holds nothing.
-        if (deps.gate === undefined) {
-          once(`maitre: pass: gate: ${message(err)}`);
-          continue;
-        }
         const after = patch(job, (j) => (j.state === 'verifying' && j.headSha === job.headSha ? { ...j, gateErrors: (j.gateErrors ?? 0) + 1 } : undefined));
         if (after !== undefined && (after.gateErrors ?? 0) >= GATE_ERRORS_MAX) hold(after, `the gate failed ${GATE_ERRORS_MAX} times in a row: ${message(err)}`);
         else once(`maitre: pass: gate: ${message(err)}`);

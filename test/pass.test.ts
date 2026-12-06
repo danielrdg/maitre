@@ -345,18 +345,23 @@ test('a soft gate failure waits and re-reads next tick; a hard one holds with th
   }
 });
 
-test('a gate that throws (not wired) changes nothing and is logged once', async () => {
+test('a gate that throws is logged once, and holds the job with a ring on the third throw in a row', async () => {
   const w = world();
   try {
     const lines: string[] = [];
-    const t = passTicker({ ...w.deps, gate: undefined, merge: undefined, log: (l) => lines.push(l) });
+    const t = passTicker({ ...w.deps, gate: async () => { throw new Error('gh exploded'); }, log: (l) => lines.push(l) });
     await t.tick(w.env);
     w.runs[0]!.resolve('PASS');
     await t.settled();
     await t.tick(w.env);
     await t.tick(w.env);
     assert.equal(w.job().state, 'verifying');
-    assert.equal(lines.filter((l) => /gate not wired yet/.test(l)).length, 1);
+    assert.equal(lines.filter((l) => /gh exploded/.test(l)).length, 1);
+    assert.equal(w.rung.length, 0);
+    await t.tick(w.env);
+    assert.equal(w.job().state, 'held');
+    assert.match(w.job().holdReason ?? '', /3 times in a row: gh exploded/);
+    assert.equal(w.rung.length, 1);
   } finally {
     w.cleanup();
   }

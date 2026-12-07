@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { boot } from '../../lounge/js/main.js';
+import { STEP } from '../../lounge/js/sim.js';
 
 // A page just real enough for boot(): every element is a stub, the canvas context swallows any call.
 const noop = () => {};
@@ -72,6 +73,44 @@ test('the lounge page runs frames in building mode (live and demo) without throw
     }
   } finally {
     if (was === undefined) delete globalThis.EventSource; else globalThis.EventSource = was;
+    if (wasDoc === undefined) delete globalThis.document; else globalThis.document = wasDoc;
+  }
+});
+
+// What scripts/capture-assets.mjs drives: the clock moves only when told, in whole sim steps.
+test('a manual capture clock runs the timer queue and scrubs popups to simulation time', () => {
+  const wasDoc = globalThis.document;
+  try {
+    const { doc, frames } = page();
+    const win = doc.defaultView;
+    win.location.search = '?demo=1&capture=1&seed=42';
+    win.__maitreManualClock = true;
+    globalThis.document = doc;
+    boot(doc);
+    assert.equal(frames.length, 0, 'no animation frame drives a manual clock');
+
+    win.__maitreCapture.act('merge');
+    const pop = doc.getElementById('stage').children.findLast(el => el.className.startsWith('pop'));
+    let removed = false;
+    pop.remove = () => { removed = true; };
+    assert.equal(pop.style.animationPlayState, 'paused');
+
+    const age = () => -parseFloat(pop.style.animationDelay);
+    const advanceSteps = n => win.__maitreCapture.advance(n * STEP * 1000);
+    for (let i = 1; i <= 10; i++) {
+      advanceSteps(2);
+      assert.ok(Math.abs(age() - i * 2 * STEP) < 1e-6, `after ${i} frames the popup is ${age()} s old`);
+    }
+    advanceSteps(0.5);
+    assert.ok(Math.abs(age() - 20 * STEP) < 1e-6, 'half a step draws nothing');
+    advanceSteps(0.5);
+    assert.ok(Math.abs(age() - 21 * STEP) < 1e-6, 'the two halves make one step');
+
+    advanceSteps(34); // 55 steps: under the popup's 1.9 s
+    assert.equal(removed, false);
+    advanceSteps(3); // 58 steps: past it, and no wall-clock timer ran
+    assert.equal(removed, true);
+  } finally {
     if (wasDoc === undefined) delete globalThis.document; else globalThis.document = wasDoc;
   }
 });

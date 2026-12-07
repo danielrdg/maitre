@@ -7,11 +7,13 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { STEP } from '../lounge/js/sim.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LOUNGE = join(ROOT, 'lounge');
 const OUT = join(ROOT, 'docs', 'assets');
-const GIF_FRAMES = 80, GIF_FPS = 12.5, GIF_WIDTH = 960, GIF_MAX_BYTES = 8 * 1024 * 1024, WARMUP_MS = 15000;
+// A whole number of sim steps per frame: a fraction makes walking speed wobble.
+const GIF_STEPS = 2, GIF_FPS = 1 / (GIF_STEPS * STEP), GIF_FRAMES = 96, GIF_WIDTH = 960, GIF_MAX_BYTES = 8 * 1024 * 1024, WARMUP_MS = 15000;
 
 class CaptureError extends Error {}
 
@@ -110,6 +112,15 @@ async function installArt() {
     return c.toDataURL('image/png');
   };
 
+  // A 1 px light rim behind the figure: a tuxedo is nearly invisible on GitHub's dark theme.
+  function halo(g) {
+    const { width, height } = g.canvas, mask = canvas(width, height), m = mask.getContext('2d');
+    m.drawImage(g.canvas, 0, 0);
+    m.globalCompositeOperation = 'source-in'; m.fillStyle = '#efeadf'; m.fillRect(0, 0, width, height);
+    g.globalCompositeOperation = 'destination-over';
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) g.drawImage(mask, dx, dy);
+  }
+
   window.__art = {
     states(labels) {
       const keys = STATE_KEYS.filter(k => k !== 'exit');
@@ -131,11 +142,13 @@ async function installArt() {
     },
     sprite(spec) {
       const extra = spec.npc ? {} : EXTRA[spec.state] || {};
-      const head = extra.badge || extra.zz ? 12 : 0;
+      const look = spec.npc ? npc(spec.npc).look : castLook(spec.state);
+      // a tuxedo gets one more row, so the halo fits above a bobbing hat
+      const head = extra.badge || extra.zz ? 12 : look.tux ? 1 : 0;
       const c = canvas(18, 34 + head), g = c.getContext('2d');
       const p = spec.npc ? npcPose({ ...npc(spec.npc), dir: 1 }, 0.5, spec.ring ? 1 : 0, null) : agentPose(spec.state);
-      const look = spec.npc ? npc(spec.npc).look : castLook(spec.state);
       figure(g, look, p, 9, 31 + head, { ...extra, shadow: false });
+      if (look.tux) halo(g);
       return scaled(c, 4);
     },
     icon(size) {
@@ -204,11 +217,11 @@ async function captureGif(page, base, tmp) {
   await fontsReady(page);
   await page.evaluate(ms => window.__maitreCapture.advance(ms), WARMUP_MS);
   const stage = await page.$('#stage');
-  const script = { 2: c => c.spin(0), 10: c => c.act('merge'), 34: c => c.act('block'), 50: c => c.act('newRoom') };
+  const script = { 2: c => c.spin(0), 12: c => c.act('merge'), 41: c => c.act('block'), 60: c => c.act('newRoom') };
   for (let i = 0; i < GIF_FRAMES; i++) {
     if (script[i]) await page.evaluate(`(${script[i]})(window.__maitreCapture)`);
     await stage.screenshot({ path: join(tmp, `f${String(i).padStart(3, '0')}.png`) });
-    await page.evaluate(ms => window.__maitreCapture.advance(ms), 1000 / GIF_FPS);
+    await page.evaluate(ms => window.__maitreCapture.advance(ms), GIF_STEPS * STEP * 1000);
   }
   const file = join(OUT, 'lounge.gif');
   const vf = `scale=${GIF_WIDTH}:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=256:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`;
@@ -220,24 +233,39 @@ async function captureGif(page, base, tmp) {
   console.log(`  docs/assets/lounge.gif  ${bytes} bytes, ${GIF_FRAMES} frames @ ${GIF_FPS} fps`);
 }
 
+let tmp = null, server = null, browser = null, interrupted = false;
+
+async function cleanup() {
+  await browser?.close().catch(() => {});
+  await server?.close().catch(() => {});
+  if (tmp) rmSync(tmp, { recursive: true, force: true, maxRetries: 5 });
+}
+
 async function main() {
+  for (const [signal, code] of [['SIGINT', 130], ['SIGTERM', 143]]) {
+    process.once(signal, async () => { interrupted = true; await cleanup(); process.exit(code); });
+  }
   const chrome = findChrome();
   checkFfmpeg();
   const startLoungeServer = await loadServer();
-  const { default: puppeteer } = await import('puppeteer-core');
+  let puppeteer;
+  try {
+    ({ default: puppeteer } = await import('puppeteer-core'));
+  } catch (err) {
+    if (err.code !== 'ERR_MODULE_NOT_FOUND' || !err.message.includes("'puppeteer-core'")) throw err;
+    throw new CaptureError('puppeteer-core is not installed. Run `npm install` first.');
+  }
   const { mascotSvg } = await import('./favicon.mjs');
 
   mkdirSync(OUT, { recursive: true });
-  writeFileSync(join(LOUNGE, 'favicon.svg'), mascotSvg());
-  console.log('  lounge/favicon.svg');
-
-  const tmp = mkdtempSync(join(tmpdir(), 'maitre-capture-'));
-  let server = null, browser = null;
+  tmp = mkdtempSync(join(tmpdir(), 'maitre-capture-'));
   try {
     server = await startLoungeServer({ root: LOUNGE, port: 0, token: randomBytes(16).toString('hex') });
     const origin = new URL(server.url).origin;
     const base = `${origin}/`;
-    browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--mute-audio'] });
+    // puppeteer's own SIGINT handler exits at once and would leave the temp dir behind
+    browser = await puppeteer.launch({ executablePath: chrome, headless: true, args: ['--mute-audio'],
+      userDataDir: join(tmp, 'profile'), handleSIGINT: false, handleSIGTERM: false });
     const page = await browser.newPage();
     const strays = [];
     page.on('request', req => { const u = req.url(); if (!u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:')) strays.push(u); });
@@ -251,13 +279,15 @@ async function main() {
     await captureGif(page, base, tmp); checkErrors();
     if (strays.length) throw new CaptureError(`the pages requested non-local URLs: ${strays.join(', ')}`);
   } finally {
-    await browser?.close().catch(() => {});
-    await server?.close().catch(() => {});
-    rmSync(tmp, { recursive: true, force: true });
+    await cleanup();
   }
+  if (interrupted) return;
+  writeFileSync(join(LOUNGE, 'favicon.svg'), mascotSvg());
+  console.log('  lounge/favicon.svg');
 }
 
 main().catch(err => {
+  if (interrupted) return; // the signal handler closes up and sets the exit code
   console.error(`capture-assets: ${err instanceof CaptureError ? err.message : err.stack || err}`);
   process.exit(1);
 });

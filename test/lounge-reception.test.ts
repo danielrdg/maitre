@@ -30,7 +30,7 @@ import { NO_MATCH, type Answer, type AnswerResult } from '../src/answer.js';
 import { appendRoomLine } from '../src/status.js';
 import { readRoom, writeRoom } from '../src/rooms.js';
 import { openFloors } from '../src/floors.js';
-import { claimLounge } from '../src/lounge-file.js';
+import { claimLounge, loungeFile } from '../src/lounge-file.js';
 import { QUEUE_HINT } from '../src/router.js';
 import { LOUNGE_DELIVERY_WORST_MS, WORST_DELIVERY_MS } from '../src/room-open.js';
 import { ROUTER_TIMEOUT_MS } from '../src/router.js';
@@ -324,6 +324,8 @@ test('reception: past capacity the new room is queued; with the lounge live ther
     needsYou: false,
     queued: true,
   });
+  // The server of this test holds TOKEN; port 0 means never bound, so the claim keeps it.
+  writeFileSync(loungeFile(), JSON.stringify({ port: 0, token: TOKEN, pid: 0 }));
   claimLounge(port);
   const again = await post(port, { text: 'and functors?' });
   assert.deepEqual(again.json, { kind: 'dispatched', id: '2', room: 'monads', lines: ['queued: monads waits for a seat (position 1)'], needsYou: false, queued: true });

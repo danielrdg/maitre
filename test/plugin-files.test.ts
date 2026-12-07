@@ -21,7 +21,7 @@ test('marketplace and plugin manifests name maitre and point at ./plugin', () =>
     owner: { name: 'maitre' },
     plugins: [{ name: 'maitre', source: './plugin', description: DESCRIPTION }],
   });
-  assert.deepEqual(json('plugin', '.claude-plugin', 'plugin.json'), { name: 'maitre', version: '0.1.0', description: DESCRIPTION });
+  assert.deepEqual(json('plugin', '.claude-plugin', 'plugin.json'), { name: 'maitre', version: '0.1.1', description: DESCRIPTION });
 });
 
 test('hooks.json has every HOOK_EVENTS entry, the wrapper command, 600 s on PermissionRequest and 10 s elsewhere', () => {

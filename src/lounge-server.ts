@@ -11,8 +11,14 @@ export interface LoungeServer {
   close(): Promise<void>;
 }
 
-// The nonce the plugin's hook sends on its ping: 16 random bytes in hex.
+// The nonce a client sends on its ping: 16 random bytes in hex.
 const PING_NONCE = /^[0-9a-f]{32}$/;
+
+// The port is part of the input: a program on another port cannot relay the lounge's own proof.
+// The plugin's hook computes the same (plugin/hooks/session-hook.mjs).
+export function pingProof(token: string, port: number, nonce: string): string {
+  return createHmac('sha256', token).update(`${port}:${nonce}`).digest('hex');
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -90,7 +96,8 @@ function listen(server: Server, port: number, host: string): Promise<void> {
 export async function startLoungeServer(opts: {
   root: string;
   port: number;
-  token: string;
+  // A function is asked once, right after the bind: the lounge's token depends on the port it got.
+  token: string | ((port: number) => string);
   host?: '127.0.0.1';
   tickets?: TicketStore;
   routes?: (req: IncomingMessage, res: ServerResponse, url: URL, auth: LoungeAuth) => boolean | Promise<boolean>;
@@ -98,6 +105,7 @@ export async function startLoungeServer(opts: {
   const root = resolve(opts.root);
   let realRoot: string | undefined;
   let boundPort = opts.port;
+  let token = '';
   const host = opts.host ?? '127.0.0.1';
 
   const server = createServer(async (req, res) => {
@@ -134,9 +142,9 @@ export async function startLoungeServer(opts: {
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         });
-        // The plugin's hook sends a nonce and checks the proof before it sends the token (plugin/hooks/session-hook.mjs).
+        // A client sends a nonce and checks the proof before it sends the token.
         const nonce = params.get('nonce');
-        const proof = nonce !== null && PING_NONCE.test(nonce) ? { proof: createHmac('sha256', opts.token).update(nonce).digest('hex') } : {};
+        const proof = nonce !== null && PING_NONCE.test(nonce) ? { proof: pingProof(token, boundPort, nonce) } : {};
         res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ app: 'maitre', pid: process.pid, ...proof }));
         return;
       }
@@ -144,7 +152,7 @@ export async function startLoungeServer(opts: {
       const headerToken = req.headers['x-maitre-token'];
       let auth: LoungeAuth | undefined;
       if (headerToken !== undefined) {
-        if (typeof headerToken !== 'string' || !safeEqual(headerToken, opts.token)) return deny(403);
+        if (typeof headerToken !== 'string' || !safeEqual(headerToken, token)) return deny(403);
         auth = 'header';
       }
       if (auth === undefined && req.method !== 'GET' && req.method !== 'HEAD') {
@@ -154,11 +162,12 @@ export async function startLoungeServer(opts: {
       const queryKey = params.get('key');
       const ticket = params.get('ticket');
       const cookieKey = cookieValue(req.headers.cookie, cookieName);
-      if (ticket !== null && opts.tickets?.consume(ticket)) auth ??= 'ticket';
-      if (queryKey !== null && safeEqual(queryKey, opts.token)) auth ??= 'key';
-      if (cookieKey !== undefined && safeEqual(cookieKey, opts.token)) auth ??= 'cookie';
+      if (queryKey !== null && safeEqual(queryKey, token)) auth ??= 'key';
+      if (cookieKey !== undefined && safeEqual(cookieKey, token)) auth ??= 'cookie';
+      // Last, and only when nothing else did: a ticket works once and is not spent for nothing.
+      if (auth === undefined && ticket !== null && opts.tickets?.consume(ticket)) auth = 'ticket';
       if (auth === undefined) return deny(403);
-      if (auth === 'key' || auth === 'ticket') res.setHeader('set-cookie', `${cookieName}=${opts.token}; HttpOnly; SameSite=Strict; Path=/`);
+      if (auth === 'key' || auth === 'ticket') res.setHeader('set-cookie', `${cookieName}=${token}; HttpOnly; SameSite=Strict; Path=/`);
 
       if (opts.routes && (await opts.routes(req, res, url, auth))) return;
       if (req.method !== 'GET' && req.method !== 'HEAD') return deny(403);
@@ -212,8 +221,15 @@ export async function startLoungeServer(opts: {
 
   const address = server.address() as AddressInfo;
   boundPort = address.port;
+  // No request is served before this: nothing awaits since the bind.
+  try {
+    token = typeof opts.token === 'function' ? opts.token(boundPort) : opts.token;
+  } catch (err) {
+    server.close();
+    throw err;
+  }
   return {
-    url: `http://${host}:${address.port}/?key=${opts.token}`,
+    url: `http://${host}:${address.port}/?key=${token}`,
     port: address.port,
     address,
     close: () =>

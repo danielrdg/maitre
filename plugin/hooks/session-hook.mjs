@@ -91,9 +91,10 @@ function outputFor(p, decision) {
   return out && { hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: out } };
 }
 
-function proves(proof, token, nonce) {
+// The same input as pingProof in src/lounge-server.ts: the port binds the proof to who answered.
+function proves(proof, { token, port }, nonce) {
   if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) return false;
-  return timingSafeEqual(Buffer.from(proof, 'hex'), createHmac('sha256', token).update(nonce).digest());
+  return timingSafeEqual(Buffer.from(proof, 'hex'), createHmac('sha256', token).update(`${port}:${nonce}`).digest());
 }
 
 function say(out) {
@@ -130,7 +131,7 @@ async function main() {
   const budget = Date.now() + POST_MS;
   const nonce = randomBytes(16).toString('hex');
   const ping = await call(info.port, `/api/ping?nonce=${nonce}`, budget - Date.now());
-  if (ping.status !== 200 || !isObject(ping.json) || ping.json.app !== 'maitre' || ping.json.pid !== info.pid || !proves(ping.json.proof, info.token, nonce)) return undefined;
+  if (ping.status !== 200 || !isObject(ping.json) || ping.json.app !== 'maitre' || ping.json.pid !== info.pid || !proves(ping.json.proof, info, nonce)) return undefined;
 
   const { prompt: _prompt, ...line } = trimEvent(p);
   line.cwd = str(p.cwd, CAP.path);

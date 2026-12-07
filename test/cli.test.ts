@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { HookLine } from '../src/events.js';
 import { HELP, parseArgs, runHistoryImport } from '../src/cli.js';
-import { loungeFile } from '../src/lounge-file.js';
+import { liveLounge, loungeFile } from '../src/lounge-file.js';
 import { roomDir } from '../src/paths.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
 import { CLAUDE_EXE, writeEntry } from './outside-fixtures.js';
@@ -405,7 +405,7 @@ function readInfo(home: string): { port: number; token: string; pid: number } {
   return JSON.parse(readFileSync(loungeFile({ MAITRE_HOME: home }), 'utf8')) as { port: number; token: string; pid: number };
 }
 
-test('maitre serve owns lounge.json, prints no key, a second lounge refuses to start, and a restart keeps the token', async () => {
+test('maitre serve owns lounge.json, prints no key, a second lounge refuses to start, and a restart on the same port keeps the token', async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-serve-'));
   const first = run(home, ['serve', '--port', '0']);
   try {
@@ -438,7 +438,7 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
     first.child.kill('SIGTERM');
     assert.equal(await first.exited, 0);
     assert.deepEqual(readInfo(home), { ...info, pid: 0 });
-    const again = run(home, ['serve', '--port', '0']);
+    const again = run(home, ['serve', '--port', String(port)]);
     try {
       const m2 = await again.line(/maitre serve: \S+:(\d+)\S*\n/);
       assert.deepEqual(readInfo(home), { port: Number(m2[1]), token: info.token, pid: again.child.pid });
@@ -472,7 +472,7 @@ test('maitre serve releases lounge.json on SIGHUP', async () => {
   }
 });
 
-test('maitre serve takes over after a crashed owner and keeps its token', async () => {
+test('maitre serve takes over after a crashed owner, on another port with a new token', async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-serve-'));
   const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
   const free = await new Promise<number>((res) => {
@@ -487,7 +487,13 @@ test('maitre serve takes over after a crashed owner and keeps its token', async 
   const s = run(home, ['serve', '--port', '0']);
   try {
     const m = await s.line(/maitre serve: \S+:(\d+)\S*\n/);
-    assert.deepEqual(readInfo(home), { port: Number(m[1]), token, pid: s.child.pid });
+    const info = readInfo(home);
+    assert.deepEqual({ ...info, token }, { port: Number(m[1]), token, pid: s.child.pid });
+    // --port 0 bound another port than the recorded one: the token rotated, and the server holds the new one.
+    assert.notEqual(info.token, token);
+    const api = await fetch(`http://127.0.0.1:${info.port}/api/state`, { headers: { 'x-maitre-token': info.token } });
+    assert.equal(api.status, 200);
+    assert.deepEqual(await liveLounge({ MAITRE_HOME: home }), info);
     assert.equal(statSync(loungeFile({ MAITRE_HOME: home })).mode & 0o777, 0o600);
     assert.doesNotMatch(s.out(), /key=/);
   } finally {

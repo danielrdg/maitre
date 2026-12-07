@@ -1,7 +1,8 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './config.js';
+import { pingProof } from './lounge-server.js';
 import { maitreHome } from './paths.js';
 
 export interface LoungeInfo {
@@ -32,14 +33,6 @@ export function readLoungeInfo(env: NodeJS.ProcessEnv = process.env): LoungeInfo
   return { port: port as number, token, pid: pid as number };
 }
 
-export function loungeToken(env: NodeJS.ProcessEnv = process.env): string {
-  const existing = readLoungeInfo(env);
-  if (existing) return existing.token;
-  const token = randomBytes(32).toString('hex');
-  writeJsonAtomic(loungeFile(env), { port: 0, token, pid: process.pid });
-  return token;
-}
-
 // ESRCH: the owner is gone. EPERM: the pid now belongs to another user, so not to our lounge.
 function ownProcessAlive(pid: number): boolean {
   try {
@@ -50,10 +43,16 @@ function ownProcessAlive(pid: number): boolean {
   }
 }
 
-// Sends no token: a port that fails this check may belong to any program.
+function proves(proof: unknown, info: LoungeInfo, nonce: string): boolean {
+  if (typeof proof !== 'string' || !/^[0-9a-f]{64}$/.test(proof)) return false;
+  return timingSafeEqual(Buffer.from(proof), Buffer.from(pingProof(info.token, info.port, nonce)));
+}
+
+// Sends no token: a port that fails this check may belong to any program. Callers send it only after this passes.
 export function probeLounge(info: LoungeInfo, timeoutMs = PROBE_MS): Promise<boolean> {
   if (!Number.isInteger(info.port) || info.port <= 0 || info.port > 65535 || info.pid <= 0) return Promise.resolve(false);
   if (!ownProcessAlive(info.pid)) return Promise.resolve(false);
+  const nonce = randomBytes(16).toString('hex');
   return new Promise((resolve) => {
     let settled = false;
     const finish = (ok: boolean) => {
@@ -63,7 +62,7 @@ export function probeLounge(info: LoungeInfo, timeoutMs = PROBE_MS): Promise<boo
       req.destroy();
       resolve(ok);
     };
-    const req = request({ host: '127.0.0.1', port: info.port, path: '/api/ping', agent: false }, (res) => {
+    const req = request({ host: '127.0.0.1', port: info.port, path: `/api/ping?nonce=${nonce}`, agent: false }, (res) => {
       if (res.statusCode !== 200) return finish(false);
       let body = '';
       res.setEncoding('utf8');
@@ -73,8 +72,8 @@ export function probeLounge(info: LoungeInfo, timeoutMs = PROBE_MS): Promise<boo
       });
       res.on('end', () => {
         try {
-          const ping = JSON.parse(body) as { app?: unknown; pid?: unknown } | null;
-          finish(ping?.app === 'maitre' && ping.pid === info.pid);
+          const ping = JSON.parse(body) as { app?: unknown; pid?: unknown; proof?: unknown } | null;
+          finish(ping?.app === 'maitre' && ping.pid === info.pid && proves(ping.proof, info, nonce));
         } catch {
           finish(false);
         }
@@ -93,11 +92,16 @@ export async function liveLounge(env: NodeJS.ProcessEnv = process.env): Promise<
   return info;
 }
 
-export function claimLounge(port: number, env: NodeJS.ProcessEnv = process.env): void {
-  writeJsonAtomic(loungeFile(env), { port, token: loungeToken(env), pid: process.pid });
+// Cookies are not isolated by port: a window of the old port keeps sending its token to whoever holds that port now,
+// so a new port gets a new token. Port 0 was never bound, so no window holds a cookie for it.
+export function claimLounge(port: number, env: NodeJS.ProcessEnv = process.env): string {
+  const old = readLoungeInfo(env);
+  const token = old && (old.port === 0 || old.port === port) ? old.token : randomBytes(32).toString('hex');
+  writeJsonAtomic(loungeFile(env), { port, token, pid: process.pid });
+  return token;
 }
 
-// Keeps the token so a restart leaves open windows' cookies valid; pid 0 never passes the probe.
+// Keeps the token so a restart on the same port leaves open windows' cookies valid; pid 0 never passes the probe.
 export function releaseLounge(env: NodeJS.ProcessEnv = process.env): void {
   const info = readLoungeInfo(env);
   if (info?.pid === process.pid) writeJsonAtomic(loungeFile(env), { ...info, pid: 0 });

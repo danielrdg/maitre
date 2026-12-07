@@ -102,7 +102,7 @@ test('folding the fixture yields the measured state at every step', () => {
     const next = reduce(s === undefined ? undefined : deepFreeze(s), l)!;
     assert.equal(next.updatedAt, l.ts, `line ${i + 1}: updatedAt`);
     if (s !== undefined) {
-      if (next.state === s.state) assert.equal(next.since, s.since, `line ${i + 1}: since kept`);
+      if (next.state === s.state && next.block === s.block) assert.equal(next.since, s.since, `line ${i + 1}: since kept`);
       else assert.equal(next.since, l.ts, `line ${i + 1}: since moved`);
     }
     assertBlockedInvariant(next, `line ${i + 1}`);
@@ -241,15 +241,34 @@ test('PermissionRequest pairs with the most recent matching PreToolUse, never a 
   assert.equal(s.block, undefined);
 });
 
-test('a block with an unknown id clears on any PostToolUse, but not on PermissionDenied', () => {
-  const blocked = fold([ask('Bash', { command: 'touch y' })], started());
+test('a block with an unknown id clears only on the PostToolUse of that call, not on PermissionDenied', () => {
+  const input = { command: 'touch y' };
+  const blocked = fold([ask('Bash', input)], started());
   assert.equal(blocked.state, 'blocked');
   assert.equal(blocked.block?.toolUseId, undefined);
-  const denied = reduce(blocked, ev('PermissionDenied', { tool: 'Bash', tool_use_id: 'tz', input: { command: 'touch y' } }));
-  assert.equal(denied.state, 'blocked');
-  const cleared = reduce(blocked, post('tz', 'Bash', { command: 'touch y' }));
-  assert.equal(cleared.state, 'work');
-  assert.equal(cleared.block, undefined);
+  const others = [
+    ev('PermissionDenied', { tool: 'Bash', tool_use_id: 'tz', input }),
+    post('tr', 'Read', { file_path: '/x' }),
+    post('to', 'Bash', { command: 'ls' }),
+    post('ts', 'Bash', input, { agent_id: 'a1' }),
+  ];
+  for (const l of others) assert.equal(reduce(blocked, l).state, 'blocked', `${l.event} ${l.tool_use_id}`);
+  for (const l of [post('tz', 'Bash', input), ev('PostToolUseFailure', { tool: 'Bash', tool_use_id: 'tz', input })]) {
+    const cleared = reduce(blocked, l);
+    assert.equal(cleared.state, 'work', l.event);
+    assert.equal(cleared.block, undefined, l.event);
+  }
+});
+
+test('an unknown-id block whose input was cut, or a question, clears on the same tool', () => {
+  // A PostToolUse input has a smaller cap than a PermissionRequest's, and an answered question may carry its answers.
+  const cut = reduce(fold([ask('Bash', { command: 'long' })], started()), post('c1', 'Bash', { command: 'lo…' }, { input_truncated: true }));
+  assert.equal(cut.block, undefined);
+  const asked = fold([ask('Bash', 'cut…', { input_truncated: true })], started());
+  assert.equal(reduce(asked, post('c2', 'Bash', { command: 'cut' })).block, undefined);
+  const questions = [{ question: 'Which?', options: [{ label: 'A' }] }];
+  const q = fold([ask('AskUserQuestion', { questions })], started());
+  assert.equal(reduce(q, post('c3', 'AskUserQuestion', { questions, answers: { 'Which?': 'A' } })).block, undefined);
 });
 
 test('PermissionDenied clears only on the exact id and is a no-op without a block', () => {
@@ -1079,4 +1098,59 @@ test('dropBlock: a denied subagent block goes back to work', () => {
   assert.equal(dropBlock(sub, 800, true).state, 'work');
   const pr = { ...sub, prUrl: 'https://github.com/o/r/pull/2' };
   assert.equal(dropBlock(pr, 800, true).state, 'work');
+});
+
+test('subagents are bounded to the last 20', () => {
+  const lines: HookLine[] = [];
+  for (let i = 0; i <= 20; i++) lines.push(ev('SubagentStart', { agent_id: `c${i}`, agent_type: 'Explore' }));
+  const ids = fold(lines, started()).subagents.map((a) => a.id);
+  assert.equal(ids.length, 20);
+  assert.equal(ids[0], 'c1');
+});
+
+test('since moves when one block replaces another, and only then', () => {
+  const first = fold([ask('Bash', { command: 'a' })], started());
+  const quiet = reduce(first, ev('Notification'));
+  assert.equal(quiet.since, first.since);
+  const next = ask('Bash', { command: 'b' });
+  assert.equal(reduce(quiet, next).since, next.ts);
+  const note = (text: string) => ev('MaitreStatus', { session: '', status: 'blocked', text });
+  const declared = reduce(started(), note('one?'));
+  const again = note('two?');
+  assert.equal(reduce(declared, again).since, again.ts);
+});
+
+test('a compaction SessionStart mid-turn keeps the state; any other source is coffee', () => {
+  const [compact, resume] = throughHook(
+    ['compact', 'resume'].map((source) => JSON.stringify({ hook_event_name: 'SessionStart', session_id: 's-1', source })),
+  );
+  const working = started();
+  const s = reduce(working, compact!);
+  assert.equal(s.state, 'work');
+  assert.equal(s.since, working.since);
+  const blocked = fold([ask('Bash', { command: 'x' })], started());
+  assert.equal(reduce(blocked, compact!).block, blocked.block);
+  assert.equal(reduce(working, resume!).state, 'coffee');
+});
+
+test('a watch wait ends on PermissionDenied, PostToolUseFailure or a main Stop', () => {
+  const watching = reduce(started(), pre('w1', 'Bash', { command: 'gh run watch 1' }));
+  assert.equal(watching.state, 'smoke');
+  const ends: [HookLine, LiveState][] = [
+    [ev('PermissionDenied', { tool: 'Bash', tool_use_id: 'w1' }), 'work'],
+    [ev('PostToolUseFailure', { tool: 'Bash', tool_use_id: 'w1' }), 'work'],
+    [ev('Stop'), 'ready'],
+  ];
+  for (const [line, state] of ends) {
+    const s = reduce(watching, line);
+    assert.equal(s.state, state, line.event);
+    assert.equal(s.waitingOn, undefined, line.event);
+  }
+});
+
+test('a synthetic prompt clears a main hook block', () => {
+  const blocked = fold([ask('Bash', { command: 'x' })], started());
+  const s = reduce(blocked, ev('UserPromptSubmit', { prompt: '<task-notification>x</task-notification>', synthetic: true }));
+  assert.equal(s.block, undefined);
+  assert.equal(s.state, 'work');
 });

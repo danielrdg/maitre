@@ -142,6 +142,7 @@ export function hookLine(body: unknown, now: number): HookLine | 'outdated' | st
   put('last_message', str(raw.last_message, HOOK_CAPS.last_message));
   if (typeof raw.background_running === 'number' && Number.isInteger(raw.background_running) && raw.background_running >= 0) put('background_running', Math.min(raw.background_running, MAX_COUNT));
   put('model', str(raw.model, HOOK_CAPS.id));
+  if (event === 'SessionStart') put('source', str(raw.source, HOOK_CAPS.id));
   put('transcript', str(raw.transcript, HOOK_CAPS.path));
   put('prompt', str(raw.prompt, HOOK_CAPS.prompt));
   if (typeof raw.synthetic === 'boolean') line.synthetic = raw.synthetic;

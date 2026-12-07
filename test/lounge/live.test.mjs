@@ -1214,3 +1214,10 @@ test('a room off screen drops its cards instead of dealing them later', () => {
   cast.room(room({ kind: 'scratch', tools: 4 }));
   assert.equal(cardsDealt(world).length, 1);
 });
+
+test('a live room at work deals nothing on the timer', () => {
+  const world = createWorld();
+  createLiveCast(world).snapshot([room({ tools: 1 })]);
+  assert.equal(world.agents[0].state, 'work');
+  assert.equal(cardsDealt(world, 5).length, 0);
+});

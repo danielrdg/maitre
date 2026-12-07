@@ -11,6 +11,9 @@ const NL = 0x0a;
 const EMPTY = Buffer.alloc(0);
 
 interface Cursor {
+  // Held open between scans: after a rename-replace it is the only way to the old file's last lines.
+  // shortcut: one descriptor per room log, close idle ones if rooms ever near the process limit.
+  fd: number | undefined;
   ino: number;
   offset: number;
   // Last bytes before `offset`: a truncate-and-rewrite that keeps the inode and outgrows the
@@ -61,6 +64,7 @@ export class EventTail {
     this.timer = undefined;
     for (const w of this.watchers.values()) w.close();
     this.watchers.clear();
+    for (const c of this.cursors.values()) this.close(c);
   }
 
   private readonly schedule = (): void => {
@@ -111,7 +115,7 @@ export class EventTail {
       files.add(file);
       this.read(file);
     }
-    for (const file of this.cursors.keys()) if (!files.has(file)) this.cursors.delete(file);
+    for (const file of this.cursors.keys()) if (!files.has(file)) this.drop(file);
   }
 
   private read(file: string): void {
@@ -119,36 +123,72 @@ export class EventTail {
     try {
       fd = openSync(file, 'r');
     } catch {
-      this.cursors.delete(file);
+      this.drop(file);
       return;
     }
+    let kept = false;
     try {
       const st = fstatSync(fd);
       if (!st.isFile()) {
-        this.cursors.delete(file);
+        this.drop(file);
         return;
       }
       let c = this.cursors.get(file);
-      if (c !== undefined && (c.ino !== st.ino || st.size < c.offset || (st.size > c.offset && !this.sameTail(fd, c)))) c = undefined;
+      if (c !== undefined && c.ino !== st.ino) {
+        this.drop(file);
+        c = undefined;
+      }
+      if (c !== undefined && (st.size < c.offset || (st.size > c.offset && !this.sameTail(fd, c)))) {
+        this.close(c);
+        c = undefined;
+      }
       if (c === undefined) {
-        c = { ino: st.ino, offset: 0, tail: EMPTY, partial: EMPTY, skipping: false };
+        c = { fd: undefined, ino: st.ino, offset: 0, tail: EMPTY, partial: EMPTY, skipping: false };
         this.cursors.set(file, c);
       }
-      const buf = Buffer.allocUnsafe(READ_CHUNK);
-      for (;;) {
-        const n = readSync(fd, buf, 0, buf.length, c.offset);
-        if (n === 0) break;
-        const chunk = buf.subarray(0, n);
-        c.offset += n;
-        const joined = Buffer.concat([c.tail, chunk.subarray(Math.max(0, n - FINGERPRINT))]);
-        c.tail = Buffer.from(joined.subarray(Math.max(0, joined.length - FINGERPRINT)));
-        this.consume(c, chunk);
+      if (c.fd === undefined) {
+        c.fd = fd;
+        kept = true;
       }
+      this.readToEnd(fd, c);
     } catch {
       // A file vanishing mid-read is retried on the next scan.
     } finally {
-      closeSync(fd);
+      if (!kept) closeSync(fd);
     }
+  }
+
+  private readToEnd(fd: number, c: Cursor): void {
+    const buf = Buffer.allocUnsafe(READ_CHUNK);
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, c.offset);
+      if (n === 0) break;
+      const chunk = buf.subarray(0, n);
+      c.offset += n;
+      const joined = Buffer.concat([c.tail, chunk.subarray(Math.max(0, n - FINGERPRINT))]);
+      c.tail = Buffer.from(joined.subarray(Math.max(0, joined.length - FINGERPRINT)));
+      this.consume(c, chunk);
+    }
+  }
+
+  // The path no longer leads to this cursor's file: read what is left of it, then forget it.
+  private drop(file: string): void {
+    const c = this.cursors.get(file);
+    if (c === undefined) return;
+    try {
+      if (c.fd !== undefined) this.readToEnd(c.fd, c);
+    } catch {
+      // Nothing more can be had from it.
+    }
+    this.close(c);
+    this.cursors.delete(file);
+  }
+
+  // Cleared with the close: the number is soon reused for another file.
+  private close(c: Cursor): void {
+    if (c.fd === undefined) return;
+    closeSync(c.fd);
+    c.fd = undefined;
   }
 
   private sameTail(fd: number, c: Cursor): boolean {

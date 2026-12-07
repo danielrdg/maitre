@@ -153,6 +153,52 @@ for (const watch of [true, false]) {
     }
   });
 
+  test(`tail (${mode}): a rename-replace rotation loses no lines`, async () => {
+    const { state, dir, file } = setup();
+    const got: HookLine[] = [];
+    const tail = new EventTail(state, (l) => got.push(l), { pollMs: 50, watch });
+    tail.start();
+    try {
+      appendFileSync(file, line('r1', 'SessionStart'));
+      await waitFor(() => got.length === 1);
+      // No scan can run between these: the middle line is only ever in the renamed file.
+      appendFileSync(file, line('r1', 'UserPromptSubmit'));
+      renameSync(file, join(dir, 'events.jsonl.1'));
+      appendFileSync(file, line('r1', 'Stop'));
+      await waitFor(() => got.some((l) => l.event === 'Stop'));
+      await pause(150);
+      assert.deepEqual(
+        got.map((l) => l.event),
+        ['SessionStart', 'UserPromptSubmit', 'Stop'],
+      );
+    } finally {
+      tail.stop();
+    }
+  });
+
+  test(`tail (${mode}): lines of a renamed file are read before its successor exists`, async () => {
+    const { state, dir, file } = setup();
+    const got: HookLine[] = [];
+    const tail = new EventTail(state, (l) => got.push(l), { pollMs: 50, watch });
+    tail.start();
+    try {
+      appendFileSync(file, line('r1', 'SessionStart'));
+      await waitFor(() => got.length === 1);
+      appendFileSync(file, line('r1', 'Stop'));
+      renameSync(file, join(dir, 'events.jsonl.1'));
+      await waitFor(() => got.length === 2);
+      appendFileSync(file, line('r1', 'SessionEnd'));
+      await waitFor(() => got.length === 3);
+      await pause(150);
+      assert.deepEqual(
+        got.map((l) => l.event),
+        ['SessionStart', 'Stop', 'SessionEnd'],
+      );
+    } finally {
+      tail.stop();
+    }
+  });
+
   test(`tail (${mode}): unparsable and malformed lines are skipped`, async () => {
     const { state, file } = setup();
     const got: HookLine[] = [];

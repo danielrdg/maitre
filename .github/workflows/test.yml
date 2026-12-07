@@ -14,8 +14,12 @@ concurrency:
 
 jobs:
   test:
-    name: npm test
+    name: npm test ${{ matrix.n }}
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4, 5]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4

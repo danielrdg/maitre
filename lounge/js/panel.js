@@ -174,6 +174,13 @@ function usageFor(info, lang, now) {
   return { usageLabel: t('panel.inState', lang), usage: t('panel.minutes', lang, { minutes }) };
 }
 
+// The demo's boss is the house advisor; a live one is a room orchestrating its subagents.
+export function stateText(agent, lang) {
+  const n = agent.state === 'boss' && agent.info?.orchestrating;
+  if (n) return t(n === 1 ? 'state.orchestrating.one' : 'state.orchestrating.many', lang, { n });
+  return t(`state.${agent.state}`, lang);
+}
+
 export function panelModel(agent, lang = 'en', now = Date.now()) {
   const info = agent.info || {};
   const modelKey = MODEL[agent.look.model] && agent.look.model !== 'tux' ? agent.look.model : 'queued';
@@ -201,7 +208,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     model: t(`model.${modelKey}`, lang),
     modelColor: MODEL[modelKey][0],
     stateKey: agent.state,
-    state: t(parked ? 'state.parked' : `state.${agent.state}`, lang),
+    state: parked ? t('state.parked', lang) : stateText(agent, lang),
     task: info.task || '—',
     where: info.where || '—',
     steps: [...(info.steps || [])],

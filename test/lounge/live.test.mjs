@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { roomToAgents, diffRooms, lookFor, createLiveCast, LiveSource, createBell, titleFor, singleRoom } from '../../lounge/js/live.js';
 import { STATE_KEYS, t } from '../../lounge/js/i18n.js';
 import { MODEL } from '../../lounge/js/sprites.js';
-import { panelModel, renderPanel } from '../../lounge/js/panel.js';
+import { panelModel, renderPanel, stateText } from '../../lounge/js/panel.js';
 import { createWorld, stepWorld, makeRngs, STEP, demoActions } from '../../lounge/js/sim.js';
 import { createCast, SPOTS, stepAgents, rehome } from '../../lounge/js/agents.js';
 import { mulberry32 } from '../../lounge/js/rng.js';
@@ -857,7 +857,7 @@ test('in the building a room whose project arrives after its floor rides up to i
   assert.equal(a.place, 'floor:mobile');
 });
 
-test('in the building a room run by hand waits in the lobby, then plays cards on the scratch floor once the server places it', () => {
+test('in the building a room run by hand waits in the lobby, then takes the armchair on the scratch floor once the server places it', () => {
   const scratch = { project: 'scratch', floor: 2, theme: 'hall', locked: true };
   const { world, cast } = buildingWorld([{ project: 'webshop', floor: 1, theme: 'casino', locked: false }, scratch]);
   const subagents = [{ id: 's1', type: 'Explore', model: 'haiku' }];
@@ -870,8 +870,8 @@ test('in the building a room run by hand waits in the lobby, then plays cards on
   assert.equal(sub.dest, 'floor:scratch', 'the subagent goes up with it');
   walkOut(world);
   assert.equal(a.place, 'floor:scratch');
-  assert.equal(a.state, 'work');
-  assert.ok(SPOTS.work.some(([x, y]) => a.x === x && a.y === y), `at the card table, not at ${a.x},${a.y}`);
+  assert.equal(a.state, 'boss');
+  assert.deepEqual([a.x, a.y], SPOTS.boss[0]);
   assert.equal(sub.place, 'floor:scratch');
   assert.ok(SPOTS.slot.some(([x, y]) => sub.x === x && sub.y === y), 'its subagent pulls a slot lever');
 });
@@ -1045,4 +1045,76 @@ test("the demo's merge turns the whisky room's verifying job into a merged one",
   world.agents.push({ id: 'w', state: 'whisky', walking: false, x: 0, y: 0, spot: 0, path: [], info: { steps: [], pass: { state: 'verifying', round: 0, sha: 'abc' } } });
   demoActions(world, { later: () => {} }).merge(0);
   assert.equal(world.agents.at(-1).info.pass.state, 'merged');
+});
+
+// The orchestrator's armchair.
+const SUBS = [{ id: 's1', type: 'Explore', model: 'haiku' }, { id: 's2', type: 'Plan', model: 'opus' }];
+const boss = (id, over = {}) => room({ room: id, project: 'webshop', kind: 'code', subagents: SUBS, ...over });
+const building = () => {
+  const world = { agents: [], rng: mulberry32(1), floors: [{ project: 'webshop' }, { project: 'api' }] };
+  const cast = createLiveCast(world);
+  const states = () => Object.fromEntries(world.agents.filter(a => !a.id.includes('/')).map(a => [a.id, a.state]));
+  return { world, cast, states };
+};
+
+test('a working room with a subagent is the boss; without one it just works', () => {
+  assert.equal(roomToAgents(room({ subagents: SUBS })).main.state, 'boss');
+  assert.equal(roomToAgents(room()).main.state, 'work');
+  assert.equal('orchestrating' in roomToAgents(room()).main.info, false);
+});
+
+test('any other state wins over boss', () => {
+  for (const state of ['blocked', 'ready', 'queue', 'smoke', 'coffee', 'whisky', 'dance', 'exit']) {
+    assert.equal(roomToAgents(room({ state, subagents: SUBS })).main.state, state);
+  }
+  assert.equal(roomToAgents(room({ state: 'couch', subagents: SUBS })).main.state, 'sleep');
+});
+
+test('the boss takes the armchair and goes back to work when its last subagent ends', () => {
+  const { world, cast } = building();
+  cast.snapshot([boss('a')]);
+  const a = world.agents.find(x => x.id === 'a');
+  assert.deepEqual([a.state, a.x, a.y], ['boss', ...SPOTS.boss[0]]);
+  cast.room(boss('a', { subagents: [] }));
+  assert.equal(a.state, 'work');
+  assert.equal(a.walking, true);
+});
+
+test('one armchair per floor: the first orchestrator keeps it, the next gets it when it is free', () => {
+  const { cast, states } = building();
+  cast.snapshot([boss('a', { subagents: [] }), boss('b')]);
+  cast.room(boss('a'));
+  assert.deepEqual(states(), { a: 'work', b: 'boss' }, 'b started first, though a is listed first');
+  cast.snapshot([boss('a'), boss('b'), boss('c', { project: 'api' })]);
+  assert.deepEqual(states(), { a: 'work', b: 'boss', c: 'boss' }, 'each floor has its own');
+  const touched = cast.room(boss('b', { subagents: [] }));
+  assert.deepEqual(states(), { a: 'boss', b: 'work', c: 'boss' });
+  assert.ok(touched.some(x => x.id === 'a'), 'the promoted room is touched, so its panel redraws');
+});
+
+test('a blocked orchestrator lends the armchair and takes it back; a gone one frees it', () => {
+  const { world, cast, states } = building();
+  cast.snapshot([boss('a'), boss('b')]);
+  assert.deepEqual(states(), { a: 'boss', b: 'work' });
+  cast.room(boss('a', { state: 'blocked' }));
+  assert.deepEqual(states(), { a: 'blocked', b: 'boss' });
+  cast.room(boss('a'));
+  assert.deepEqual(states(), { a: 'boss', b: 'work' });
+  walkOut(world);
+  const a = world.agents.find(x => x.id === 'a');
+  assert.deepEqual([a.x, a.y], SPOTS.boss[0], 'back in the chair itself, not beside it');
+  cast.snapshot([boss('b')]);
+  assert.equal(states().b, 'boss');
+});
+
+test('a live boss says how many subagents it is orchestrating; the demo advisor keeps its text', () => {
+  const { world, cast } = building();
+  cast.snapshot([boss('a'), boss('c', { project: 'api', subagents: [SUBS[0], SUBS[0]] })]);
+  const [a, c] = ['a', 'c'].map(id => world.agents.find(x => x.id === id));
+  assert.equal(stateText(a, 'en'), 'Orchestrating 2 subagents');
+  assert.equal(stateText(a, 'pt-BR'), 'Orquestrando 2 subagentes');
+  assert.equal(stateText(c, 'en'), 'Orchestrating 1 subagent');
+  assert.equal(stateText(c, 'pt-BR'), 'Orquestrando 1 subagente');
+  assert.equal(panelModel(a, 'en').state, 'Orchestrating 2 subagents');
+  assert.equal(stateText({ state: 'boss', info: {} }, 'en'), 'House advisor');
 });

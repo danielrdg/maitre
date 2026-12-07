@@ -66,14 +66,19 @@ function clipWords(s: string, max: number): string {
   return `${(space > 0 ? head.slice(0, space) : head).trimEnd()}…`;
 }
 
+// A backtick fence longer than any run inside the text, so the text cannot close it.
+export function fenceFor(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((r) => r.length));
+  return '`'.repeat(Math.max(3, longest + 1));
+}
+
 export function buildRouterPrompt(request: string, projects: Project[], rooms: RouterRoom[], minutes: MinutesEntry[] = []): string {
   const clipped = request.length > MAX_REQUEST_CHARS ? `${request.slice(0, MAX_REQUEST_CHARS)}\n[truncated]` : request;
   const shown =
     minutes.length === 0
       ? clipped
       : [clipped, '', 'Recent minutes of closed rooms (room | project | closed | what was asked):', ...minutes.map((m) => `- ${m.room} | ${m.project ?? 'scratch'} | ${m.closed} | ${m.asked}`)].join('\n');
-  const longest = Math.max(0, ...(shown.match(/`+/g) ?? []).map((r) => r.length));
-  const fence = '`'.repeat(Math.max(3, longest + 1));
+  const fence = fenceFor(shown);
   const projectLines = projects.length === 0 ? ['(none)'] : projects.map((p) => `- ${p.name} — ${p.path}`);
   const roomLines =
     rooms.length === 0 ? ['(none)'] : rooms.map((r) => `- ${r.name} | ${r.project ?? 'scratch'} | ${r.state} | ${oneLine(r.task, MAX_TASK_CHARS)}`);

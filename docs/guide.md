@@ -39,6 +39,7 @@ maitre room wake <room>                  bring back a parked room (or one whose 
 maitre janitor [--dry-run]               run the janitor once now (--dry-run: only print what it would do)
 maitre stats [--days <n>]                the table in force, and how closed rooms turned out, per task type and model (default 90 days)
 maitre history import [--days <n>] [--dry-run] [--yes]   add your own Claude Code sessions to stats as context (one Haiku call per new session)
+maitre pass verify <pr-url>              verify one PR on the running product with a headless Opus verifier (merges nothing)
 maitre room open <name> [--project <p>] --model <m> --task <type> (--brief "<text>" | --brief-file <path>)
 maitre route <id> [<id>...] [--json]     what the reception runs: classify a request
 maitre dispatch <id>                     what the reception runs: open or feed the room

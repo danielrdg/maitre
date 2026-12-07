@@ -14,6 +14,8 @@ npm run demo    # opens the lounge with simulated agents
 
 Requirements: Node.js 20 or newer, on Linux.
 
+`package.json` has `overrides` for two packages that only come in through the dev dependency `puppeteer-core`: `basic-ftp` (via `get-uri`) and `zod` (via `chromium-bidi`). The versions those parents ask for have high-severity `npm audit` advisories, so the overrides force fixed releases, a major version above the requested range. Drop an override once `puppeteer-core` pulls a fixed version by itself.
+
 ## Ground rules
 
 - **Everything in English:** code, comments, commit messages, docs and CLI output. The lounge's interface strings live in `lounge/js/i18n.js`; any new string needs both `en` and `pt-BR`.

@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 import { DEMO_CAST } from './demo.js';
 import { FLOOR, LOBBY } from './places.js';
 import { viewOf } from './building.js';
@@ -347,8 +348,9 @@ export function addAgent(agents, { id, state, look, info, label, stacks }, rng =
   return a;
 }
 
-export function createCast({ rng = Math.random, entries = DEMO_CAST } = {}) {
+export function createCast({ rng = Math.random, entries = DEMO_CAST, lang = 'en' } = {}) {
   const agents = [];
-  for (const [id, state, look, info, label] of entries) addAgent(agents, { id, state, look, info, label }, rng);
+  // t() hands back any step that is not a key as it is.
+  for (const [id, state, look, info, label] of entries) addAgent(agents, { id, state, look, info: { ...info, steps: info.steps.map(s => t(s, lang)) }, label }, rng);
   return agents;
 }

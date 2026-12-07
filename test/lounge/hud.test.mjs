@@ -187,3 +187,17 @@ test('the two name tags at the lobby bell are staggered; the single room keeps i
   assert.equal(tagRise({ state: 'smoke', spot: 0 }, true), 8, 'the terrace keeps its stagger');
   assert.equal(tagRise({ state: 'work', spot: 1 }, false), 9);
 });
+
+test('the stage background is #140b08 and the legend swatch outline reads on the panel (#6)', () => {
+  const css = readFileSync(new URL('../../lounge/style.css', import.meta.url), 'utf8');
+  const pick = re => css.match(re)[1];
+  const lum = hex => hex.match(/\w\w/g)
+    .map(h => parseInt(h, 16) / 255)
+    .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  assert.equal(pick(/^\.stage \{[^}]*background: (#\w+)/m), '#140b08');
+  const panel = lum(pick(/^\.panel \{[^}]*background: (#\w{6})/m));
+  const outline = lum(pick(/^\.panel\.help \.sw \{[^}]*outline: 1px solid (#\w{6})/m));
+  const ratio = (outline + 0.05) / (panel + 0.05);
+  assert.ok(ratio >= 3, `swatch outline contrast ${ratio.toFixed(2)}:1`);
+});

@@ -17,7 +17,7 @@ body { margin: 0; overflow: hidden; display: grid; place-items: center; backgrou
 
 /* The stage keeps 16:9 and fills the window. Overlays are sized in --px:
    one pixel of the original 1150 px wide stage. */
-.stage { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; overflow: hidden; background: #000;
+.stage { position: relative; width: min(100vw, calc(100vh * 16 / 9)); aspect-ratio: 16 / 9; overflow: hidden; background: #140b08;
          user-select: none; container-type: inline-size; }
 .stage > * { --px: calc(100cqw / 1150); }
 .stage canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
@@ -156,7 +156,7 @@ body { margin: 0; overflow: hidden; display: grid; place-items: center; backgrou
 .panel.help { z-index: 5; right: auto; left: 50%; top: 50%; transform: translate(-50%, -50%); width: calc(520 * var(--px)); }
 .panel.help .legend { display: flex; flex-wrap: wrap; gap: calc(8 * var(--px)) calc(16 * var(--px)); margin: calc(10 * var(--px)) 0; }
 .panel.help .item { display: inline-flex; align-items: center; gap: calc(6 * var(--px)); white-space: nowrap; }
-.panel.help .sw { display: inline-block; width: calc(12 * var(--px)); height: calc(12 * var(--px)); min-width: 8px; min-height: 8px; border: 2px solid var(--ink); outline: 1px solid #6b5a4a; }
+.panel.help .sw { display: inline-block; width: calc(12 * var(--px)); height: calc(12 * var(--px)); min-width: 8px; min-height: 8px; border: 2px solid var(--ink); outline: 1px solid #c9b48a; }
 .panel.help .hintline { color: #ffd45c; font-size: max(10px, calc(12 * var(--px))); border-top: 2px solid #3a160f; padding-top: calc(8 * var(--px)); }
 
 /* Live reception: the maître's text box by the desk and his balloons. */

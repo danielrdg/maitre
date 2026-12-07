@@ -1,7 +1,7 @@
 import { W, H } from './scene-static.js';
 import { THEMES, lantern, stringLightsOn } from './themes.js';
 import { buildSprite } from './sprites.js';
-import { poseFor, npcPose } from './agents.js';
+import { poseFor, npcPose, calls } from './agents.js';
 import { spriteOn, drawBadge, anc, liftDoors, isDim } from './scene.js';
 import { facadeLayout } from './building.js';
 import { emitSmoke, drawParticles } from './particles.js';
@@ -203,7 +203,7 @@ export function drawFacade(ctx, bg, s) {
   const blinkOn = (t % .9) < .6;
   const blocked = agents.filter(a => a.state === 'blocked');
   const projectOf = a => a.info?.project;
-  const alertOn = new Set(blocked.map(projectOf));
+  const alertOn = new Set(agents.filter(calls).map(projectOf));
   const onFloor = p => agents.filter(a => a.place === `floor:${p}`);
   const sprite = a => buildSprite(a.look, poseFor(a, t).pose, makeCanvas);
 

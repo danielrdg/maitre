@@ -221,6 +221,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     } : {}),
     ...waitLine(agent, info, lang),
     ...noticeFor(info, lang),
+    ...passLine(info.pass, lang),
     block,
   };
 }
@@ -230,6 +231,13 @@ function noticeFor(info, lang) {
   const n = info.live ? info.notice : undefined;
   if (!n || typeof n.text !== 'string') return {};
   return { notice: { label: t(`notice.${n.kind}`, lang), text: n.text, ...(typeof n.url === 'string' && PR_LINK.test(n.url) ? { url: n.url } : {}) } };
+}
+
+// Where the pass is with the room's PR.
+function passLine(p, lang) {
+  if (!p) return {};
+  const vars = { n: p.round, max: p.maxRounds ?? '?', reason: p.reason || '—' };
+  return { pass: `${t(`pass.${p.state}`, lang, vars)} · ${p.sha}` };
 }
 
 // Why a live room is on the sidewalk or the couch.
@@ -431,6 +439,7 @@ export function renderPanel(root, model, onAnswer, {
   }
   if (model.wait) root.append(el(doc, 'div', 'wait', model.wait));
   if (model.notice) root.append(el(doc, 'div', 'lbl', t('panel.notice', lang)), noticeBox(doc, lang, model.notice));
+  if (model.pass) root.append(el(doc, 'div', 'lbl', t('panel.pass', lang)), el(doc, 'div', 'val', model.pass));
   root.append(
     el(doc, 'div', 'lbl', t('panel.doing', lang)), el(doc, 'div', 'val', model.task),
     el(doc, 'div', 'lbl', t('panel.where', lang)), el(doc, 'div', 'val', model.where),

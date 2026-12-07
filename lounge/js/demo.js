@@ -32,7 +32,7 @@ export const DEMO_CAST = [
   ['refactor-auth', 'work', L('sonnet', 4, 4, 'bun', 'shirt', { glasses: true }),
     I('Split social login from password login', 'mobile · refactor/auth', ['Mapped 14 uses of AuthService', 'Extracted SocialLoginService', 'Fixing the broken tests (3 of 9)'], 27, '120k', { project: 'mobile' })],
   ['e2e-tests', 'work', L('sonnet', 3, 0, 'short', 'shirt', { accent: '#f0c050' }),
-    I('Cover the checkout flow with an end-to-end test', 'webshop · test/checkout-e2e', ['Started the local environment', 'Recorded the happy path', 'Writing the declined-card case'], 19, '64k', { project: 'webshop' })],
+    I('Cover the checkout flow with an end-to-end test', 'webshop · test/checkout-e2e', ['Started the local environment', 'Recorded the happy path', 'Writing the declined-card case'], 19, '64k', { project: 'webshop', pass: { state: 'issues', round: 1, maxRounds: 2, sha: '4be19ac' } })],
   ['nf-bug-haiku', 'slot', L('haiku', 1, 2, 'short', 'shirt'),
     I('Subagent of room nf-bug: read and summarize files', 'api', ['Reading 12 files from the invoice module', 'Summary goes to room nf-bug'], 2, '18k', { project: 'api' }), 'haiku'],
   ['api-pix-haiku', 'slot', L('haiku', 4, 5, 'bob', 'dress'),
@@ -40,13 +40,13 @@ export const DEMO_CAST = [
   ['new-room', 'coffee', L('sonnet', 1, 1, 'short', 'jacket', { tie: '#1f6b45' }),
     I('Find out why the app starts slowly', 'mobile', ['Got the request from reception', 'Drafting the plan: measure before changing anything'], 2, '11k', { project: 'mobile' })],
   ['pr-checkout', 'whisky', L('opus', 0, 6, 'long', 'dress'),
-    I('New one-page checkout', 'webshop · feat/checkout-1p', ['Opened the PR', 'CI green, 2 approvals', 'Waiting for merge'], 96, '410k', { project: 'webshop' })],
+    I('New one-page checkout', 'webshop · feat/checkout-1p', ['Opened the PR', 'CI green, 2 approvals', 'Waiting for merge'], 96, '410k', { project: 'webshop', pass: { state: 'verifying', round: 0, sha: '9f2c1d7' } })],
   ['weekly-digest', 'ready', L('sonnet', 3, 6, 'bob', 'dress'),
     I('Summarize the week of merged changes', 'docs · chore/weekly-digest', ['Collected 23 merged changes', 'Wrote the digest draft', 'Last message: "The draft is in docs/digest.md. Want me to open a PR?"'], 14, '42k', { project: 'docs' })],
   ['ci-pipeline', 'smoke', L('sonnet', 1, 0, 'short', 'jacket'),
     I('Speed up the CI pipeline', 'api · ci/gradle-cache', ['Turned on the Gradle cache', 'Triggered CI to measure', 'Waiting for CI to finish (~8 min)'], 41, '88k', { project: 'api' })],
   ['pr-login', 'smoke', L('opus', 3, 5, 'bob', 'qipao'),
-    I('New login screen', 'webshop · feat/login', ['Opened the PR', 'Waiting for the review bot'], 63, '201k', { project: 'webshop' })],
+    I('New login screen', 'webshop · feat/login', ['Opened the PR', 'Waiting for the review bot'], 63, '201k', { project: 'webshop', pass: { state: 'held', round: 0, sha: 'c07a3e5', reason: 'hold-paths: .claude/settings.json is on a hold path' } })],
   ['db-migration', 'blocked', L('opus', 2, 1, 'short', 'shirt', { glasses: true }),
     I('Migrate the customers table to the new schema', 'api · chore/customers-migration', ['Wrote the migration', 'Ran it on a local copy: ok', 'Stopped before running it on staging'], 22, '97k', {
       project: 'api',
@@ -64,7 +64,7 @@ export const DEMO_CAST = [
   ['fable', 'boss', L('fable', 0, 3, 'short', 'jacket', { beard: true, accent: '#efe6d6', tie: '#7a1c16' }),
     I('Advisor: any room consults it before a big decision', 'all rooms', ['Answered 6 consultations today', 'Now with explore-bi'], 0, '—', { project: 'webshop' })],
   ['docs-site', 'dance', L('sonnet', 4, 4, 'long', 'dress'),
-    I('New documentation site', 'docs · feat/site', ['PR merged 2 min ago', 'Leaving soon (nothing pending)'], 120, '330k', { project: 'docs' })],
+    I('New documentation site', 'docs · feat/site', ['PR merged 2 min ago', 'Leaving soon (nothing pending)'], 120, '330k', { project: 'docs', pass: { state: 'merged', round: 0, sha: '1d8e6b2' } })],
 ];
 
 export const BLOCKS = [

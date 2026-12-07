@@ -72,6 +72,9 @@ export function takeSpot(agents, agent, state) {
   return [agent.tx, y0];
 }
 
+// Whether a figure calls for the owner: a blocked room, or one whose PR the pass holds.
+export const calls = a => a.state === 'blocked' || (a.state !== 'exit' && a.info?.pass?.state === 'held');
+
 // A blocked agent goes back to the table, or waits at the bar when every seat is taken.
 // In the building, the table is on its own floor.
 export function stateAfterAnswer(agents, agent, floors) {

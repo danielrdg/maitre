@@ -5,7 +5,7 @@ import { renderFrame, portrait, doorOpen } from './scene.js';
 import { buildFacade, drawFacade } from './scene-facade.js';
 import { buildLobby, drawLobby } from './scene-lobby.js';
 import { THEMES, themeOf } from './themes.js';
-import { go, rehome, stateAfterAnswer, STACK_DX } from './agents.js';
+import { go, rehome, stateAfterAnswer, STACK_DX, calls } from './agents.js';
 import { startSpin, isSpinning } from './slots.js';
 import { createSfx } from './sfx.js';
 import { panelModel, renderPanel, musicMenuModel, renderMusicMenu, appendMarked } from './panel.js';
@@ -13,8 +13,8 @@ import { MusicController } from './music.js';
 import { hudModel, renderHud, renderHelp, viewsModel, renderViews, chipModel, chipText, themeButtonModel, tagRise } from './hud.js';
 import { STEPS, demoFloors } from './demo.js';
 import { FLOOR, LOBBY } from './places.js';
-import { defaultView } from './building.js';
-import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs, canvasClicked, roofScroll } from './views.js';
+import { defaultView, viewOf } from './building.js';
+import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs, canvasClicked, roofScroll, keyOfView } from './views.js';
 import { STEP, makeRngs, createWorld, stepWorld, ringNow, demoActions, onScreen } from './sim.js';
 import { createLiveCast, createBell, titleFor, LiveSource, singleRoom } from './live.js';
 import { receptionSession, openTerminal, openSession, wakeRoom, sendAnswer, sendSessionAnswer, answerTimeout, sendMessage, sendSessionMessage, fetchConversation, fetchSessionConversation, oneWakeAtATime, loungePlacement } from './reception.js';
@@ -107,7 +107,7 @@ export function boot(doc = document) {
       if (!on.has(a)) { el.className = 'tag hide'; continue; }
       if (a.state === 'queue' && !a.walking) { el.className = 'tag hide'; q++; continue; }
       if (!showNames || a.state === 'exit') { el.className = 'tag hide'; continue; }
-      const alert = a.state === 'blocked' && !a.walking;
+      const alert = calls(a) && !a.walking;
       const name = withProject && a.info?.project && (a.state === 'blocked' || a.state === 'smoke') ? `${a.label} · ${a.info.project}` : a.label;
       el.className = 'tag' + (alert ? ' alert' : a.state === 'boss' ? ' gold' : '');
       el.textContent = alert ? tr('tag.needsYou', { name }) : name;
@@ -255,7 +255,7 @@ export function boot(doc = document) {
     for (const { key, button } of viewEls.lift) button.addEventListener('click', () => { arm(); sfx.pop(); rideTo(key); });
   }
 
-  // The chip: a room needs you. Clicking it rides to the lobby and opens that room's panel.
+  // The chip: a room needs you. Clicking it rides to its figure (a blocked one is in the lobby) and opens its panel.
   let chipFor = null;
   function updateChip(tNow) {
     const m = building ? chipModel(agents) : null;
@@ -275,8 +275,9 @@ export function boot(doc = document) {
     const a = chipFor;
     if (!a) return;
     sfx.pop();
-    if (nav.view.view === 'lobby') openPanel(a);
-    else rideTo('lobby', () => { if (agents.includes(a)) openPanel(a); });
+    const key = keyOfView(nav, viewOf(a, floors)) ?? 'lobby';
+    if (nav.view.view === 'classic' || keyOfView(nav) === key) openPanel(a);
+    else rideTo(key, () => { if (agents.includes(a)) openPanel(a); });
   });
 
   const openAt = (key, tNow) => {
@@ -443,7 +444,7 @@ export function boot(doc = document) {
     music.onGesture();
     if (!sfx.arm()) return false;
     hint.style.display = 'none';
-    if (agents.some(a => a.state === 'blocked')) ringNow(world, nowSec(), sfx);
+    if (agents.some(calls)) ringNow(world, nowSec(), sfx);
     return true;
   }
 

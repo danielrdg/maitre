@@ -119,6 +119,8 @@ export interface RoomState {
   parked?: true;
   // A room maître opened, still open: only such a room is answered or written to from the lounge.
   registered?: true;
+  // The pass job of this opening's PR (state/pass); `maxRounds` only in `issues`, `reason` only in `held`.
+  pass?: { state: 'queued' | 'verifying' | 'issues' | 'ready' | 'merging' | 'merged' | 'held'; round: number; sha: string; maxRounds?: number; reason?: string };
   // Set on another Claude session's figure: the room whose marker it inherited (see RoomSessions).
   guestOf?: string;
   // Set by LiveSessions on a session's figure (never a room's).

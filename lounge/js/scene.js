@@ -1,6 +1,6 @@
 import { W, H, SLOT_X } from './scene-static.js';
 import { buildSprite } from './sprites.js';
-import { poseFor, npcPose } from './agents.js';
+import { poseFor, npcPose, calls } from './agents.js';
 import { FLOOR } from './places.js';
 import { THEMES, CASINO_SLOT_X, lantern, drawCeiling, drawWallFx, drawSignature, signatureY, themeGlows } from './themes.js';
 import { emitSmoke, drawParticles, drawHaze, drawFireworks } from './particles.js';
@@ -91,6 +91,10 @@ function drawBubble(o, kind) {
   if (kind === 'notice') {
     R(bx + 1, by + 1, 7, 8, '#ff9a3c'); R(bx + 1, by + 1, 7, 1, '#ffc27a');
     R(bx + 2, by + 5, 1, 1, '#ffffff'); R(bx + 4, by + 5, 1, 1, '#ffffff'); R(bx + 6, by + 5, 1, 1, '#ffffff');
+  } else if (kind === 'magnify') {
+    R(bx + 1, by + 1, 7, 8, '#f7e7c6');
+    R(bx + 3, by + 2, 2, 1, '#2a4a7a'); R(bx + 3, by + 5, 2, 1, '#2a4a7a'); R(bx + 2, by + 3, 1, 2, '#2a4a7a'); R(bx + 5, by + 3, 1, 2, '#2a4a7a');
+    R(bx + 3, by + 3, 2, 2, '#9fd4ff'); R(bx + 5, by + 6, 1, 1, '#2a4a7a'); R(bx + 6, by + 7, 1, 1, '#2a4a7a');
   } else if (kind === 'alert') {
     R(bx + 1, by + 1, 7, 8, '#ffffff'); R(bx + 4, by + 2, 1, 4, '#d61f1f'); R(bx + 4, by + 7, 1, 1, '#d61f1f');
   } else {
@@ -100,11 +104,15 @@ function drawBubble(o, kind) {
   }
 }
 
-// The balloon over an agent: a blocked one blinks its alert, a PR notice is orange (over a ready room's
-// check too: a failed CI matters more), a ready one shows its check. Walkers show none.
+// The balloon over an agent: a blocked one, or one whose PR the pass holds, blinks its alert; the pass shows a
+// magnifier while verifying and a check once merged; a PR notice is orange (over a ready room's check too: a
+// failed CI matters more); a ready one shows its check. Walkers show none.
 export function badgeFor(a, t) {
   if (a.walking) return null;
-  if (a.state === 'blocked') return (t % .9) < .6 ? 'alert' : null;
+  if (calls(a)) return (t % .9) < .6 ? 'alert' : null;
+  const pass = a.state === 'exit' ? undefined : a.info?.pass?.state;
+  if (pass === 'verifying') return 'magnify';
+  if (pass === 'merged') return 'check';
   if (a.info?.notice) return 'notice';
   return a.state === 'ready' ? 'check' : null;
 }
@@ -231,7 +239,7 @@ export function renderFrame(ctx, bg, world, t, th = THEMES.hall, floor = null) {
   for (let i = 0; i < 3; i++) { const an = t * .8 + i * 2.1, tx = 400 + Math.cos(an) * 55, ty = 296 + Math.sin(an * 1.4) * 14;
     const cols = th.dots.map(c => `rgba(${c},.16)`);
     g.fillStyle = cols[i]; g.beginPath(); g.moveTo(400 - 2, 80); g.lineTo(400 + 2, 80); g.lineTo(tx + 18, ty); g.lineTo(tx - 18, ty); g.closePath(); g.fill(); glow(tx, ty, 18, cols[i]); }
-  if ((t % .9) < .6) agents.filter(a => a.state === 'blocked' && !a.walking).forEach(a => glow(a.x, a.y - 30, 18, 'rgba(255,40,40,.35)'));
+  if ((t % .9) < .6) agents.filter(a => calls(a) && !a.walking).forEach(a => glow(a.x, a.y - 30, 18, 'rgba(255,40,40,.35)'));
   if (fireworksUntil > t && onScreen(world, world.fireworksAt)) glow(551, 70, 50, 'rgba(255,200,140,.12)');
   g.globalCompositeOperation = 'source-over';
   vignette(W, H);

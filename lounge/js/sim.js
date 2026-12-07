@@ -1,6 +1,6 @@
 import { mulberry32 } from './rng.js';
 import { SLOT_X } from './scene-static.js';
-import { createCast, addAgent, stepAgents, go, walkIn, seat } from './agents.js';
+import { createCast, addAgent, stepAgents, go, walkIn, seat, calls } from './agents.js';
 import { createSlot, stepSlot, maybeAutoSpin, isSpinning } from './slots.js';
 import { createParticles, stepParticles, emitFirework } from './particles.js';
 import { DingScheduler } from './timing.js';
@@ -67,7 +67,7 @@ export function stepWorld(world, dt, tNow, hooks = {}) {
       world.particles.parts.push({ k: 'card', x0: a.x, y0: a.y - 14, x1: 176 + fxRng() * 118, y1: 226 + fxRng() * 4, x: a.x, y: a.y - 14, life: 0, max: 99 });
     }
   }
-  const blocked = agents.filter(a => a.state === 'blocked' && !a.walking).length;
+  const blocked = agents.filter(a => calls(a) && !a.walking).length;
   if (world.ding.shouldRing(tNow, blocked)) { world.ringUntil = tNow + 1; sfx.ding(); }
   if (world.fireworksUntil > tNow && onScreen(world, world.fireworksAt) && fxRng() < 0.07) { emitFirework(world.particles); sfx.noise(0.2, 0.04); }
   // Every floor shows the same two machines: a spin started on one floor ends when the user leaves it,
@@ -114,6 +114,7 @@ export function demoActions(world, hooks = {}) {
       sfx.fanfare(); hooks.popup?.(400, 120, 'pop.merge', false, place);
       if (w) {
         w.info.steps = [...(w.info.steps || []), STEPS.merged];
+        if (w.info.pass) w.info.pass = { ...w.info.pass, state: 'merged' };
         go(world, w, 'dance', ag => later(() => go(world, ag, 'exit'), 9));
       }
       const old = agents.find(a => a.state === 'dance' && a !== w && !a.walking);

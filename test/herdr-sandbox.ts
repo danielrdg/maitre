@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -64,7 +64,10 @@ export function herdrSandbox(): HerdrSandbox {
         ? readFileSync(log, 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => (JSON.parse(l) as string[]).slice(2))
         : [],
     state: () => (existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : { next: 1, workspaces: {}, panes: {} }),
-    setState: (s) => writeFileSync(stateFile, JSON.stringify(s)),
+    setState: (s) => {
+      writeFileSync(`${stateFile}.tmp`, JSON.stringify(s));
+      renameSync(`${stateFile}.tmp`, stateFile);
+    },
     restore: () => {
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);

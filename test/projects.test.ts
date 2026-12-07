@@ -237,6 +237,10 @@ test('settings: defaults with no config', () => {
       autoWake: false,
       danceMs: 3 * 60_000,
       pollMs: 2 * 60_000,
+      verifiers: 1,
+      tellMs: 30 * 60_000,
+      gateWaitMs: 60 * 60_000,
+      minFreeGb: 15,
       warnings: [],
     });
   });
@@ -253,8 +257,20 @@ test('settings: valid values are used', () => {
       autoWake: false,
       danceMs: 3 * 60_000,
       pollMs: 2 * 60_000,
+      verifiers: 1,
+      tellMs: 30 * 60_000,
+      gateWaitMs: 60 * 60_000,
+      minFreeGb: 15,
       warnings: [],
     });
+  });
+});
+
+test('settings: pass.verifiers is used', () => {
+  withConfig({ roots: [], projects: {}, pass: { verifiers: 3 } }, (env) => assert.equal(settings(env).verifiers, 3));
+  withConfig({ roots: [], projects: {}, pass: { tellMinutes: 5, gateWaitMinutes: 10, minFreeGb: 0 } }, (env) => {
+    const s = settings(env);
+    assert.deepEqual([s.tellMs, s.gateWaitMs, s.minFreeGb], [300_000, 600_000, 0]);
   });
 });
 
@@ -285,6 +301,11 @@ test('settings: each invalid value falls back to its default with one warning', 
     ['pr.danceMinutes', -3],
     ['pr.pollMinutes', 0],
     ['pr.pollMinutes', null],
+    ['pass.verifiers', 0],
+    ['pass.verifiers', 1.5],
+    ['pass.tellMinutes', 0],
+    ['pass.gateWaitMinutes', 'x'],
+    ['pass.minFreeGb', -1],
   ];
   for (const [key, value] of bad) {
     const raw: Record<string, unknown> = { roots: [], projects: {} };
@@ -298,7 +319,7 @@ test('settings: each invalid value falls back to its default with one warning', 
       assert.deepEqual({ ...s, warnings: [] }, { ...settings({ MAITRE_HOME: env.MAITRE_HOME + '-none' }), warnings: [], vault: s.vault });
     });
   }
-  for (const section of ['janitor', 'seat', 'pr']) {
+  for (const section of ['janitor', 'seat', 'pr', 'pass']) {
     withConfig({ roots: [], projects: {}, [section]: 'x' }, (env) => assert.equal(settings(env).warnings.length, 1, section));
   }
 });
@@ -306,7 +327,7 @@ test('settings: each invalid value falls back to its default with one warning', 
 test('config keeps capacity, janitor, vault and lang through a load and save', () => {
   withTmp((dir) => {
     const env = { MAITRE_HOME: join(dir, 'home') };
-    const cfg = { roots: ['/x'], projects: {}, lang: 'pt-BR' as const, capacity: 3, janitor: { idleHours: 2, intervalMinutes: 10 }, vault: '/v', seat: { releaseMinutes: 15 }, pr: { autoWake: true, danceMinutes: 1, pollMinutes: 5 } };
+    const cfg = { roots: ['/x'], projects: {}, lang: 'pt-BR' as const, capacity: 3, janitor: { idleHours: 2, intervalMinutes: 10 }, vault: '/v', seat: { releaseMinutes: 15 }, pr: { autoWake: true, danceMinutes: 1, pollMinutes: 5 }, pass: { verifiers: 2 } };
     saveConfig(cfg, env);
     assert.deepEqual(loadConfig(env), cfg);
     saveConfig({ ...loadConfig(env), roots: ['/y'] }, env);

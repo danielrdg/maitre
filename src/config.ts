@@ -10,12 +10,18 @@ export function isThemeId(x: unknown): x is ThemeId {
   return typeof x === 'string' && (THEME_IDS as readonly string[]).includes(x);
 }
 
-// The pass: `skill` is the project's verify skill, relative to the repository root. `enabled` and `autoMerge` are not read yet.
+// The pass: `skill` is the project's verify skill, relative to the repository root. passSettings() validates the rest.
 export interface PassConfig {
   skill?: string;
   verifyMinutes?: number;
   enabled?: boolean;
   autoMerge?: boolean;
+  maxRounds?: number;
+  holdPaths?: string[];
+  // Run in the verifier's worktree with the run folder as its argument, whenever a run ends.
+  cleanup?: string;
+  // Added to the verifier's environment.
+  env?: Record<string, string>;
 }
 
 export interface ProjectOverride {
@@ -36,10 +42,12 @@ export interface MaitreConfig {
   vault?: string;
   seat?: { releaseMinutes?: number };
   pr?: { autoWake?: boolean; danceMinutes?: number; pollMinutes?: number };
+  // A cap on verifier runs at once, across all projects.
+  pass?: { verifiers?: number; tellMinutes?: number; gateWaitMinutes?: number; minFreeGb?: number };
   [key: string]: unknown;
 }
 
-const KNOWN_KEYS = new Set(['roots', 'projects', 'lang', 'capacity', 'janitor', 'vault', 'seat', 'pr']);
+const KNOWN_KEYS = new Set(['roots', 'projects', 'lang', 'capacity', 'janitor', 'vault', 'seat', 'pr', 'pass']);
 
 export interface Settings {
   capacity: number;
@@ -50,6 +58,10 @@ export interface Settings {
   autoWake: boolean;
   danceMs: number;
   pollMs: number;
+  verifiers: number;
+  tellMs: number;
+  gateWaitMs: number;
+  minFreeGb: number;
   warnings: string[];
 }
 
@@ -87,6 +99,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MaitreConfig {
   if (raw?.vault !== undefined) cfg.vault = raw.vault;
   if (raw?.seat !== undefined) cfg.seat = raw.seat;
   if (raw?.pr !== undefined) cfg.pr = raw.pr;
+  if (raw?.pass !== undefined) cfg.pass = raw.pass;
   return cfg;
 }
 
@@ -94,7 +107,7 @@ const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 
 // What each setting is when config.json leaves it out (or cannot be read, for callers that go on without it).
-export const DEFAULTS = { capacity: 6, idleHours: 4, intervalMinutes: 5, releaseMinutes: 30, danceMinutes: 3, pollMinutes: 2 } as const;
+export const DEFAULTS = { capacity: 6, idleHours: 4, intervalMinutes: 5, releaseMinutes: 30, danceMinutes: 3, pollMinutes: 2, verifiers: 1, maxRounds: 2, tellMinutes: 30, gateWaitMinutes: 60, minFreeGb: 15 } as const;
 
 export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
   const cfg = loadConfig(env);
@@ -108,7 +121,7 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
   const positive = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x > 0;
   const janitor = cfg.janitor !== null && typeof cfg.janitor === 'object' && !Array.isArray(cfg.janitor) ? cfg.janitor : {};
   if (cfg.janitor !== undefined && janitor !== cfg.janitor) warnings.push('config: janitor must be an object; using the defaults');
-  const section = (name: 'seat' | 'pr', v: unknown): Record<string, unknown> => {
+  const section = (name: 'seat' | 'pr' | 'pass', v: unknown): Record<string, unknown> => {
     if (v === undefined) return {};
     if (v !== null && typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>;
     warnings.push(`config: ${name} must be an object; using the defaults`);
@@ -116,6 +129,7 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
   };
   const seat = section('seat', cfg.seat);
   const pr = section('pr', cfg.pr);
+  const pass = section('pass', cfg.pass);
   const capacity = pick('capacity', cfg.capacity, (x): x is number => Number.isInteger(x) && (x as number) >= 1, DEFAULTS.capacity, 'an integer of at least 1');
   const idleHours = pick('janitor.idleHours', janitor.idleHours, positive, DEFAULTS.idleHours, 'a number above 0');
   const intervalMinutes = pick('janitor.intervalMinutes', janitor.intervalMinutes, positive, DEFAULTS.intervalMinutes, 'a number above 0');
@@ -124,6 +138,10 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
   const autoWake = pick('pr.autoWake', pr.autoWake, (x): x is boolean => typeof x === 'boolean', false, 'true or false');
   const danceMinutes = pick('pr.danceMinutes', pr.danceMinutes, positive, DEFAULTS.danceMinutes, 'a number above 0');
   const pollMinutes = pick('pr.pollMinutes', pr.pollMinutes, positive, DEFAULTS.pollMinutes, 'a number above 0');
+  const verifiers = pick('pass.verifiers', pass.verifiers, (x): x is number => Number.isInteger(x) && (x as number) >= 1, DEFAULTS.verifiers, 'an integer of at least 1');
+  const tellMinutes = pick('pass.tellMinutes', pass.tellMinutes, positive, DEFAULTS.tellMinutes, 'a number above 0');
+  const gateWaitMinutes = pick('pass.gateWaitMinutes', pass.gateWaitMinutes, positive, DEFAULTS.gateWaitMinutes, 'a number above 0');
+  const minFreeGb = pick('pass.minFreeGb', pass.minFreeGb, (x): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0, DEFAULTS.minFreeGb, 'a number of at least 0');
   return {
     capacity,
     idleMs: idleHours * HOUR_MS,
@@ -133,6 +151,10 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
     autoWake,
     danceMs: danceMinutes * MINUTE_MS,
     pollMs: pollMinutes * MINUTE_MS,
+    verifiers,
+    tellMs: tellMinutes * MINUTE_MS,
+    gateWaitMs: gateWaitMinutes * MINUTE_MS,
+    minFreeGb,
     warnings,
   };
 }
@@ -152,4 +174,38 @@ export function themeOverrides(cfg: MaitreConfig): { themes: Map<string, ThemeId
     else warnings.push(`config: projects.${name}.theme must be one of ${THEME_IDS.join(', ')}; ignoring it`);
   }
   return { themes, warnings };
+}
+
+export interface PassSettings {
+  enabled: boolean;
+  autoMerge: boolean;
+  maxRounds: number;
+  holdPaths: string[];
+}
+
+// projects.<name>.pass, validated: a wrong value is told and its default used.
+export function passSettings(cfg: MaitreConfig, project: string): { pass: PassSettings; warnings: string[] } {
+  const warnings: string[] = [];
+  const o = Object.hasOwn(cfg.projects, project) ? (cfg.projects[project] as unknown) : undefined;
+  const raw: unknown = typeof o === 'object' && o !== null && !Array.isArray(o) ? (o as ProjectOverride).pass : undefined;
+  let p: Record<string, unknown> = {};
+  if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) p = raw as Record<string, unknown>;
+  else if (raw !== undefined) warnings.push(`config: projects.${project}.pass must be an object; using the defaults`);
+  const pick = <T>(name: string, ok: (x: unknown) => boolean, fallback: T, want: string): T => {
+    const v = p[name];
+    if (v === undefined) return fallback;
+    if (ok(v)) return v as T;
+    warnings.push(`config: projects.${project}.pass.${name} must be ${want}; using ${JSON.stringify(fallback)}`);
+    return fallback;
+  };
+  const bool = (x: unknown) => typeof x === 'boolean';
+  return {
+    pass: {
+      enabled: pick('enabled', bool, false, 'true or false'),
+      autoMerge: pick('autoMerge', bool, false, 'true or false'),
+      maxRounds: pick('maxRounds', (x) => Number.isInteger(x) && (x as number) >= 0, DEFAULTS.maxRounds as number, 'an integer of at least 0'),
+      holdPaths: pick<string[]>('holdPaths', (x) => Array.isArray(x) && x.every((g) => typeof g === 'string' && g !== ''), [], 'a list of globs'),
+    },
+    warnings,
+  };
 }

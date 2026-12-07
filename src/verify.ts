@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { loadConfig, writeJsonAtomic } from './config.js';
+import { processStart } from './closing.js';
 import { cleanEnv } from './env.js';
 import { maitreHome, roomDir } from './paths.js';
 import { readIndex, type Project } from './projects.js';
@@ -264,7 +265,7 @@ interface Ran {
   stderr: string;
 }
 
-function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number }): Promise<Ran> {
+function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal }): Promise<Ran> {
   return new Promise((done) => {
     const child = execFile(cmd, args, { ...opts, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
       if (err === null) return done({ stdout, stderr, code: 0, killed: false });
@@ -335,6 +336,37 @@ export interface VerifyResult {
 
 export interface VerifyDeps {
   run?: typeof run;
+  // Aborting kills the running command (`claude` itself, not what it started) and makes runVerify throw.
+  signal?: AbortSignal;
+}
+
+export class VerifyCancelled extends Error {
+  constructor() {
+    super('the verification was cancelled');
+  }
+}
+
+// Another process is verifying the same PR at the same SHA right now.
+export class VerifyLive extends Error {}
+
+const CLEANUP_MS = 5 * 60_000;
+
+// A run folder whose pid file names a process still running (the same one: its start time matches).
+function liveRun(pidFile: string): boolean {
+  let o: unknown;
+  try {
+    o = JSON.parse(readFileSync(pidFile, 'utf8'));
+  } catch {
+    return false;
+  }
+  if (!isObject(o) || !Number.isInteger(o.pid) || (o.pid as number) <= 0) return false;
+  const pid = o.pid as number;
+  try {
+    process.kill(pid, 0);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EPERM') return false;
+  }
+  return !(str(o.start) && processStart(pid) !== undefined && processStart(pid) !== o.start);
 }
 
 // The one folder the pass may force-remove: a detached checkout of a pushed SHA, with commits denied, so
@@ -358,7 +390,18 @@ function registeredHead(list: string, dir: string): string | undefined {
 }
 
 export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.env, deps: VerifyDeps = {}): Promise<VerifyResult> {
-  const exec = deps.run ?? run;
+  const signal = deps.signal;
+  const stopIfCancelled = () => {
+    if (signal?.aborted === true) throw new VerifyCancelled();
+  };
+  stopIfCancelled();
+  const run0 = deps.run ?? run;
+  const exec: typeof run = async (cmd, args, opts) => {
+    stopIfCancelled();
+    const r = await run0(cmd, args, signal !== undefined ? { ...opts, signal } : opts);
+    stopIfCancelled();
+    return r;
+  };
   const repo = repoOf(prUrl);
   if (repo === undefined) throw new Error(`not a PR url: ${prUrl}`);
   const clones = readIndex(env).filter((p) => p.remote !== undefined && repoOf(p.remote) === repo);
@@ -368,6 +411,10 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   const pass = loadConfig(env).projects[project.name]?.pass;
   const skill = isObject(pass) && str(pass.skill) && pass.skill.trim() !== '' ? pass.skill : undefined;
   if (skill === undefined) throw new Error(`no verify skill for ${project.name}: set projects.${project.name}.pass.skill in ${join(maitreHome(env), 'config.json')}`);
+  const cleanupCmd = isObject(pass) && str(pass.cleanup) && pass.cleanup.trim() !== '' ? pass.cleanup : undefined;
+  const extraEnv = isObject(pass) && isObject(pass.env) ? Object.fromEntries(Object.entries(pass.env).filter((e): e is [string, string] => str(e[1]))) : {};
+  // MAITRE_ROUTER keeps this headless run out of the lounge and the plugin's hooks, as for the router.
+  const verifierEnv: NodeJS.ProcessEnv = { ...cleanEnv(env), ...extraEnv, MAITRE_ROUTER: '1' };
   const minutes = isObject(pass) && typeof pass.verifyMinutes === 'number' && pass.verifyMinutes > 0 ? pass.verifyMinutes : DEFAULT_VERIFY_MINUTES;
 
   const view = await exec('gh', ['pr', 'view', prUrl, '--json', 'url,number,title,body,baseRefName,headRefName,headRefOid,files'], { cwd: project.path, env });
@@ -391,31 +438,42 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   // A plain `git worktree remove` refuses a checkout with untracked files, which a verifier always leaves.
   const removeWorktree = async (): Promise<string | undefined> => {
     guardPassDir(worktree, home, project.name, leaf);
-    const r = await git(['worktree', 'remove', '--force', worktree]);
+    const r = await run0('git', ['worktree', 'remove', '--force', worktree], { cwd: project.path, env: gitEnv, timeout: 120_000 });
     return r.code === 0 ? undefined : firstLine(r.stderr) || `exit ${String(r.code)}`;
   };
+  const runDir = join(home, 'state', 'pass', 'runs', project.name, leaf);
+  const pidFile = join(runDir, '.pid');
+  const warnings: string[] = [];
+  // The project's cleanup (its stack down, say), in the worktree with the run folder; told, never fatal.
+  const cleanup = async (): Promise<void> => {
+    if (cleanupCmd === undefined || !existsSync(worktree)) return;
+    const r = await run0('/bin/sh', ['-c', `${cleanupCmd} "$1"`, 'sh', runDir], { cwd: worktree, env: verifierEnv, timeout: CLEANUP_MS });
+    if (r.code !== 0) warnings.push(`the cleanup command failed (${r.killed ? 'timed out' : `exit ${String(r.code)}`})${firstLine(r.stderr) === '' ? '' : `: ${firstLine(r.stderr)}`}`);
+  };
+  if (liveRun(pidFile)) throw new VerifyLive(`a run is live for ${prUrl} at ${sha7}`);
   if (existsSync(worktree)) {
     const list = await git(['worktree', 'list', '--porcelain']);
     if (list.code !== 0 || registeredHead(list.stdout, worktree) !== sha) {
       throw new Error(`worktree path in use: ${worktree}; it is not a pass worktree of ${sha7}, so it was left alone`);
     }
+    await cleanup();
     const why = await removeWorktree();
     if (why !== undefined) throw new Error(`could not remove the old pass worktree ${worktree}: ${why}`);
   }
+  rmSync(runDir, { recursive: true, force: true });
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  const start = processStart(process.pid);
+  writeJsonAtomic(pidFile, { pid: process.pid, ...(start !== undefined ? { start } : {}) });
   mkdirSync(dirname(worktree), { recursive: true, mode: 0o700 });
-  const added = await git(['worktree', 'add', '--detach', worktree, sha]);
-  if (added.code !== 0) throw new Error(`git worktree add failed: ${firstLine(added.stderr)}`);
 
   let saved: Verdict | undefined;
-  const warnings: string[] = [];
   let kept = false;
   try {
+    const added = await git(['worktree', 'add', '--detach', worktree, sha]);
+    if (added.code !== 0) throw new Error(`git worktree add failed: ${firstLine(added.stderr)}`);
     if (!existsSync(join(worktree, skill))) {
       throw new Error(`the PR head does not contain the verify skill ${skill}: rebase the PR onto ${pr.baseRefName} and run again`);
     }
-    const runDir = join(home, 'state', 'pass', 'runs', project.name, leaf);
-    rmSync(runDir, { recursive: true, force: true });
-    mkdirSync(runDir, { recursive: true, mode: 0o700 });
 
     const brief = roomRequest(project.name, pr.headRefName, env);
     const doneCheck = doneCheckOf(pr.body);
@@ -433,8 +491,7 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
       ...(doneCheck !== undefined ? { doneCheck } : {}),
     });
 
-    // MAITRE_ROUTER keeps this headless run out of the lounge and the plugin's hooks, as for the router.
-    const ran = await exec('claude', verifyArgs(prompt, { runDir }), { cwd: worktree, env: { ...cleanEnv(env), MAITRE_ROUTER: '1' }, timeout: minutes * 60_000 });
+    const ran = await exec('claude', verifyArgs(prompt, { runDir }), { cwd: worktree, env: verifierEnv, timeout: minutes * 60_000 });
     if (ran.code === 'ENOENT') throw new Error('`claude` was not found on PATH; install Claude Code first');
     let verdict =
       ran.killed
@@ -465,7 +522,9 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
     kept = saved.verdict === 'BLOCKED';
     return kept ? { verdict: saved, evidenceDir, worktree, warnings } : { verdict: saved, evidenceDir, warnings };
   } finally {
-    if (!kept) {
+    await cleanup().catch((err: Error) => void warnings.push(`the cleanup command failed: ${err.message}`));
+    rmSync(pidFile, { force: true });
+    if (!kept && existsSync(worktree)) {
       const why = await removeWorktree().catch((err: Error) => err.message);
       if (why !== undefined) {
         warnings.push(`could not remove the worktree ${worktree}: ${why}`);

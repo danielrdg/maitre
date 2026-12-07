@@ -9,7 +9,7 @@ import { admit, doormanTick, readQueue, type DoormanResult } from '../src/doorma
 import type { JanitorDecision } from '../src/janitor.js';
 import { LiveRooms } from '../src/live-api.js';
 import { loungeFile } from '../src/lounge-file.js';
-import { AUTOWAKE_DRAFT, startTicks, type Ticks } from '../src/lounge-ticks.js';
+import { AUTOWAKE_DRAFT, startTicks, tellFailure, type Ticks } from '../src/lounge-ticks.js';
 import { roomDir } from '../src/paths.js';
 import { openingFile, writeQueue } from '../src/queue.js';
 import { readPr, writePr } from '../src/pr-state.js';
@@ -541,6 +541,49 @@ test('the PR timer polls at start and every pollMs, skips a poll while one runs,
   assert.equal(polls, 3, 'nothing after stop');
 });
 
+test('the pass runs on the PR timer right after the PR watcher, never two at once; its failure is logged; stop stops it', async () => {
+  mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
+  const order: string[] = [];
+  const slow = gate();
+  let passes = 0;
+  let stopped = 0;
+  const f = fakes();
+  ticks = startTicks(process.env, {
+    ...f.deps,
+    intervalMs: 60 * MIN,
+    pollMs: 2 * MIN,
+    pr: async () => {
+      order.push('pr');
+      return [];
+    },
+    pass: {
+      tick: async () => {
+        passes++;
+        order.push('pass');
+        if (passes === 1) await slow.wait;
+        if (passes === 2) throw new Error('pass exploded\nstack');
+      },
+      stop: async () => {
+        stopped++;
+      },
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  mock.timers.tick(6 * MIN);
+  assert.deepEqual(order, ['pr', 'pass'], 'polls due while the pass runs are skipped');
+  slow.open();
+  await ticks.idle();
+  mock.timers.tick(2 * MIN);
+  await ticks.idle();
+  assert.deepEqual(order, ['pr', 'pass', 'pr', 'pass']);
+  assert.deepEqual(f.err, ['maitre: pass: pass exploded']);
+  mock.timers.tick(2 * MIN);
+  await ticks.idle();
+  assert.equal(passes, 3, 'the timer runs on after a failure');
+  await ticks.stop();
+  assert.equal(stopped, 1);
+});
+
 test('a PR poll running past 10 minutes is told once; the polls due meanwhile still wait for it', async () => {
   mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   const hung = gate();
@@ -898,4 +941,11 @@ test('maitre serve: a second stop signal exits at once, without waiting for the 
   } finally {
     child.kill('SIGKILL');
   }
+});
+
+test('tellFailure: a closed room or one that cannot be woken is final; a busy one is worth another try', () => {
+  assert.equal(tellFailure(undefined).transient, false);
+  assert.equal(tellFailure('it is not running, and its record predates waking').transient, false);
+  assert.equal(tellFailure(AUTOWAKE_DRAFT).transient, true);
+  assert.equal(tellFailure('another message to it is on its way').transient, true);
 });

@@ -12,6 +12,8 @@ export const STEP = 1 / 30;
 export const HAIR_STYLES = ['short', 'bob', 'long', 'spiky', 'bun'];
 export const OUTFITS = ['shirt', 'jacket', 'dress'];
 
+const MAX_BURST = 5;
+
 const QUIET = { ding() {}, noise() {}, thunk() {}, tick() {}, jackpot() {}, lose() {}, fanfare() {} };
 
 export function makeRngs(seed) {
@@ -24,12 +26,12 @@ export function makeRngs(seed) {
 // (particles, flicker, sound), so drawing more or fewer frames never shifts the simulation.
 // `floors` makes it the building (the live lounge and the demo): agents get places and lift rides.
 // Without it, the single-room lounge the README capture draws. `here` is the place on screen: only its
-// agents play the slots and deal cards.
+// agents play the slots and deal cards. A demo world deals on a timer; a live one only what dealCards asks.
 export function createWorld({ demo = false, rng = Math.random, fxRng = Math.random, floors, lang } = {}) {
   const agents = demo ? createCast({ rng, lang }) : [];
   if (floors) for (const a of agents) seat(agents, a, floors);
   const world = {
-    agents, ...(floors ? { floors, here: null, slotsAt: null } : {}),
+    demo, agents, ...(floors ? { floors, here: null, slotsAt: null } : {}),
     npcs: createNpcs(),
     slots: SLOT_X.map((x, i) => createSlot(x, i)),
     particles: createParticles(fxRng),
@@ -58,6 +60,16 @@ export function ringNow(world, tNow, sfx = QUIET) {
   world.ding.markRung(tNow); world.ringUntil = tNow + 1; sfx.ding();
 }
 
+// Asks for `n` cards from a figure; the next step on screen deals them. Capped, so what piles up while nothing
+// steps (a reconnect, a hidden tab) never floods the table.
+export function dealCards(a, n) {
+  a.cards = Math.min(MAX_BURST, (a.cards ?? 0) + n);
+}
+
+function throwCard({ particles, fxRng }, a) {
+  particles.parts.push({ k: 'card', x0: a.x, y0: a.y - 14, x1: 176 + fxRng() * 118, y1: 226 + fxRng() * 4, x: a.x, y: a.y - 14, life: 0, max: 99 });
+}
+
 // One fixed simulation step. hooks: { sfx, popup(x, y, key, small, place), onGone(agent) }: a popup is drawn
 // at its place's coordinates, so only while that place is on screen (onScreen).
 export function stepWorld(world, dt, tNow, hooks = {}) {
@@ -72,13 +84,16 @@ export function stepWorld(world, dt, tNow, hooks = {}) {
   stepBar(ambient.bar, npc('barman'), dt, ambientRng);
   stepCat(ambient.cat, dt, ambientRng, calm);
   stepNeon(ambient.neon, dt, ambientRng, calm);
-  if (tNow - world.lastCard > 0.9) {
+  if (world.demo && tNow - world.lastCard > 0.9) {
     world.lastCard = tNow;
     const ws = agents.filter(a => a.state === 'work' && !a.walking && here(a));
-    if (ws.length) {
-      const a = ws[fxRng() * ws.length | 0];
-      world.particles.parts.push({ k: 'card', x0: a.x, y0: a.y - 14, x1: 176 + fxRng() * 118, y1: 226 + fxRng() * 4, x: a.x, y: a.y - 14, life: 0, max: 99 });
-    }
+    if (ws.length) throwCard(world, ws[fxRng() * ws.length | 0]);
+  }
+  for (const a of agents) {
+    // A walking figure deals once it sits; one out of view has no table to deal to.
+    if (!a.cards || (a.walking && here(a))) continue;
+    if (here(a)) for (let i = 0; i < a.cards; i++) throwCard(world, a);
+    a.cards = 0;
   }
   const blocked = agents.filter(a => calls(a) && !a.walking).length;
   if (world.ding.shouldRing(tNow, blocked)) { world.ringUntil = tNow + 1; sfx.ding(); }

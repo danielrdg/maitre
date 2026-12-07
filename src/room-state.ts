@@ -107,6 +107,8 @@ export interface RoomState {
   updatedAt: number;
   task: string;
   steps: string[];
+  // Tool calls so far, subagents' included: the lounge deals one card for each. Absent means unknown.
+  tools?: number;
   reply?: string;
   block?: Block;
   subagents: { id: string; type: string; model: ModelKey }[];
@@ -331,6 +333,7 @@ function fresh(ev: HookLine, prev: RoomState | undefined, keep = false): Tracked
     updatedAt: ev.ts,
     task: kept?.task ?? '',
     steps: kept?.steps ?? [],
+    tools: kept?.tools ?? 0,
     ...(kept?.reply !== undefined ? { reply: kept.reply } : {}),
     ...(kept?.prUrl !== undefined ? { prUrl: kept.prUrl } : {}),
     subagents: [],
@@ -497,6 +500,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
         track.pending = [...track.pending, entry].slice(-MAX_PENDING);
       }
       s.steps = pushStep(s.steps, `${tool}: ${shortInput(ev.input)}`);
+      s.tools = (s.tools ?? 0) + 1;
       if (!main) break;
       const command = tool === 'Bash' ? field(ev.input, 'command') : undefined;
       if (command !== undefined && id !== undefined && !track.declaredWait && WATCH.test(command)) {

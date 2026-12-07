@@ -144,6 +144,8 @@ interface Track {
   // The declared block came from maître while the room started (MaitreStatus starting).
   startingBlock?: boolean;
   finished: string[];
+  // The call a hook block with no toolUseId asked about; `input` is absent when it cannot be compared.
+  orphan?: { tool: string; input?: unknown };
 }
 
 // Correlation bookkeeping rides on a symbol key: object spread keeps it, JSON.stringify drops it,
@@ -153,6 +155,7 @@ type Tracked = RoomState & { [TRACK]?: Track };
 
 const MAX_PENDING = 20;
 const MAX_FINISHED = 50;
+const MAX_SUBAGENTS = 20;
 const MAX_STEPS = 5;
 const TASK_MAX = 120;
 const REPLY_MAX = 500;
@@ -345,7 +348,7 @@ function sessionOf(prev: RoomState, ev: HookLine, event: string): 'current' | 'n
 function upsertSubagent(list: RoomState['subagents'], id: string, patch: { type?: string; model?: ModelKey }): RoomState['subagents'] {
   const old = list.find((a) => a.id === id);
   const next = { id, type: patch.type ?? old?.type ?? '', model: patch.model ?? old?.model ?? 'unknown' };
-  return old ? list.map((a) => (a.id === id ? next : a)) : [...list, next];
+  return old ? list.map((a) => (a.id === id ? next : a)) : [...list, next].slice(-MAX_SUBAGENTS);
 }
 
 // maître's own line while a room (re)starts: no sign that a Claude is there.
@@ -417,6 +420,10 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
   const dropMainPending = () => {
     track.pending = track.pending.filter((p) => p.agentId !== undefined);
   };
+  // A late PostToolUse(Agent) lists a finished subagent again to show its model; no other line would remove it.
+  const dropFinished = () => {
+    s.subagents = s.subagents.filter((a) => !track.finished.includes(a.id));
+  };
   const dropHookWait = () => {
     if (s.waitingOn !== undefined && !track.declaredWait) dropWait();
   };
@@ -443,12 +450,20 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
     }
     return changed;
   };
+  // A PostToolUse input is capped lower than a PermissionRequest's, and an answered question may carry its answers:
+  // those match on tool and asker alone.
+  const orphanMatches = () =>
+    track.orphan?.tool === tool &&
+    s.block?.agentId === agentId &&
+    (tool === 'AskUserQuestion' || track.orphan.input === undefined || ev.input_truncated === true || isDeepStrictEqual(track.orphan.input, ev.input));
   const hookBlockMatches = (useId: string | undefined) =>
-    s.block !== undefined && !isDeclaredBlock() && (s.block.toolUseId === undefined || s.block.toolUseId === useId);
+    s.block !== undefined && !isDeclaredBlock() && (s.block.toolUseId === undefined ? orphanMatches() : s.block.toolUseId === useId);
 
   switch (event) {
     case 'SessionStart':
       if (str(ev.model)) s.model = modelKey(str(ev.model));
+      // A compaction happens inside a turn or an idle session: neither starts over.
+      if (ev.source === 'compact') break;
       if (track.startingBlock && isDeclaredBlock()) delete s.block;
       delete track.startingBlock;
       dropMainBlock();
@@ -468,6 +483,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
         delete s.reply;
         dropAll();
         dropMainPending();
+        dropFinished();
       }
       s.state = active();
       break;
@@ -509,6 +525,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
               ...blockInput(tool, ev),
             };
       if (match) block.toolUseId = match.id;
+      else track.orphan = { tool, input: ev.input_truncated === true ? undefined : ev.input };
       if (typeof ev.prompt_id === 'string') block.promptId = ev.prompt_id;
       const asker = match ? match.agentId : agentId;
       if (asker !== undefined) block.agentId = asker;
@@ -525,7 +542,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
       const pr = tool === 'Bash' && stdout !== undefined ? PR_URL.exec(stdout) : null;
       if (pr) s.prUrl = pr[0];
       const launched = str(response.agentId);
-      if (tool === 'Agent' && launched && !track.finished.includes(launched)) {
+      if (tool === 'Agent' && launched) {
         s.subagents = upsertSubagent(s.subagents, launched, { model: modelKey(str(response.resolvedModel)) });
       }
       if (main || cleared) s.state = active();
@@ -545,6 +562,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
       if (isDeclaredBlock() && s.block!.answered === true) delete s.block;
       dropHookWait();
       dropMainPending();
+      dropFinished();
       s.state = held() ?? (typeof ev.background_running === 'number' && ev.background_running > 0 ? 'work' : s.prUrl ? 'whisky' : 'ready');
       break;
     }
@@ -553,13 +571,17 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
       if (!main) break;
       dropMainBlock();
       dropHookWait();
+      dropFinished();
       s.state = held() ?? 'ready';
       s.steps = pushStep(s.steps, 'stopped with an error');
       break;
 
     case 'SubagentStart': {
       const type = str(ev.agent_type);
-      if (agentId && type) s.subagents = upsertSubagent(s.subagents, agentId, { type });
+      if (agentId && type) {
+        s.subagents = upsertSubagent(s.subagents, agentId, { type });
+        track.finished = track.finished.filter((f) => f !== agentId);
+      }
       break;
     }
 
@@ -622,7 +644,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
   }
 
   s[TRACK] = track;
-  s.since = !reset && prev !== undefined && prev.state === s.state ? prev.since : ev.ts;
+  s.since = !reset && prev !== undefined && prev.state === s.state && prev.block === s.block ? prev.since : ev.ts;
   return s;
 }
 

@@ -306,7 +306,7 @@ test('a line becomes a figure and a file line', async () => {
   assert.equal(fig.session, SESSION);
   const lines = r.lines(SESSION);
   assert.equal(lines.length, 1);
-  assert.deepEqual(lines[0], { v: 1, ts: r.clock.t, room: sessionKey(SESSION), session: SESSION, event: 'SessionStart', entrypoint: 'cli', cwd: CWD, model: 'claude-x-1' });
+  assert.deepEqual(lines[0], { v: 1, ts: r.clock.t, room: sessionKey(SESSION), session: SESSION, event: 'SessionStart', entrypoint: 'cli', cwd: CWD, model: 'claude-x-1', source: 'resume' });
 });
 
 test('a traversal session id is refused 400 and writes nothing', async () => {
@@ -561,6 +561,7 @@ test("the route's copies of the plugin's trimming agree with trim.mjs, field by 
     { tool_response: { stdout: `x https://github.com/${'o'.repeat(60)}/${'r'.repeat(100)}/pull/9999999999 y` } },
     { tool_response: { stdout: `x https://github.com/${'o'.repeat(101)}/r/pull/1 y` } },
     { tool_input: { command: 'ls', description: 'd'.repeat(100) } },
+    { source: 'compact' },
   ];
   for (const event of HOOK_EVENTS) {
     for (const [i, extra] of payloads.entries()) {
@@ -580,6 +581,7 @@ test("the route's copies of the plugin's trimming agree with trim.mjs, field by 
         background_running: trimmed.background_running,
         model: payload.model,
         transcript: payload.transcript_path,
+        source: payload.source,
       };
       const failed = event === 'PostToolUseFailure' ? { is_error: true } : {};
       const rawResponse = payload.tool_response === undefined && event !== 'PostToolUseFailure' ? undefined : { ...(payload.tool_response as object | undefined), ...failed };
@@ -587,6 +589,7 @@ test("the route's copies of the plugin's trimming agree with trim.mjs, field by 
       const { v: _v, ts: _t, room: _r, ...ours } = built;
       const { prompt: _p, synthetic: _s, input_truncated: _i, ...theirs } = trimmed;
       assert.deepEqual(defined(ours as Record<string, unknown>), defined(theirs), `${event} #${i}`);
+      assert.equal(theirs.source, event === 'SessionStart' ? payload.source : undefined, `${event} #${i}: source`);
     }
   }
 });
@@ -738,12 +741,14 @@ test('a parallel tool’s PostToolUse does not close the card', async () => {
   assert.deepEqual(await poll.done, decision({ behavior: 'allow' }));
 });
 
-test('a block with no matching PreToolUse closes on any PostToolUse (accepted: the card closes early)', async () => {
+test('a block with no matching PreToolUse closes only on the PostToolUse of that call', async () => {
   const r = await rig();
   const prompt = await r.ask(SESSION, 201, { pre: false });
   const poll = r.poll(SESSION, prompt);
   await sleep(30);
   await r.post(body({ tool: 'Read', tool_use_id: 'tu-other', response: {} }, SESSION, 'PostToolUse'));
+  assert.equal(await pending(poll.done), true, 'another call leaves the card up');
+  await r.post(body({ tool: 'Bash', tool_use_id: 'tu1', input: { command: 'ls' }, response: {} }, SESSION, 'PostToolUse'));
   assert.deepEqual(await poll.done, GONE);
   assert.equal(view(r)?.block, undefined);
 });

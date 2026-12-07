@@ -1467,12 +1467,15 @@ test('pending is never written on a record closed meanwhile', async () => {
 
 const outcomes = () => (existsSync(outcomesFile()) ? readFileSync(outcomesFile(), 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l)) : []);
 
+// Stamped after the opening: a starting note in the opening's own millisecond is its start, which drops the
+// blocks before it, and a fast machine writes these within that millisecond.
 function blocks(room: string, n: number): void {
-  for (let i = 0; i < n; i++) event(room, 'PermissionRequest', { tool: 'Bash', input: { command: `touch ${i}` } });
-  event(room, 'MaitreStatus', { status: 'blocked', text: 'starting', options: [], starting: true });
-  event(room, 'MaitreStatus', { status: 'blocked', text: 'Merge?', options: ['Yes'] });
-  event(room, 'MaitreStatus', { status: 'working', text: 'merging' });
-  event(room, 'Stop', { transcript: transcript() });
+  const ts = Math.max(Date.now(), readRoom(room)!.createdAt + 1);
+  for (let i = 0; i < n; i++) event(room, 'PermissionRequest', { tool: 'Bash', input: { command: `touch ${i}` } }, ts);
+  event(room, 'MaitreStatus', { status: 'blocked', text: 'starting', options: [], starting: true }, ts);
+  event(room, 'MaitreStatus', { status: 'blocked', text: 'Merge?', options: ['Yes'] }, ts);
+  event(room, 'MaitreStatus', { status: 'working', text: 'merging' }, ts);
+  event(room, 'Stop', { transcript: transcript() }, ts);
 }
 
 // The full v2 line of a room opened through openRoom directly (no via, no table model), never parked.

@@ -78,15 +78,19 @@ export function screenSize(env: NodeJS.ProcessEnv = process.env): Screen | undef
   return first;
 }
 
-function launch(bin: string, args: string[], env: NodeJS.ProcessEnv): boolean {
-  // A cold Chrome launcher lives as long as the browser, so it is never waited for.
-  const child = spawn(bin, args, { stdio: 'ignore', detached: true, env });
-  child.on('error', () => {});
-  child.unref();
-  return true;
+// Waits only for the spawn: a cold Chrome launcher lives as long as the browser, so its exit is never waited for.
+function launch(bin: string, args: string[], env: NodeJS.ProcessEnv): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { stdio: 'ignore', detached: true, env });
+    child.once('error', () => resolve(false));
+    child.once('spawn', () => {
+      child.unref();
+      resolve(true);
+    });
+  });
 }
 
-export function openWindow(kind: WindowKind, url: string, env: NodeJS.ProcessEnv = process.env): boolean {
+export async function openWindow(kind: WindowKind, url: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
   if (!hasDisplay(env)) return false;
   const childEnv = cleanEnv(env);
   const chrome = CHROMES.map((b) => findBinary(b, env)).find((p) => p !== undefined);
@@ -187,6 +191,8 @@ function startServe(env: NodeJS.ProcessEnv, log: string): ChildProcess {
 }
 
 export async function ensureLounge(env: NodeJS.ProcessEnv = process.env, opts: { timeoutMs?: number; pollMs?: number } = {}): Promise<LoungeInfo> {
+  // One budget for the first probe, systemctl and the poll; the last probe may overrun it by its own timeout.
+  const deadline = Date.now() + (opts.timeoutMs ?? START_MS);
   const running = await liveLounge(env);
   if (running !== undefined) return running;
   let hint: string;
@@ -194,14 +200,14 @@ export async function ensureLounge(env: NodeJS.ProcessEnv = process.env, opts: {
   if (existsSync(unitFile(env))) {
     hint = 'see journalctl --user -u maitre';
     const systemctl = findBinary('systemctl', env);
-    const r = systemctl === undefined ? undefined : spawnSync(systemctl, ['--user', 'start', 'maitre'], { env, stdio: 'ignore', timeout: START_MS });
+    const r = systemctl === undefined ? undefined : spawnSync(systemctl, ['--user', 'start', 'maitre'], { env, stdio: 'ignore', timeout: Math.max(1, deadline - Date.now()) });
     if (r?.status !== 0) throw new Error(`the lounge did not start; ${hint}`);
   } else {
     const log = join(maitreHome(env), 'serve.log');
     hint = `see ${log}`;
-    startServe(env, log).on('exit', () => (exited = true));
+    // Exit 0 means another lounge owns the file: keep polling for it.
+    startServe(env, log).on('exit', (code) => (exited = code !== 0));
   }
-  const deadline = Date.now() + (opts.timeoutMs ?? START_MS);
   for (;;) {
     await sleep(opts.pollMs ?? POLL_MS);
     const stop = exited || Date.now() >= deadline;

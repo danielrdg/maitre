@@ -462,6 +462,41 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
   }
 });
 
+test('a serve that loses the claim to a lounge started alongside it reports that one and exits 0', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-serve-'));
+  // The other lounge claims between this serve's liveness check and its own claim: at the bind.
+  const winner = { port: 8737, token: 'cd'.repeat(32), pid: process.pid };
+  const preload = join(home, 'winner.cjs');
+  writeFileSync(preload, `const net = require('net');\nconst listen = net.Server.prototype.listen;\nnet.Server.prototype.listen = function (...a) {\n  require('fs').writeFileSync(${JSON.stringify(loungeFile({ MAITRE_HOME: home }))}, ${JSON.stringify(JSON.stringify(winner))});\n  return listen.apply(this, a);\n};\n`);
+  const s = run(home, ['serve', '--port', '0'], { NODE_OPTIONS: `--require ${preload}` });
+  try {
+    const deadline = setTimeout(() => s.child.kill('SIGKILL'), 10_000);
+    assert.equal(await s.exited, 0);
+    clearTimeout(deadline);
+    assert.equal(s.out(), 'maitre: a lounge is already running on port 8737\n');
+    assert.deepEqual(readInfo(home), winner);
+  } finally {
+    s.child.kill('SIGKILL');
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('maitre serve still closes and exits 0 when lounge.json cannot be released', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-serve-'));
+  const s = run(home, ['serve', '--port', '0']);
+  try {
+    await s.line(/maitre serve: \S+:(\d+)\S*\n/);
+    // A directory where the atomic write puts its temp file: the write throws, even for root.
+    mkdirSync(`${loungeFile({ MAITRE_HOME: home })}.${s.child.pid}.tmp`);
+    s.child.kill('SIGTERM');
+    assert.equal(await s.exited, 0);
+    assert.match(s.out(), /maitre: could not release lounge\.json/);
+  } finally {
+    s.child.kill('SIGKILL');
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('maitre serve releases lounge.json on SIGHUP', async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-serve-'));
   const s = run(home, ['serve', '--port', '0'], { HOME: home, XDG_CONFIG_HOME: join(home, 'cfg') });
@@ -654,7 +689,7 @@ test('maitre prompt that cannot start the lounge says so, also as a desktop noti
   try {
     mkdirSync(join(home, 'config', 'systemd', 'user'), { recursive: true });
     writeFileSync(join(home, 'config', 'systemd', 'user', 'maitre.service'), '# Managed by maitre setup\n');
-    const p = run(home, ['prompt'], { ...env, MAITRE_LOUNGE_WAIT_MS: '300' });
+    const p = run(home, ['prompt'], { ...env, MAITRE_LOUNGE_WAIT_MS: '2000' });
     assert.equal(await p.exited, 1);
     assert.equal(p.out(), 'maitre: the lounge did not start; see journalctl --user -u maitre\n');
     assert.deepEqual(fb.calls('systemctl'), [['--user', 'start', 'maitre']]);

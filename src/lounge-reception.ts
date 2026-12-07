@@ -202,7 +202,9 @@ const hasDisplay = (env: NodeJS.ProcessEnv) => Boolean(env.DISPLAY) || Boolean(e
 function userManagerEnv(env: NodeJS.ProcessEnv): Promise<Record<string, string>> {
   return new Promise((resolve) => {
     try {
-      execFile('systemctl', ['--user', 'show-environment'], { env: cleanEnv(env), timeout: SHOW_ENV_TIMEOUT_MS, encoding: 'utf8' }, (err, stdout) => {
+      // systemctl --user finds the user manager's bus through XDG_RUNTIME_DIR.
+      const asked = { ...cleanEnv(env), XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}` };
+      execFile('systemctl', ['--user', 'show-environment'], { env: asked, timeout: SHOW_ENV_TIMEOUT_MS, encoding: 'utf8' }, (err, stdout) => {
         const out: Record<string, string> = {};
         if (err !== null) return resolve(out);
         for (const line of stdout.split('\n')) {

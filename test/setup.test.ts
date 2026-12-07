@@ -2,7 +2,7 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,7 @@ const wrapperOf = (home: string) =>
   [
     '#!/bin/sh',
     MARKER,
-    ...(home ? [`export MAITRE_HOME="\${MAITRE_HOME:-${home}}"`] : []),
+    ...(home ? [`[ -n "\${MAITRE_HOME:-}" ] || MAITRE_HOME='${home}'; export MAITRE_HOME`] : []),
     `if [ ! -x '${process.execPath}' ] || [ ! -f '${MAITRE}' ]; then`,
     `  echo 'maitre: ${MISSING}' >&2`,
     `  [ "$1" = serve ] || notify-send 'maître' '${MISSING}' 2>/dev/null`,
@@ -868,4 +868,103 @@ test('setup refuses to run inside a verifier run (MAITRE_VERIFY_RUN set), except
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test('a configured root that is gone is skipped with a warning; one given with --roots still stops setup', () => {
+  const b = sandbox();
+  const gone = join(b.root, 'gone');
+  mkdirSync(b.mh, { recursive: true });
+  writeFileSync(join(b.mh, 'config.json'), JSON.stringify({ roots: [b.code, gone] }));
+  const r = b.run('--yes');
+  assert.equal(r.status, 0, r.out);
+  assert.ok(r.out.includes(`maitre: skipping a configured root that does not exist: ${gone}`), r.out);
+  assert.match(r.out, /indexed 1 project/);
+  assert.deepEqual(JSON.parse(read(join(b.mh, 'config.json'))).roots, [b.code, gone]);
+  const typed = b.run('--yes', '--roots', gone);
+  assert.equal(typed.status, 1, typed.out);
+  assert.match(typed.out, /root not found/);
+});
+
+test("the wrapper keeps a MAITRE_HOME with } or ' as its fallback, and the caller's own wins", () => {
+  const probe: Probe = { read: () => undefined, sha256: () => undefined, which: (n) => `/fake/${n}`, gsettings: () => undefined, claudePlugins: () => undefined };
+  const opts = parseSetupArgs(['--yes', '--no-plugin']) as Exclude<ReturnType<typeof parseSetupArgs>, { error: string }>;
+  for (const mh of ['/h/a}b', "/h/it's", '/h/$x `y` "z"']) {
+    const actions = planSetup(opts, { HOME: '/h', MAITRE_HOME: mh, PATH: '/usr/bin' }, probe);
+    const wrapper = actions.find((a) => a.kind === 'write' && a.path === join(mh, 'bin', 'maitre'));
+    assert.ok(wrapper?.kind === 'write');
+    const script = wrapper.content.replace(/^exec .*$/m, () => `printf %s "$MAITRE_HOME"`);
+    for (const shell of ['/bin/sh', '/bin/bash']) {
+      const value = (env: NodeJS.ProcessEnv) => spawnSync(shell, ['-c', script], { env, encoding: 'utf8' });
+      const fallback = value({});
+      assert.equal(fallback.stdout, mh, `${shell}: ${fallback.stderr}`);
+      assert.equal(value({ MAITRE_HOME: '' }).stdout, mh);
+      assert.equal(value({ MAITRE_HOME: '/other' }).stdout, '/other');
+    }
+  }
+});
+
+test('uninstall stops the service even when the config dir differs from the one at install', () => {
+  const b = sandbox();
+  const p = paths(b);
+  assert.equal(b.run('--yes', '--roots', b.code).status, 0);
+  b.env.XDG_CONFIG_HOME = join(b.root, 'other-config');
+  const r = b.run('--uninstall');
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(b.calls('systemctl').slice(2), [
+    ['--user', 'disable', '--now', 'maitre'],
+    ['--user', 'daemon-reload'],
+  ]);
+  assert.equal(existsSync(p.unit), false);
+});
+
+test('uninstall puts <Super>m back into the tray list the user has now', () => {
+  const b = sandbox();
+  assert.equal(b.run('--yes', '--roots', b.code).status, 0);
+  const db = b.readDb();
+  db[TRAY]['toggle-message-tray'] = "['<Super>x']";
+  writeFileSync(b.db, JSON.stringify(db));
+  const r = b.run('--uninstall');
+  assert.equal(r.status, 0, r.out);
+  assert.equal(b.readDb()[TRAY]['toggle-message-tray'], "['<Super>x', '<Super>m']");
+});
+
+test('./setup finds its folder when CDPATH is exported', () => {
+  const root = mkdtempSync(join(tmpdir(), 'maitre-setup-sh-'));
+  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
+  const repo = join(root, 'repo');
+  for (const d of ['node_modules', 'src', 'bin', join('dist', 'src')]) mkdirSync(join(repo, d), { recursive: true });
+  writeFileSync(join(repo, 'dist', 'src', 'cli.js'), '');
+  writeFileSync(join(repo, 'bin', 'maitre'), 'console.log(process.argv.slice(2).join(" "))\n');
+  copyFileSync(join(REPO, 'setup'), join(repo, 'setup'));
+  const env = { CDPATH: root, PATH: `${dirname(process.execPath)}:/usr/bin:/bin` };
+  const r = spawnSync('/bin/sh', ['repo/setup', '--dry-run'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'setup --dry-run\n');
+});
+
+test("a symlink at ~/.local/bin/maitre to maître's wrapper is kept, before and after the wrapper exists", () => {
+  const b = sandbox();
+  const p = paths(b);
+  mkdirSync(dirname(p.local), { recursive: true });
+  symlinkSync(p.wrapper, p.local);
+  for (let run = 0; run < 2; run++) {
+    const r = b.run('--yes', '--roots', b.code);
+    assert.equal(r.status, 0, r.out);
+    assert.ok(lstatSync(p.local).isSymbolicLink(), r.out);
+    assert.equal(readlinkSync(p.local), p.wrapper);
+  }
+});
+
+test('uninstall removes the directories left empty, and keeps one that holds something else', () => {
+  const b = sandbox();
+  const p = paths(b);
+  assert.equal(b.run('--yes', '--roots', b.code).status, 0);
+  const other = join(dirname(p.icon512), 'other.png');
+  writeFileSync(other, 'x');
+  const r = b.run('--uninstall');
+  assert.equal(r.status, 0, r.out);
+  assert.equal(existsSync(dirname(dirname(p.icon192))), false);
+  assert.equal(existsSync(dirname(p.wrapper)), false);
+  assert.ok(existsSync(other));
+  assert.ok(existsSync(b.mh));
 });

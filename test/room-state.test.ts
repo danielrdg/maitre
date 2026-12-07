@@ -637,17 +637,19 @@ test('subagents register in either order and are removed on their SubagentStop',
   assert.deepEqual(fold([reg, start, ev('SubagentStop', { agent_id: 'a7', agent_type: 'Explore' })], started()).subagents, []);
 });
 
-test('a late PostToolUse(Agent) after its SubagentStop does not bring the guest back', () => {
+test('a foreground subagent gets its model from the late PostToolUse(Agent), until the turn ends', () => {
   const agent = { description: 'x', prompt: 'y', subagent_type: 'Explore' };
-  const late = (aid: string) => post(`g-${aid}`, 'Agent', agent, { response: { agentId: aid, resolvedModel: 'claude-haiku-5-5' } });
-  const startA = (aid: string) => ev('SubagentStart', { agent_id: aid, agent_type: 'Explore' });
-  const stopA = (aid: string) => ev('SubagentStop', { agent_id: aid, agent_type: 'Explore' });
-  assert.deepEqual(fold([startA('f1'), stopA('f1'), late('f1')], started()).subagents, []);
-  // Bounded: after 50 newer finished guests, the oldest id is forgotten.
-  const many: HookLine[] = [startA('f0'), stopA('f0')];
-  for (let i = 1; i <= 50; i++) many.push(startA(`n${i}`), stopA(`n${i}`));
-  assert.deepEqual(fold([...many, late('n1')], started()).subagents, []);
-  assert.deepEqual(fold([...many, late('f0')], started()).subagents.map((a) => a.id), ['f0']);
+  const sub = { agent_id: 'f1', agent_type: 'Explore' };
+  const done = fold(
+    [pre('g1', 'Agent', agent), ev('SubagentStart', sub), ev('SubagentStop', sub), post('g1', 'Agent', agent, { response: { agentId: 'f1', resolvedModel: 'claude-opus-5-5' } })],
+    started(),
+  );
+  assert.deepEqual(done.subagents, [{ id: 'f1', type: '', model: 'opus' }]);
+  const ends = [ev('Stop', { background_running: 1 }), ev('StopFailure'), ev('UserPromptSubmit', { prompt: 'next', synthetic: false })];
+  for (const l of ends) assert.deepEqual(reduce(done, l).subagents, [], l.event);
+  // Continued under the same id: it runs again, so the turn's end keeps it.
+  const again = fold([ev('SubagentStart', sub), ev('Stop', { background_running: 1 })], done);
+  assert.deepEqual(again.subagents, [{ id: 'f1', type: 'Explore', model: 'opus' }]);
 });
 
 test('a subagent block survives the main Stop and synthetic prompts, and clears on its own result', () => {

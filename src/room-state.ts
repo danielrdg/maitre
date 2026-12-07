@@ -420,6 +420,10 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
   const dropMainPending = () => {
     track.pending = track.pending.filter((p) => p.agentId !== undefined);
   };
+  // A late PostToolUse(Agent) lists a finished subagent again to show its model; no other line would remove it.
+  const dropFinished = () => {
+    s.subagents = s.subagents.filter((a) => !track.finished.includes(a.id));
+  };
   const dropHookWait = () => {
     if (s.waitingOn !== undefined && !track.declaredWait) dropWait();
   };
@@ -479,6 +483,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
         delete s.reply;
         dropAll();
         dropMainPending();
+        dropFinished();
       }
       s.state = active();
       break;
@@ -537,7 +542,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
       const pr = tool === 'Bash' && stdout !== undefined ? PR_URL.exec(stdout) : null;
       if (pr) s.prUrl = pr[0];
       const launched = str(response.agentId);
-      if (tool === 'Agent' && launched && !track.finished.includes(launched)) {
+      if (tool === 'Agent' && launched) {
         s.subagents = upsertSubagent(s.subagents, launched, { model: modelKey(str(response.resolvedModel)) });
       }
       if (main || cleared) s.state = active();
@@ -557,6 +562,7 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
       if (isDeclaredBlock() && s.block!.answered === true) delete s.block;
       dropHookWait();
       dropMainPending();
+      dropFinished();
       s.state = held() ?? (typeof ev.background_running === 'number' && ev.background_running > 0 ? 'work' : s.prUrl ? 'whisky' : 'ready');
       break;
     }
@@ -565,13 +571,17 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
       if (!main) break;
       dropMainBlock();
       dropHookWait();
+      dropFinished();
       s.state = held() ?? 'ready';
       s.steps = pushStep(s.steps, 'stopped with an error');
       break;
 
     case 'SubagentStart': {
       const type = str(ev.agent_type);
-      if (agentId && type) s.subagents = upsertSubagent(s.subagents, agentId, { type });
+      if (agentId && type) {
+        s.subagents = upsertSubagent(s.subagents, agentId, { type });
+        track.finished = track.finished.filter((f) => f !== agentId);
+      }
       break;
     }
 

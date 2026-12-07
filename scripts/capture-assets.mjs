@@ -143,9 +143,9 @@ async function installArt() {
     sprite(spec) {
       const extra = spec.npc ? {} : EXTRA[spec.state] || {};
       const look = spec.npc ? npc(spec.npc).look : castLook(spec.state);
-      // a tuxedo gets one more row, so the halo fits above a bobbing hat
+      // a tuxedo gets one more row and column, so the halo fits around a bobbing hat and a raised tray
       const head = extra.badge || extra.zz ? 12 : look.tux ? 1 : 0;
-      const c = canvas(18, 34 + head), g = c.getContext('2d');
+      const c = canvas(look.tux ? 19 : 18, 34 + head), g = c.getContext('2d');
       const p = spec.npc ? npcPose({ ...npc(spec.npc), dir: 1 }, 0.5, spec.ring ? 1 : 0, null) : agentPose(spec.state);
       figure(g, look, p, 9, 31 + head, { ...extra, shadow: false });
       if (look.tux) halo(g);

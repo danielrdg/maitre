@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { inflateSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve, join } from 'node:path';
 
@@ -57,6 +58,38 @@ test('the banner is 1280x320 and the GIF is 960 wide and under 8 MB', () => {
   assert.equal(gif.toString('ascii', 0, 6), 'GIF89a');
   assert.equal(gif.readUInt16LE(6), 960);
   assert.ok(gif.length <= 8 * 1024 * 1024, `${gif.length} bytes`);
+});
+
+// An 8-bit RGBA PNG (what the capture script writes) as rows of 'rrggbbaa' strings.
+function pixels(file) {
+  const png = readFileSync(file), width = png.readUInt32BE(16), idat = [];
+  assert.deepEqual([png[24], png[25], png[28]], [8, 6, 0], `${file}: not 8-bit RGBA, not interlaced`);
+  for (let at = 8; at < png.length; at += 12 + png.readUInt32BE(at)) {
+    if (png.toString('ascii', at + 4, at + 8) === 'IDAT') idat.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  }
+  const raw = inflateSync(Buffer.concat(idat)), line = width * 4, rows = [];
+  let up = Buffer.alloc(line);
+  for (let at = 0; at < raw.length; at += line + 1) {
+    const filter = raw[at], row = Buffer.from(raw.subarray(at + 1, at + 1 + line));
+    for (let i = 0; i < line; i++) {
+      const a = i < 4 ? 0 : row[i - 4], b = up[i], c = i < 4 ? 0 : up[i - 4];
+      const pa = Math.abs(b - c), pb = Math.abs(a - c), pc = Math.abs(a + b - 2 * c);
+      const paeth = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      row[i] += [0, a, b, (a + b) >> 1, paeth][filter];
+    }
+    rows.push(Array.from({ length: width }, (_, x) => row.toString('hex', x * 4, x * 4 + 4)));
+    up = row;
+  }
+  return rows;
+}
+
+test('the halo of a tuxedo sprite is not cut off at an edge', () => {
+  for (const name of ['musician', 'reception', 'doorman', 'janitor', 'building']) {
+    const rows = pixels(join(ROOT, 'docs', 'assets', 'sprites', `${name}.png`));
+    const edge = [...rows[0], ...rows.at(-1), ...rows.map(r => r[0]), ...rows.map(r => r.at(-1))];
+    // only the halo or nothing may touch the border: any other pixel there has no room for its rim
+    assert.deepEqual([...new Set(edge.filter(p => !p.endsWith('00') && p !== 'efeadfff'))], [], name);
+  }
 });
 
 test('README has a mermaid diagram', () => {

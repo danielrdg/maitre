@@ -1,17 +1,18 @@
 import { t, normalizeLang } from './i18n.js';
 import { clampDt } from './timing.js';
 import { W, H, drawStatic } from './scene-static.js';
-import { renderFrame, portrait, doorOpen } from './scene.js';
+import { renderFrame, portrait, doorOpen, badgeFor } from './scene.js';
 import { buildFacade, drawFacade } from './scene-facade.js';
 import { buildLobby, drawLobby } from './scene-lobby.js';
 import { THEMES, themeOf } from './themes.js';
-import { go, rehome, stateAfterAnswer, STACK_DX, calls } from './agents.js';
+import { go, rehome, stateAfterAnswer, calls } from './agents.js';
 import { startSpin, isSpinning } from './slots.js';
 import { createSfx } from './sfx.js';
 import { panelModel, renderPanel, musicMenuModel, renderMusicMenu, appendMarked, stateText } from './panel.js';
 import { MusicController } from './music.js';
 import { hudModel, renderHud, renderHelp, viewsModel, renderViews, chipModel, chipText, themeButtonModel, tagRise } from './hud.js';
 import { demoFloors } from './demo.js';
+import { layoutTags, tagName } from './labels.js';
 import { FLOOR, LOBBY } from './places.js';
 import { defaultView, viewOf } from './building.js';
 import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs, canvasClicked, roofScroll, keyOfView } from './views.js';
@@ -98,10 +99,20 @@ export function boot(doc = document) {
   };
   const queueTag = doc.createElement('div'); queueTag.className = 'tag dim'; stage.appendChild(queueTag);
 
+  // Tag widths are read from the tag font at 100 px and scaled to the size style.css gives .tag, in stage pixels.
+  const ruler = makeCanvas().getContext('2d');
+  function tagMetrics() {
+    const css = stage.clientWidth || 1150;
+    const size = Math.max(6, (capture ? 10 : 8) * css / 1150) * W / css;
+    ruler.font = '100px Silkscreen, monospace';
+    return { measure: s => ruler.measureText(s).width * size / 100, h: size + 1, width: W };
+  }
+
   // Name tags for the agents on screen. In the lobby the rooms from every floor meet, so they carry their project.
   function placeTags(shown = agents, withProject = false) {
     let q = 0;
     const on = new Set(shown);
+    const figures = [];
     for (const a of agents) {
       const el = tagFor(a);
       if (!on.has(a)) { el.className = 'tag hide'; continue; }
@@ -109,11 +120,23 @@ export function boot(doc = document) {
       if (!showNames || a.state === 'exit') { el.className = 'tag hide'; continue; }
       const alert = calls(a) && !a.walking;
       const name = withProject && a.info?.project && (a.state === 'blocked' || a.state === 'smoke') ? `${a.label} · ${a.info.project}` : a.label;
-      el.className = 'tag' + (alert ? ' alert' : a.state === 'boss' ? ' gold' : '');
-      el.textContent = alert ? tr('tag.needsYou', { name }) : name;
-      const stag = tagRise(a, withProject);
-      el.style.left = pct(a.x, W); el.style.top = pct(a.y - 33 - stag - STACK_DX * (a.tier || 0), H);
+      const balloon = badgeFor(a, 0) !== null;
+      figures.push({
+        el, balloon, name: tagName(name), crowd: a.state, alert, walking: a.walking, x: a.x, y: a.y - 33,
+        // A balloon sits over the head: its tag starts above it.
+        rise: Math.max(tagRise(a, withProject), balloon ? 9 : 0),
+        wrap: alert ? n => tr('tag.needsYou', { name: n }) : undefined,
+        cls: alert ? ' alert' : a.state === 'boss' ? ' gold' : '',
+      });
     }
+    layoutTags(figures, tagMetrics()).forEach((tag, i) => {
+      const { el, cls } = figures[i];
+      // A tag with no room left hides; hovering its figure still names it.
+      el.className = tag ? `tag${cls}` : 'tag hide';
+      if (!tag) return;
+      el.textContent = tag.text;
+      el.style.left = pct(tag.x, W); el.style.top = pct(tag.y, H);
+    });
     queueTag.textContent = tr(q === 1 ? 'queue.one' : 'queue.many', { n: q });
     queueTag.style.left = pct(FLOOR.queueTag[0], W); queueTag.style.top = pct(FLOOR.queueTag[1], H);
     queueTag.style.display = q && showNames ? '' : 'none';

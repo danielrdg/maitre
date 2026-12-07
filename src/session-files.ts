@@ -10,7 +10,8 @@ import { isSessionId } from './text.js';
 export const PRUNE_AFTER_MS = 24 * 3_600_000;
 const ROTATE_BYTES = 1024 * 1024;
 const LINE_BYTES = 64 * 1024;
-const TAIL_BYTES = 256 * 1024;
+// A file rotates once past ROTATE_BYTES, so this holds all of it. shortcut: one that grew further (a lost rotation lock) is read as a tail.
+const REPLAY_BYTES = ROTATE_BYTES + LINE_BYTES;
 const NAMES = { line: 'session event', file: 'session events' };
 const FILE = 'events.jsonl';
 
@@ -63,11 +64,11 @@ function parseLine(text: string): HookLine | { skip: SkipReason } {
   return v as unknown as HookLine;
 }
 
-// Every session's newest lines, oldest first, for the lounge to fold at boot. Returns how many were applied.
+// Every session's lines, oldest first, for the lounge to fold at boot. Returns how many were applied.
 export function replaySessions(env: NodeJS.ProcessEnv, apply: (line: HookLine) => void): number {
   let applied = 0;
   for (const session of sessionFolders(env)) {
-    const read = readJsonLines(sessionEventsFile(session, env), parseLine, { names: NAMES, capBytes: TAIL_BYTES });
+    const read = readJsonLines(sessionEventsFile(session, env), parseLine, { names: NAMES, capBytes: REPLAY_BYTES });
     if (read.warning !== undefined) warnOnce(read.warning);
     for (const line of read.parsed) {
       if (line.room !== sessionKey(session) || line.session !== session) continue;

@@ -68,21 +68,41 @@ test('a session id that is not one never becomes a path', () => {
   }
 });
 
-test('replaySessions applies a 256 KiB tail per session', () => {
+test('replaySessions applies at most a rotation cap tail per file', () => {
   const sb = sandbox();
   try {
-    appendSessionLine(line('s-a', 'SessionStart', 1), sb.env);
-    const filler = 'x'.repeat(30 * 1024);
-    for (let i = 0; i < 20; i++) appendSessionLine(line('s-a', 'Notification', 100 + i, { message: filler }), sb.env);
+    const file = sessionEventsFile('s-a', sb.env);
+    mkdirSync(join(file, '..'), { recursive: true });
+    const filler = 'x'.repeat(60 * 1024);
+    // Over the cap without rotating, as when the rotation lock is lost.
+    const lines = [line('s-a', 'SessionStart', 1), ...Array.from({ length: 20 }, (_, i) => line('s-a', 'Notification', 100 + i, { message: filler }))];
+    writeFileSync(file, lines.map((l) => JSON.stringify(l) + '\n').join(''));
     appendSessionLine(line('s-b', 'SessionStart', 5), sb.env);
     const seen: HookLine[] = [];
     const n = replaySessions(sb.env, (l) => seen.push(l));
     const a = seen.filter((l) => l.session === 's-a');
     assert.equal(n, seen.length);
-    assert.ok(a.length < 21 && a.length >= 7, `a tail, not the whole file: ${a.length}`);
     assert.equal(a.at(-1)!.ts, 119, 'the newest line is kept');
     assert.equal(a.some((l) => l.event === 'SessionStart'), false, 'the head fell outside the tail');
     assert.equal(seen.filter((l) => l.session === 's-b').length, 1);
+  } finally {
+    sb.done();
+  }
+});
+
+test('replaySessions reads every line of a rotated file and of the one after it', () => {
+  const sb = sandbox();
+  try {
+    const filler = 'x'.repeat(30 * 1024);
+    appendSessionLine(line('s-a', 'SessionStart', 1), sb.env);
+    // 60 lines of 30 KiB: one rotation, and both files end up over 256 KiB.
+    for (let i = 0; i < 60; i++) appendSessionLine(line('s-a', 'Notification', 2 + i, { message: filler }), sb.env);
+    const file = sessionEventsFile('s-a', sb.env);
+    assert.ok(statSync(`${file}.1`).size > 1024 * 1024);
+    assert.ok(statSync(file).size > 256 * 1024);
+    const seen: number[] = [];
+    replaySessions(sb.env, (l) => seen.push(l.ts));
+    assert.deepEqual(seen, Array.from({ length: 61 }, (_, i) => 1 + i));
   } finally {
     sb.done();
   }

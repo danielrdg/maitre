@@ -69,7 +69,7 @@ test('maitre lounge and serve with lounge/ missing print one line and exit 1', (
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
   const dir = mkdtempSync(join(tmpdir(), 'maitre-noui-'));
   try {
-    for (const sub of ['bin', 'dist/src']) cpSync(join(root, sub), join(dir, sub), { recursive: true });
+    for (const sub of ['bin', 'dist/src', 'plugin/hooks']) cpSync(join(root, sub), join(dir, sub), { recursive: true });
     copyFileSync(join(root, 'package.json'), join(dir, 'package.json'));
     for (const argv of [['lounge', '--demo', '--no-open', '--port', '0'], ['serve', '--port', '0']]) {
       const r = spawnSync(process.execPath, [join(dir, 'bin', 'maitre'), ...argv], {

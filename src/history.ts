@@ -46,6 +46,8 @@ export interface SessionSummary {
   cwd: string | null;
   project: Project | null;
   branch: string | null;
+  // Every branch the transcript was on, base branches left out.
+  branches: string[];
   prUrls: string[];
   uuid: string | null;
 }
@@ -105,8 +107,13 @@ function promptOf(obj: Record<string, unknown>): string | undefined {
 
 const uuidOf = (obj: Record<string, unknown>): string | null => (typeof obj.uuid === 'string' && UUID.test(obj.uuid) ? obj.uuid : null);
 
+// The first line that carries an entrypoint decides, so readers stop there for any other kind of session.
+const entrypointOf = (obj: Record<string, unknown>): string | undefined => (nonEmpty(obj.entrypoint) ? obj.entrypoint : undefined);
+const notInteractive = (entrypoint: string): boolean => !INTERACTIVE.includes(entrypoint);
+
 // A resumed conversation copies its earlier lines, uuids included, into a new transcript, so this names the conversation.
 export function firstPromptUuid(lines: Iterable<string>): string | null {
+  let entrypoint: string | undefined;
   for (const raw of lines) {
     let obj: unknown;
     try {
@@ -114,7 +121,12 @@ export function firstPromptUuid(lines: Iterable<string>): string | null {
     } catch {
       continue;
     }
-    if (isObject(obj) && promptOf(obj) !== undefined) return uuidOf(obj);
+    if (!isObject(obj)) continue;
+    if (entrypoint === undefined) {
+      entrypoint = entrypointOf(obj);
+      if (entrypoint !== undefined && notInteractive(entrypoint)) return null;
+    }
+    if (promptOf(obj) !== undefined) return uuidOf(obj);
   }
   return null;
 }
@@ -144,6 +156,7 @@ export function summarizeSession(lines: Iterable<string>, ctx: SummaryContext): 
   let placeHeld: SessionSkip | undefined;
   let cwd: string | null = null;
   let branch: string | null = null;
+  const branches = new Set<string>();
   let prompt: string | undefined;
   let uuid: string | null = null;
   let startedAt: number | null = null;
@@ -163,17 +176,22 @@ export function summarizeSession(lines: Iterable<string>, ctx: SummaryContext): 
     }
     if (!isObject(obj)) continue;
 
-    if (entrypoint === undefined && nonEmpty(obj.entrypoint)) {
-      entrypoint = obj.entrypoint;
-      if (!INTERACTIVE.includes(entrypoint)) return { skip: 'not interactive' };
-      if (placeHeld !== undefined) return { skip: placeHeld };
+    if (entrypoint === undefined) {
+      entrypoint = entrypointOf(obj);
+      if (entrypoint !== undefined) {
+        if (notInteractive(entrypoint)) return { skip: 'not interactive' };
+        if (placeHeld !== undefined) return { skip: placeHeld };
+      }
     }
     if (cwd === null && nonEmpty(obj.cwd)) {
       cwd = obj.cwd;
       placeHeld = placeSkip(cwd, ctx);
       if (placeHeld !== undefined && entrypoint !== undefined) return { skip: placeHeld };
     }
-    if (nonEmpty(obj.gitBranch)) branch = obj.gitBranch;
+    if (nonEmpty(obj.gitBranch)) {
+      branch = obj.gitBranch;
+      if (!BASE_BRANCHES.includes(branch)) branches.add(branch);
+    }
 
     if (typeof obj.timestamp === 'string') {
       const t = Date.parse(obj.timestamp);
@@ -213,7 +231,7 @@ export function summarizeSession(lines: Iterable<string>, ctx: SummaryContext): 
   const prUrls = [...first, ...[...inText].reverse().filter((u) => !structured.has(u))].slice(0, HISTORY.urlsKept);
 
   return {
-    session: { prompt: clip(prompt, HISTORY.promptChars), model, startedAt, lastTimestamp, cwd, project: cwd === null ? null : projectOf(cwd, ctx.projects), branch, prUrls, uuid },
+    session: { prompt: clip(prompt, HISTORY.promptChars), model, startedAt, lastTimestamp, cwd, project: cwd === null ? null : projectOf(cwd, ctx.projects), branch, branches: [...branches], prUrls, uuid },
   };
 }
 
@@ -231,16 +249,16 @@ export function parsePrView(stdout: string): PrView {
   return { state, headRefName: v.headRefName, number: v.number };
 }
 
-export function pickPr(branch: string, views: PrView[]): PrValue | null {
+export function pickPr(branches: string[], views: PrView[]): PrValue | null {
   let best: PrView | null = null;
-  for (const v of views) if (v.headRefName === branch && (best === null || v.number > best.number)) best = v;
+  for (const v of views) if (branches.includes(v.headRefName) && (best === null || v.number > best.number)) best = v;
   return best === null ? null : best.state;
 }
 
 const GONE = /Could not resolve to a (Repository|PullRequest)/i;
 
-export async function resolvePr(s: Pick<SessionSummary, 'branch' | 'prUrls'>, gh: Gh): Promise<PrValue | null> {
-  if (s.branch === null || s.prUrls.length === 0) return null;
+export async function resolvePr(s: Pick<SessionSummary, 'branches' | 'prUrls'>, gh: Gh): Promise<PrValue | null> {
+  if (s.branches.length === 0 || s.prUrls.length === 0) return null;
   const views: PrView[] = [];
   for (const url of s.prUrls.slice(0, HISTORY.maxPrChecks)) {
     try {
@@ -249,7 +267,7 @@ export async function resolvePr(s: Pick<SessionSummary, 'branch' | 'prUrls'>, gh
       if (!GONE.test(e instanceof Error ? e.message : String(e))) throw e;
     }
   }
-  return pickPr(s.branch, views);
+  return pickPr(s.branches, views);
 }
 
 export function historyFile(env: NodeJS.ProcessEnv = process.env): string {

@@ -62,6 +62,8 @@ export interface ImportReport {
 
 const SKIP_ORDER: readonly ImportSkip[] = ['not interactive', 'no prompt', 'maitre room', 'temp dir', 'in progress', 'too big', 'unreadable', 'resumed'];
 const SALT = /^[0-9a-f]{64}$/;
+// The salt alone is not enough: a missing salt with sessions on file stops the import too.
+const BAD_SALT_FIX = 'nothing imported; delete history.salt, history.jsonl and history.jsonl.1 to start over';
 const NAMES = { line: 'history', file: 'history' };
 
 const firstLine = (e: unknown): string => shownText((e instanceof Error ? e.message : String(e)).split('\n')[0] ?? '', 120);
@@ -83,7 +85,7 @@ function readSalt(env: NodeJS.ProcessEnv): string | undefined {
       got += n;
     }
     const text = buf.subarray(0, got).toString('latin1');
-    if (!SALT.test(text)) throw new Error('history.salt is not 64 hex characters; nothing imported');
+    if (!SALT.test(text)) throw new Error(`history.salt is not 64 hex characters: ${BAD_SALT_FIX}`);
     return text;
   } finally {
     closeSync(fd);
@@ -105,7 +107,7 @@ function ensureSalt(env: NodeJS.ProcessEnv): string {
   const salt = randomBytes(32).toString('hex');
   try {
     fchmodSync(fd, 0o600);
-    if (writeSync(fd, salt) !== salt.length) throw new Error('history.salt not fully written');
+    if (writeSync(fd, salt) !== salt.length) throw new Error(`history.salt not fully written: ${BAD_SALT_FIX}`);
   } finally {
     closeSync(fd);
   }
@@ -153,8 +155,8 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
   const classify = deps.classify ?? ((request: string) => classifyRequest(request, env));
   const confirm = deps.confirm ?? askStdin;
   const ctx: SummaryContext = { maitreHome: maitreHome(env), tmp: tmpdir(), projects: readIndex(env) };
-  const lines = (file: TranscriptFile) => transcriptLines(file.path, deps.maxFileBytes !== undefined ? { maxFileBytes: deps.maxFileBytes } : {});
-  const summarize = (file: TranscriptFile) => summarizeSession(lines(file), ctx);
+  const lines = (file: TranscriptFile, maxFileBytes = deps.maxFileBytes) => transcriptLines(file.path, maxFileBytes !== undefined ? { maxFileBytes } : {});
+  const summarize = (file: TranscriptFile, maxFileBytes?: number) => summarizeSession(lines(file, maxFileBytes), ctx);
   const append = (obj: object): void => appendJsonLine(historyFile(env), obj, { names: NAMES, writeLineBytes: HISTORY.writeLineBytes, rotateBytes: HISTORY.rotateBytes });
 
   const files = findTranscripts(claudeProjectsDir(env), { now, days: opts.days });
@@ -172,14 +174,17 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
   const known = new Map(r.sessions.map((h) => [h.session, h]));
   const conversations = new Map<string, ToClassify[]>();
   const followed = new Map<string, ToFollow>();
+  const already = new Set<string>();
   for (const file of files) {
     let key: string;
     let got: ReturnType<typeof summarize> | undefined;
     try {
-      key = firstPromptUuid(lines(file)) ?? file.id;
+      // No size cap here or in the follow-up: an imported conversation may have grown past it.
+      // shortcut: a huge file with no early prompt is read whole each run, bound the key read if that gets slow.
+      key = firstPromptUuid(lines(file, Infinity)) ?? file.id;
       const h = salt === undefined ? undefined : known.get(sessionHash(salt, key));
       if (h !== undefined) {
-        report.already++;
+        already.add(h.session);
         if (h.kind === 'code' && h.pr === 'OPEN' && now - h.lastEventAt < HISTORY.followMs) {
           const f = followed.get(h.session);
           if (f === undefined) followed.set(h.session, { files: [file], h });
@@ -211,6 +216,7 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
     else todo.push(newest);
   }
   const follow = [...followed.values()];
+  report.already = already.size;
   report.toClassify = todo.length;
   report.toFollow = follow.length;
 
@@ -266,12 +272,26 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
       pool(async () => {
         try {
           let newest: { file: TranscriptFile; s: SessionSummary } | undefined;
+          const branches = new Set<string>();
+          let unread: TranscriptSkip | undefined;
           for (const file of files) {
-            const got = summarize(file);
-            if ('session' in got && (newest === undefined || lastEvent({ file, s: got.session }) > lastEvent(newest))) newest = { file, s: got.session };
+            let got: ReturnType<typeof summarize>;
+            try {
+              got = summarize(file, Infinity);
+            } catch (e) {
+              if (!(e instanceof TranscriptSkip)) throw e;
+              unread = e;
+              continue;
+            }
+            if (!('session' in got)) continue;
+            for (const b of got.session.branches) branches.add(b);
+            if (newest === undefined || lastEvent({ file, s: got.session }) > lastEvent(newest)) newest = { file, s: got.session };
           }
-          if (newest === undefined) return;
-          const pr = await resolvePr(newest.s, gh);
+          if (newest === undefined) {
+            if (unread !== undefined) throw unread;
+            return;
+          }
+          const pr = await resolvePr({ branches: [...branches], prUrls: newest.s.prUrls }, gh);
           if (pr === null || pr === h.pr) return;
           append(historyUpdateLine({ session: h.session, pr, prSeenAt: now }));
           report.updates++;

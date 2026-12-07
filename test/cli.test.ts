@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { createServer, request } from 'node:http';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer, request, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -28,7 +28,110 @@ test('parseArgs parses lounge flags', () => {
 
 test('parseArgs parses serve, which never opens a window', () => {
   assert.deepEqual(parseArgs(['serve']), { cmd: 'serve', demo: false, port: 8737, open: false, lang: 'en' });
-  assert.deepEqual(parseArgs(['serve', '--port', '9000', '--lang', 'pt-BR']), { cmd: 'serve', demo: false, port: 9000, open: false, lang: 'pt-BR' });
+  assert.deepEqual(parseArgs(['serve', '--port', '9000']), { cmd: 'serve', demo: false, port: 9000, open: false, lang: 'en' });
+});
+
+test('parseArgs: serve rejects --demo, --no-open and --lang', () => {
+  for (const flags of [['--demo'], ['--no-open'], ['--lang', 'pt-BR']]) {
+    assert.deepEqual(parseArgs(['serve', ...flags]), { cmd: 'usage', error: 'usage: maitre serve [--port <n>]' }, flags.join(' '));
+  }
+});
+
+test('parseArgs: a missing or invalid port is a usage error, never a swallowed flag', () => {
+  for (const rest of [['--port'], ['--port', '--demo'], ['--port', ''], ['--port', 'abc'], ['--port', '-1'], ['--port', '1.5'], ['--port', '0x10'], ['--port', '65536']]) {
+    for (const cmd of ['lounge', 'serve']) {
+      const r = parseArgs([cmd, ...rest]);
+      assert.equal(r.cmd, 'usage', `${cmd} ${rest.join(' ')}`);
+      assert.match((r as { error: string }).error, /^--port needs a number from 0 to 65535$/);
+    }
+  }
+  assert.equal((parseArgs(['lounge', '--port', '65535']) as { port: number }).port, 65535);
+});
+
+test('maitre with an unknown command prints help to stderr and exits 2; help still exits 0', () => {
+  for (const argv of [['bogus'], ['--demo'], ['bogus', 'lounge']]) {
+    const r = spawnSync(process.execPath, [MAITRE, ...argv], { encoding: 'utf8' });
+    assert.equal(r.status, 2, argv.join(' '));
+    assert.equal(r.stdout, '');
+    assert.equal(r.stderr, `maitre: unknown command: ${argv[0]}\n\n${HELP}\n`);
+  }
+  for (const argv of [['help'], ['--help'], ['-h'], ['lounge', '--help']]) {
+    const r = spawnSync(process.execPath, [MAITRE, ...argv], { encoding: 'utf8' });
+    assert.equal(r.status, 0, argv.join(' '));
+    assert.equal(r.stdout, `${HELP}\n`);
+  }
+});
+
+// A copy of the built CLI with no lounge/ beside it.
+test('maitre lounge and serve with lounge/ missing print one line and exit 1', () => {
+  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+  const dir = mkdtempSync(join(tmpdir(), 'maitre-noui-'));
+  try {
+    for (const sub of ['bin', 'dist/src']) cpSync(join(root, sub), join(dir, sub), { recursive: true });
+    copyFileSync(join(root, 'package.json'), join(dir, 'package.json'));
+    for (const argv of [['lounge', '--demo', '--no-open', '--port', '0'], ['serve', '--port', '0']]) {
+      const r = spawnSync(process.execPath, [join(dir, 'bin', 'maitre'), ...argv], {
+        env: { PATH: process.env.PATH ?? '', MAITRE_HOME: join(dir, 'home'), CLAUDE_CONFIG_DIR: join(dir, 'claude-config') },
+        encoding: 'utf8',
+        timeout: 15_000,
+      });
+      assert.equal(r.status, 1, r.stderr);
+      assert.equal(r.stderr, `maitre: could not start the lounge: ${join(dir, 'lounge')} is missing\n`);
+      assert.equal(r.stdout, '');
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// The port and the 20 after it: every one the lounge server tries.
+async function busyPorts(): Promise<{ port: number; close: () => void }> {
+  for (let port = 21_000; port < 30_000; port += 101) {
+    const held: Server[] = [];
+    const close = () => held.forEach((s) => s.close());
+    try {
+      for (let i = 0; i < 21; i++) {
+        const s = createServer();
+        await new Promise<void>((res, rej) => s.once('error', rej).listen(port + i, '127.0.0.1', res));
+        held.push(s);
+      }
+      return { port, close };
+    } catch {
+      close();
+    }
+  }
+  throw new Error('no 21 free ports in a row');
+}
+
+test('maitre lounge with every fallback port busy prints one line and exits 1', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-busy-'));
+  const busy = await busyPorts();
+  const p = run(home, ['lounge', '--no-open', '--port', String(busy.port)]);
+  try {
+    assert.equal(await p.exited, 1);
+    assert.match(p.out(), /^maitre: could not start the lounge: [^\n]*EADDRINUSE[^\n]*\n$/);
+  } finally {
+    p.child.kill('SIGKILL');
+    busy.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('maitre lounge that cannot open its window says which URL to open by hand, shell-quoted', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
+  const { fb, env } = doors(home);
+  const live = run(home, ['lounge', '--port', '0', '--lang', 'pt-BR'], { ...env, DISPLAY: undefined });
+  try {
+    const m = await live.line(/maitre: no display for a window; open '(\S+)' by hand\n/);
+    const printed = (await live.line(/maitre lounge: (\S+)\n/))[1];
+    assert.equal(m[1], printed);
+    assert.match(m[1]!, /&lang=pt-BR$/);
+  } finally {
+    live.child.kill('SIGTERM');
+    await live.exited;
+    fb.cleanup();
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('parseArgs defaults', () => {
@@ -504,9 +607,10 @@ test('maitre open without a display prints a one-time URL and exits 1', async ()
   const serve = run(home, ['serve', '--port', '0']);
   try {
     const port = Number((await serve.line(/maitre serve: \S+:(\d+)\S*\n/))[1]);
-    const open = run(home, ['open'], { ...env, DISPLAY: undefined });
+    const open = run(home, ['open'], { ...env, DISPLAY: undefined, LC_ALL: 'pt_BR.UTF-8' });
     assert.equal(await open.exited, 1);
-    const m = /no display for a window; open (http:\/\/127\.0\.0\.1:(\d+)\/\?ticket=[0-9a-f]{64}) within a minute/.exec(open.out());
+    // Quoted: pasted bare, the & before lang= would background the command.
+    const m = /no display for a window; open '(http:\/\/127\.0\.0\.1:(\d+)\/\?ticket=[0-9a-f]{64}&lang=pt-BR)' within a minute/.exec(open.out());
     assert.ok(m, open.out());
     assert.equal(Number(m[2]), port);
     assert.ok(!open.out().includes(readInfo(home).token));

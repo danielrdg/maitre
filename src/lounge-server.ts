@@ -72,12 +72,18 @@ function cookieValue(header: string | undefined, name: string): string | undefin
 
 function listen(server: Server, port: number, host: string): Promise<void> {
   return new Promise((res, rej) => {
-    const onError = (err: Error) => rej(err);
-    server.once('error', onError);
-    server.listen(port, host, () => {
+    const onListening = () => {
       server.off('error', onError);
       res();
-    });
+    };
+    // Both come off together: a listener left by each busy port prints a MaxListeners warning after ten.
+    const onError = (err: Error) => {
+      server.off('listening', onListening);
+      rej(err);
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
   });
 }
 

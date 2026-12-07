@@ -12,10 +12,16 @@ const walk = dir => readdirSync(dir).flatMap(n => {
   return statSync(p).isDirectory() ? walk(p) : [p];
 });
 
+// `cdn` counts only in a URL's host, so an identifier such as `cdnUrl` is not a hit.
+const EXTERNAL = /googleapis|gstatic|https?:\/\/|\/\/[\w.-]*\bcdn\b/i;
+
 test('lounge text assets have no external URLs or CDN references', () => {
+  for (const s of ['//cdn.example.com/x.js', "url('//static-cdn.example.com/f.ttf')"]) assert.match(s, EXTERNAL);
+  for (const s of ['const cdnUrl = 1;', 'opts.cdn.path', '// cdn is not used']) assert.doesNotMatch(s, EXTERNAL);
+
   const files = walk(LOUNGE).filter(f => ['.html', '.css', '.js'].includes(extname(f)));
   assert.ok(files.length > 0);
-  const hits = files.filter(f => /googleapis|gstatic|cdn|https?:\/\//i.test(readFileSync(f, 'utf8')));
+  const hits = files.filter(f => EXTERNAL.test(readFileSync(f, 'utf8')));
   assert.deepEqual(hits.map(f => f.slice(ROOT.length + 1)), []);
 });
 
@@ -39,4 +45,12 @@ test('style.css declares @font-face for each bundled file with swap', () => {
   }
   assert.ok(faces.every(b => /font-display:\s*swap/.test(b)));
   assert.match(css, /font-weight:\s*400 700/);
+});
+
+test('@font-face family names are the ones --font-pixel and --font-tag ask for', () => {
+  const css = readFileSync(join(LOUNGE, 'style.css'), 'utf8');
+  const faces = (css.match(/@font-face\s*{[^}]*}/g) ?? []).map(b => [b.match(/font-family:\s*'([^']+)'/)?.[1], b.match(/url\('fonts\/([A-Za-z]+)/)?.[1]]);
+  const first = name => css.match(new RegExp(`${name}:\\s*'([^']+)'`))?.[1];
+  const pixel = first('--font-pixel'), tag = first('--font-tag');
+  assert.deepEqual(faces, [[pixel, 'PixelifySans'], [tag, 'Silkscreen'], [tag, 'Silkscreen']]);
 });

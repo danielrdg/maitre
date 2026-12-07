@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { hudModel, renderHud, renderHelp, LEGEND, viewsModel, renderViews, chipModel, nextTheme, themeButtonModel, tagRise } from '../../lounge/js/hud.js';
 import { THEME_IDS } from '../../lounge/js/themes.js';
+import { createBell } from '../../lounge/js/live.js';
 
 // Just enough DOM for the HUD renderers.
 function fakeDoc() {
@@ -90,6 +91,20 @@ test('the chip names the first room that needs you, with its project, and counts
   assert.equal(m.more, 1);
   assert.equal(chipModel([agent('s', 'blocked', 'scratch')]).project, 'scratch');
   assert.equal(chipModel([agent('s', 'blocked', undefined)]).project, null, 'a room not placed yet has no project to name');
+});
+
+test('the bell ignores agents in the ready pose: no chip, no ring, no count', () => {
+  const ready = { label: 'r', state: 'ready', walking: false, info: { project: 'api' } };
+  assert.equal(chipModel([ready]), null);
+  const m = chipModel([ready, { ...ready, label: 'b', state: 'blocked' }]);
+  assert.deepEqual([m.agent.label, m.more], ['b', 0]);
+
+  let rings = 0;
+  const bell = createBell({ ring: () => rings++ });
+  bell.snapshot([{ room: 'r', state: 'ready' }], 0);
+  bell.room({ room: 's', state: 'ready' }, 1);
+  bell.tick(100);
+  assert.deepEqual([rings, bell.count], [0, 0]);
 });
 
 test('with several rooms at the bell, the chip names the one waiting longest', () => {

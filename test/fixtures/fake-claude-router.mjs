@@ -4,6 +4,7 @@
 // FAKE_CLAUDE_REPLIES: a JSON file of [substring, stdout] pairs; the first pair whose substring occurs in any argv
 // element answers, else FAKE_CLAUDE_STDOUT.
 // FAKE_CLAUDE_STDOUT: what to print. FAKE_CLAUDE_SLEEP_MS: sleep before answering. FAKE_CLAUDE_EXIT: exit code.
+// FAKE_CLAUDE_SIGNAL: kill itself with this signal instead of answering.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
 const log = process.env.FAKE_CLAUDE_LOG;
@@ -23,6 +24,10 @@ if (replies) {
   const argv = process.argv.slice(2);
   const hit = JSON.parse(readFileSync(replies, 'utf8')).find(([needle]) => argv.some((a) => a.includes(needle)));
   if (hit) reply = hit[1];
+}
+if (process.env.FAKE_CLAUDE_SIGNAL) {
+  process.kill(process.pid, process.env.FAKE_CLAUDE_SIGNAL);
+  await new Promise((r) => setTimeout(r, 10_000));
 }
 process.stdout.write(reply);
 process.exit(Number(process.env.FAKE_CLAUDE_EXIT ?? 0));

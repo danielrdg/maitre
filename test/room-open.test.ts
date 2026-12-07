@@ -861,7 +861,7 @@ test('maitre room send to a busy room says it will see it during this turn', () 
     env: { ...sb.env, FAKE_HERDR_PROMPT_HOOK: '0', MAITRE_SEND_CONFIRM_MS: '300' },
     encoding: 'utf8',
   });
-  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.status, 4, r.stderr);
   assert.equal(r.stdout, "sent to x — it's busy and will see it during this turn\n");
 });
 

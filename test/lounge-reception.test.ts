@@ -518,7 +518,7 @@ test('reception: with one running and 3 waiting, the next request gets 429 and i
   assert.deepEqual(requestFiles(), ['1.md', '2.md', '3.md', '4.md']);
 });
 
-test('reception: past the ceiling the caller gets 504, and the next request runs only after the slow one ends', async () => {
+test('reception: past the ceiling the caller gets 504, and the next request runs only after the slow one ends', { timeout: 30_000 }, async (t) => {
   writeIndex([]);
   const g = gate();
   const order: string[] = [];
@@ -531,12 +531,21 @@ test('reception: past the ceiling the caller gets 504, and the next request runs
       return { id, route: { ...SCRATCH_ROUTE, model: 'haiku', question: 'which?' } as any };
     },
   };
-  const port = await start({ deps, queue: new ReceptionQueue({ timeoutMs: 300 }) });
-  const slow = await post(port, { text: 'slow' });
+  const queue = new ReceptionQueue({ timeoutMs: 300 });
+  const port = await start({ deps, queue });
+  // The queue's timers fire only on tick(), so a loaded machine cannot expire the second request.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const until = async (done: () => boolean) => {
+    while (!done()) await new Promise((r) => setImmediate(r));
+  };
+  const slowRes = post(port, { text: 'slow' });
+  await until(() => order.length === 1);
+  t.mock.timers.tick(300);
+  const slow = await slowRes;
   assert.equal(slow.status, 504);
   assert.equal(slow.json.kind, 'error');
   const next = post(port, { text: 'next' });
-  await tick(50);
+  await until(() => queue.waitingCount === 1);
   assert.deepEqual(order, ['start 1']);
   g.open();
   // The next request waits for the slot within its wait cap, and its own ceiling starts when it runs.

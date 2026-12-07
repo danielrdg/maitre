@@ -338,31 +338,36 @@ test('maitre lounge serves the live state of real rooms', async () => {
   });
   const exited = new Promise<number | null>((res) => child.on('exit', (c) => res(c)));
   try {
-    const url = await new Promise<string>((res, rej) => {
-      let out = '';
-      child.stdout.setEncoding('utf8');
-      child.stdout.on('data', (c: string) => {
-        out += c;
-        const m = /maitre lounge: (\S+)/.exec(out);
-        if (m) res(m[1]);
+    let code: number | null;
+    try {
+      const url = await new Promise<string>((res, rej) => {
+        let out = '';
+        child.stdout.setEncoding('utf8');
+        child.stdout.on('data', (c: string) => {
+          out += c;
+          const m = /maitre lounge: (\S+)/.exec(out);
+          if (m) res(m[1]);
+        });
+        child.on('exit', () => rej(new Error(`lounge exited early: ${out}`)));
       });
-      child.on('exit', () => rej(new Error(`lounge exited early: ${out}`)));
-    });
-    assert.doesNotMatch(url, /demo=1/);
-    const key = new URL(url).searchParams.get('key');
-    const info = JSON.parse(readFileSync(loungeFile({ MAITRE_HOME: home }), 'utf8')) as { port: number; token: string; pid: number };
-    assert.deepEqual(info, { port: Number(new URL(url).port), token: key, pid: child.pid });
-    const api = new URL(url);
-    api.pathname = '/api/state';
-    api.search = `?key=${key}`;
-    const res = await fetch(api);
-    assert.equal(res.status, 200);
-    const body = (await res.json()) as { rooms: { room: string }[] };
-    assert.deepEqual(body.rooms.map((r) => r.room), ['t1']);
-  } finally {
-    child.kill('SIGTERM');
-    assert.equal(await exited, 0);
+      assert.doesNotMatch(url, /demo=1/);
+      const key = new URL(url).searchParams.get('key');
+      const info = JSON.parse(readFileSync(loungeFile({ MAITRE_HOME: home }), 'utf8')) as { port: number; token: string; pid: number };
+      assert.deepEqual(info, { port: Number(new URL(url).port), token: key, pid: child.pid });
+      const api = new URL(url);
+      api.pathname = '/api/state';
+      api.search = `?key=${key}`;
+      const res = await fetch(api);
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as { rooms: { room: string }[] };
+      assert.deepEqual(body.rooms.map((r) => r.room), ['t1']);
+    } finally {
+      child.kill('SIGTERM');
+      code = await exited;
+    }
+    assert.equal(code, 0);
     assert.equal(readInfo(home).pid, 0);
+  } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });

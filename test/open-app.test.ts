@@ -189,9 +189,16 @@ test('ticketUrl sends no token to a port that answers the ping but cannot prove 
   }
 });
 
-async function stopServe(home: string): Promise<void> {
-  const pid = readLoungeInfo({ MAITRE_HOME: home })?.pid;
-  if (!pid) return;
+// Preloaded into the `serve` a test starts: a free port instead of the real lounge's 8737, and its pid on
+// disk so it is killed even when it never claimed lounge.json.
+function servePreload(home: string): { preload: string; stop: () => Promise<void> } {
+  const preload = join(home, 'serve-preload.cjs');
+  const pidFile = join(home, 'serve.pid');
+  writeFileSync(preload, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.argv.push('--port', '0');\ndelete process.env.NODE_OPTIONS;\n`);
+  return { preload, stop: () => (existsSync(pidFile) ? stopPid(Number(readFileSync(pidFile, 'utf8'))) : Promise.resolve()) };
+}
+
+async function stopPid(pid: number): Promise<void> {
   try {
     process.kill(pid, 'SIGTERM');
   } catch {
@@ -228,10 +235,12 @@ test('ensureLounge without a unit starts serve detached over a stale file from a
   fb.add('systemctl');
   const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
   writeFileSync(loungeFile(env), JSON.stringify({ port: 1, token: TOKEN, pid: dead }));
+  const serve = servePreload(home);
   try {
-    const info = await ensureLounge(env);
+    const info = await ensureLounge({ ...env, NODE_OPTIONS: `--require ${serve.preload}` });
     assert.notEqual(info.token, TOKEN);
     assert.notEqual(info.pid, dead);
+    assert.equal(readFileSync(join(home, 'serve.pid'), 'utf8'), String(info.pid), 'the preload reached serve: free port, killable');
     assert.deepEqual(readLoungeInfo(env), info);
     const ping = (await (await fetch(`http://127.0.0.1:${info.port}/api/ping`)).json()) as { pid: number };
     assert.equal(ping.pid, info.pid);
@@ -239,7 +248,7 @@ test('ensureLounge without a unit starts serve detached over a stale file from a
     assert.match(readFileSync(join(home, 'serve.log'), 'utf8'), /maitre serve: http:\/\/127\.0\.0\.1:\d+\/\n/);
     assert.deepEqual(fb.calls('systemctl'), [], 'no unit, no systemctl');
   } finally {
-    await stopServe(home);
+    await serve.stop();
   }
 });
 
@@ -248,14 +257,15 @@ test('ensureLounge with the unit installed starts it through systemctl --user', 
   const unitDir = join(home, 'config', 'systemd', 'user');
   mkdirSync(unitDir, { recursive: true });
   writeFileSync(join(unitDir, 'maitre.service'), '# Managed by maitre setup\n');
-  fb.add('systemctl', { spawn: [process.execPath, MAITRE, 'serve'] });
+  const serve = servePreload(home);
+  fb.add('systemctl', { spawn: [process.execPath, '--require', serve.preload, MAITRE, 'serve'] });
   try {
     const info = await ensureLounge(env);
     assert.deepEqual(fb.calls('systemctl'), [['--user', 'start', 'maitre']]);
     assert.deepEqual(readLoungeInfo(env), info);
     assert.equal(existsSync(join(home, 'serve.log')), false, 'the unit logs to the journal');
   } finally {
-    await stopServe(home);
+    await serve.stop();
   }
 });
 

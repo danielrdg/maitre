@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +35,44 @@ test('storeRequest keeps the text byte for byte', async () => {
     const id = await storeRequest(text, { MAITRE_HOME: home });
     assert.equal(readFileSync(join(home, 'reception', 'requests', `${id}.md`), 'utf8'), text);
   } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// Each child says it is ready, then both allocate at once when told to go.
+const ALLOCATOR = `
+const { storeRequest } = await import(process.argv[1]);
+const [, , home, tag, n] = process.argv;
+process.stdin.once('data', () => {
+  const ids = Array.from({ length: Number(n) }, (_, i) => storeRequest(home, tag + '-' + i));
+  process.stdout.write(JSON.stringify(ids));
+  process.stdin.destroy();
+});
+process.stdout.write('ready\\n');
+`;
+
+test('two processes allocating at once never get the same id', async () => {
+  const home = tmpHome();
+  const module = new URL('../../hooks/requests.mjs', import.meta.url).href;
+  const n = 200;
+  const children = ['a', 'b'].map((tag) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', ALLOCATOR, module, home, tag, String(n)], { stdio: ['pipe', 'pipe', 'inherit'] });
+    let out = '';
+    child.stdout.setEncoding('utf8').on('data', (c: string) => (out += c));
+    const ready = new Promise((r) => child.stdout.once('data', r));
+    const done = new Promise<(number | null)[]>((res, rej) => child.on('close', (code) => (code === 0 ? res(JSON.parse(out.slice('ready\n'.length))) : rej(new Error(`allocator exited ${code}`)))));
+    return { tag, child, ready, done };
+  });
+  try {
+    await Promise.all(children.map((c) => c.ready));
+    for (const c of children) c.child.stdin.write('go\n');
+    const results = await Promise.all(children.map((c) => c.done));
+    assert.equal(new Set(results.flat()).size, 2 * n);
+    const dir = join(home, 'reception', 'requests');
+    assert.equal(readdirSync(dir).length, 2 * n);
+    results.forEach((ids, k) => ids.forEach((id, i) => assert.equal(readFileSync(join(dir, `${id}.md`), 'utf8'), `${children[k]!.tag}-${i}`)));
+  } finally {
+    for (const c of children) c.child.kill('SIGKILL');
     rmSync(home, { recursive: true, force: true });
   }
 });

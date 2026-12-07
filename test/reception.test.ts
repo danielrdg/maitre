@@ -123,7 +123,11 @@ test('buildReceptionCommand is exactly the reception call, with markers stripped
     for (const k of MARKERS) env[k] = 'x';
     env.ANTHROPIC_API_KEY = 'k';
     env.CLAUDE_CODE_USE_BEDROCK = '1';
-    const { cmd, args, env: out } = buildReceptionCommand(env);
+    const user = join(home, 'user');
+    const herdrHook = join(user, '.claude', 'hooks', 'herdr-agent-state.sh');
+    mkdirSync(join(herdrHook, '..'), { recursive: true });
+    writeFileSync(herdrHook, '');
+    const { cmd, args, env: out } = buildReceptionCommand(env, user);
     assert.equal(cmd, 'claude');
     assert.deepEqual(args, [
       '--model', 'sonnet',
@@ -140,7 +144,7 @@ test('buildReceptionCommand is exactly the reception call, with markers stripped
     assert.equal(out.MAITRE_HOME, home);
     assert.equal(out.KEEP, '1');
     assert.equal(out.MAITRE_RECEPTION, '1', "marks the reception's claude as maître's own");
-    assert.ok(existsSync(join(home, 'settings', 'reception.json')));
+    assert.ok(readFileSync(join(home, 'settings', 'reception.json'), 'utf8').includes(herdrHook), "the herdr hook comes from the given user home");
     const dir = join(home, 'reception');
     assert.equal(statSync(dir).mode & 0o777, 0o700);
   } finally {
@@ -153,10 +157,10 @@ test('buildReceptionCommand: a relative MAITRE_HOME becomes absolute; MAITRE_REC
   const prev = process.cwd();
   try {
     process.chdir(cwd);
-    const { args, env } = buildReceptionCommand({ MAITRE_HOME: 'rel', MAITRE_RECEPTION_MODEL: 'haiku' });
+    const { args, env } = buildReceptionCommand({ MAITRE_HOME: 'rel', MAITRE_RECEPTION_MODEL: 'haiku' }, cwd);
     assert.equal(env.MAITRE_HOME, join(cwd, 'rel'));
     assert.deepEqual(args.slice(0, 2), ['--model', 'haiku']);
-    assert.throws(() => buildReceptionCommand({ MAITRE_HOME: 'rel', MAITRE_RECEPTION_MODEL: 'x; rm -rf ~' }), /invalid model/);
+    assert.throws(() => buildReceptionCommand({ MAITRE_HOME: 'rel', MAITRE_RECEPTION_MODEL: 'x; rm -rf ~' }, cwd), /invalid model/);
   } finally {
     process.chdir(prev);
     rmSync(cwd, { recursive: true, force: true });

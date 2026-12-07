@@ -81,7 +81,10 @@ export function boot(doc = document) {
   const makeAudio = () => (audioCtx ??= AC ? new AC() : null);
   const sfx = createSfx({ rng: fxRng, makeCtx: makeAudio });
   if (capture) sfx.setOn(false);
-  const music = new MusicController(makeAudio);
+  let storage = null;
+  // The getter itself throws when the browser blocks storage; a capture run keeps the defaults.
+  try { if (!capture) storage = win.localStorage; } catch { /* nothing is remembered */ }
+  const music = new MusicController(makeAudio, { storage });
   music.setHidden(doc.hidden === true);
   doc.addEventListener('visibilitychange', () => music.setHidden(doc.hidden === true));
 

@@ -192,7 +192,9 @@ function fakeCtx({ resumes = true } = {}) {
     state: 'suspended', currentTime: 0, sampleRate: 8000, destination: node(),
     oscillators: 0, started: 0, resumeCalls: 0, startTimes: [],
     resume() { ctx.resumeCalls++; if (resumes) ctx.state = 'running'; return Promise.resolve(); },
-    gains: [],
+    gains: [], listeners: [],
+    addEventListener(type, fn) { if (type === 'statechange') ctx.listeners.push(fn); },
+    becomes(state) { ctx.state = state; ctx.listeners.forEach(fn => fn()); },
     createGain: () => { const g = node({ gain: param(1) }); ctx.gains.push(g); return g; },
     createBiquadFilter: () => node({ type: 'lowpass', frequency: param(350), Q: param(1) }),
     createOscillator: () => { ctx.oscillators++; return node({ type: 'sine', frequency: param(440), detune: param(0), start(t) { ctx.started++; ctx.startTimes.push(t); }, stop() {} }); },
@@ -601,4 +603,69 @@ test('MusicController: every style plays, and R37/R38 hold with the theme styles
   m.setDefault('bossa');
   assert.equal(m.style, 'off', 'off stays off');
   assert.equal(timers.live.size, 0);
+});
+
+test('MusicController: no interval while the context is suspended', () => {
+  const ctx = fakeCtx({ resumes: false });
+  const timers = fakeTimers();
+  const m = new MusicController(() => ctx, { timers });
+  m.setStyle('house');
+  assert.equal(timers.live.size, 0, 'no context yet');
+  m.onGesture();
+  m.setHidden(true); m.setHidden(false);
+  assert.equal(timers.live.size, 0, 'resume still pending');
+  ctx.becomes('running');
+  assert.equal(timers.live.size, 1);
+  ctx.becomes('suspended');
+  assert.equal(timers.live.size, 0);
+  ctx.becomes('running');
+  assert.equal(timers.live.size, 1);
+  m.setStyle('off');
+  ctx.becomes('suspended'); ctx.becomes('running');
+  assert.equal(timers.live.size, 0, 'off stays off');
+});
+
+function fakeStorage(init) {
+  const data = new Map(init === undefined ? [] : [['maitre.music', init]]);
+  return { getItem: k => data.get(k) ?? null, setItem: (k, v) => { data.set(k, String(v)); } };
+}
+
+test('MusicController: the saved style and volume are restored, silent until a gesture', () => {
+  const storage = fakeStorage(), timers = fakeTimers();
+  const first = new MusicController(() => null, { storage, timers });
+  first.setDefault('house');
+  first.pick('jazz');
+  first.setVolume(0.25);
+  first.setDefault('bossa');
+  const m = new MusicController(() => fakeCtx(), { storage, timers });
+  assert.deepEqual([m.style, m.volume, m.picked], ['jazz', 0.25, true]);
+  assert.equal(timers.live.size, 0);
+  m.setDefault('house');
+  assert.equal(m.style, 'jazz', 'a hand pick holds');
+  m.onGesture();
+  assert.equal(timers.live.size, 1);
+  m.pick('off');
+  assert.equal(new MusicController(() => null, { storage }).style, 'off');
+});
+
+test('MusicController: a saved theme-following choice still follows the theme', () => {
+  const storage = fakeStorage();
+  const first = new MusicController(() => null, { storage });
+  first.setDefault('house');
+  first.pick('house');
+  const m = new MusicController(() => null, { storage });
+  assert.deepEqual([m.style, m.picked], ['house', false]);
+  m.setDefault('jazz');
+  assert.equal(m.style, 'jazz');
+});
+
+test('MusicController: bad or unreadable storage falls back to the defaults', () => {
+  const fail = () => { throw new Error('blocked'); };
+  const bad = ['not json', 'null', '7', '[]', '{"style":"polka","volume":"abc","picked":"yes"}', '{"style":"toString","volume":null}',
+    '{"volume":7}', '{"volume":-1}', '{"volume":1e999}', '{"style":"off","picked":true}'];
+  for (const storage of [...bad.map(fakeStorage), { getItem: fail, setItem: fail }]) {
+    const m = new MusicController(() => null, { storage });
+    assert.deepEqual([m.style, m.volume, m.picked], ['off', 0.6, false], storage.getItem === fail ? 'throwing' : storage.getItem('maitre.music'));
+    assert.doesNotThrow(() => { m.pick('jazz'); m.setVolume(0.1); });
+  }
 });

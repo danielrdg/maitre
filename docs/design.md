@@ -104,6 +104,7 @@ A was chosen.
 | Queued (full house) | Sidewalk | Waits for the doorman (active room cap). |
 | New room, planning | Floor bar | Drinks coffee. |
 | Working | Floor table | Plays cards; each tool used becomes a card. |
+| Orchestrating subagents (working, with at least one) | Floor armchair, one per floor | Sits with the cigar while its subagents pull the levers. |
 | Subagent reading | Slots | Pulls the lever on each read. |
 | Waiting on something outside (CI, build, tests, bot) | Terrace | Smokes; the ashtray fills over time. |
 | Consulting Fable | Moon gate / VIP | Talks to the boss with the cigar. |

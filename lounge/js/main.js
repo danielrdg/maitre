@@ -8,7 +8,7 @@ import { THEMES, themeOf } from './themes.js';
 import { go, rehome, stateAfterAnswer, STACK_DX, calls } from './agents.js';
 import { startSpin, isSpinning } from './slots.js';
 import { createSfx } from './sfx.js';
-import { panelModel, renderPanel, musicMenuModel, renderMusicMenu, appendMarked } from './panel.js';
+import { panelModel, renderPanel, musicMenuModel, renderMusicMenu, appendMarked, stateText } from './panel.js';
 import { MusicController } from './music.js';
 import { hudModel, renderHud, renderHelp, viewsModel, renderViews, chipModel, chipText, themeButtonModel, tagRise } from './hud.js';
 import { STEPS, demoFloors } from './demo.js';
@@ -458,7 +458,7 @@ export function boot(doc = document) {
       : h.kind === 'npc' ? tr(h.ref.kind === 'sax' ? 'tip.sax' : `npc.${h.ref.kind}`)
       : h.kind === 'level' || h.kind === 'call' ? tr('tip.level', { place: levelName(h.key) })
       : h.kind === 'view' ? tr(`view.${h.view}`)
-      : tr('tip.agent', { name: h.ref.label, state: tr(h.ref.info?.parked ? 'state.parked' : `state.${h.ref.state}`) });
+      : tr('tip.agent', { name: h.ref.label, state: h.ref.info?.parked ? tr('state.parked') : stateText(h.ref, lang) });
     tip.style.left = pct(x, W); tip.style.top = pct(y - 6, H);
   });
   cv.addEventListener('mouseleave', () => { tip.style.display = 'none'; });

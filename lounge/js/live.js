@@ -83,8 +83,12 @@ export function roomToAgents(room) {
   if (notice) info.notice = notice;
   const pass = passOf(room.pass);
   if (pass) info.pass = pass;
+  // A working room with live subagents is their orchestrator; every other state stays, so a bell is never hidden.
+  const count = new Set((room.subagents || []).map(s => s.id)).size;
+  let state = liveState(room.state);
+  if (state === 'work' && count) { state = 'boss'; info.orchestrating = count; }
   return {
-    main: { id, label: outside?.label || id, model: colorKey(room.model), state: liveState(room.state), info },
+    main: { id, label: outside?.label || id, model: colorKey(room.model), state, info },
     subagents: (room.subagents || []).map(s => {
       // A subagent seen only through its Agent tool result has no type yet.
       const type = s.type || 'subagent';
@@ -115,6 +119,8 @@ export function createLiveCast(world) {
   const { agents } = world;
   const mains = new Map();
   const subs = new Map();
+  // Rooms with subagents, id → floor, in the order they started: a floor has one armchair.
+  const orchestrators = new Map();
   let seated = false;
 
   // takeSpot only runs on a state change, so an agent sharing a full spot stays off to its side
@@ -138,7 +144,7 @@ export function createLiveCast(world) {
 
   function drop(id) {
     const gone = [...(mains.has(id) ? [mains.get(id)] : []), ...(subs.get(id)?.values() ?? [])].map(leave);
-    mains.delete(id); subs.delete(id);
+    mains.delete(id); subs.delete(id); orchestrators.delete(id);
     return gone;
   }
 
@@ -179,9 +185,36 @@ export function createLiveCast(world) {
     });
   }
 
+  const floorOf = info => (world.floors ? info.project : '');
+  // info.orchestrating marks a room free to sit: one blocked or ready lends the chair, and keeps its place in line.
+  const holderOf = (floor, arriving) => [...orchestrators]
+    .find(([id, f]) => f === floor && (id === arriving || mains.get(id)?.info.orchestrating))?.[0];
+
+  // Settled before the figure moves, so a newcomer never walks to a taken chair and back.
+  function queueForChair(main, hasSubs) {
+    const floor = floorOf(main.info);
+    if (!hasSubs || orchestrators.get(main.id) !== floor) orchestrators.delete(main.id);
+    if (!hasSubs) return;
+    orchestrators.set(main.id, floor);
+    if (main.state === 'boss' && holderOf(floor, main.id) !== main.id) main.state = 'work';
+  }
+
+  // After the rooms moved: a freed or reclaimed armchair changes hands.
+  function seatBosses() {
+    const moved = [];
+    for (const [id, floor] of orchestrators) {
+      const a = mains.get(id);
+      if (!a.info.orchestrating) continue;
+      const state = holderOf(floor) === id ? 'boss' : 'work';
+      if (a.state !== state) { shift(a, state); moved.push(a); }
+    }
+    return moved;
+  }
+
   function apply(room, arriving) {
     const { main, subagents } = roomToAgents(room);
     if (main.state === 'exit') return drop(main.id);
+    queueForChair(main, subagents.length > 0);
     const a = mains.has(main.id) ? update(mains.get(main.id), main) : place(main, arriving);
     mains.set(main.id, a);
     const prev = subs.get(main.id) ?? new Map(), next = new Map();
@@ -201,10 +234,11 @@ export function createLiveCast(world) {
       const open = rooms.filter(r => r.state !== 'exit');
       const { remove } = diffRooms([...mains.keys()], open.map(r => String(r.room)));
       const touched = [...remove.flatMap(drop), ...open.flatMap(r => apply(r, arriving))];
+      touched.push(...seatBosses());
       lineUp(!arriving);
       return touched;
     },
-    room: room => { const touched = apply(room, true); lineUp(false); return touched; },
+    room: room => { const touched = [...apply(room, true), ...seatBosses()]; lineUp(false); return touched; },
     ids: () => [...mains.keys()],
   };
 }

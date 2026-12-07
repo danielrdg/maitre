@@ -319,6 +319,8 @@ export function boot(doc = document) {
     if (nav.view.view !== 'lobby') hide(neon2);
     neon.style.opacity = neonOn ? 1 : 0.25;
     if (building) { flushLabels(); updateChip(tNow); }
+    // Tells a headless capture the first frame is on screen (scripts/verify-capture.mjs waits for it).
+    doc.documentElement.dataset.ready = '1';
   }
 
   let last = null, acc = 0;

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { loadConfig, writeJsonAtomic } from './config.js';
 import { processStart } from './closing.js';
@@ -413,8 +413,6 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   if (skill === undefined) throw new Error(`no verify skill for ${project.name}: set projects.${project.name}.pass.skill in ${join(maitreHome(env), 'config.json')}`);
   const cleanupCmd = isObject(pass) && str(pass.cleanup) && pass.cleanup.trim() !== '' ? pass.cleanup : undefined;
   const extraEnv = isObject(pass) && isObject(pass.env) ? Object.fromEntries(Object.entries(pass.env).filter((e): e is [string, string] => str(e[1]))) : {};
-  // MAITRE_ROUTER keeps this headless run out of the lounge and the plugin's hooks, as for the router.
-  const verifierEnv: NodeJS.ProcessEnv = { ...cleanEnv(env), ...extraEnv, MAITRE_ROUTER: '1' };
   const minutes = isObject(pass) && typeof pass.verifyMinutes === 'number' && pass.verifyMinutes > 0 ? pass.verifyMinutes : DEFAULT_VERIFY_MINUTES;
 
   const view = await exec('gh', ['pr', 'view', prUrl, '--json', 'url,number,title,body,baseRefName,headRefName,headRefOid,files'], { cwd: project.path, env });
@@ -443,6 +441,10 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   };
   const runDir = join(home, 'state', 'pass', 'runs', project.name, leaf);
   const pidFile = join(runDir, '.pid');
+  // MAITRE_ROUTER keeps this headless run out of the lounge and the plugin's hooks, as for the router.
+  // MAITRE_VERIFY_RUN marks every process the run starts, and MAITRE_HOME keeps maitre itself, run by
+  // the verifier, off the owner's home; both come after pass.env, so a project cannot unset them.
+  const verifierEnv: NodeJS.ProcessEnv = { ...cleanEnv(env), ...extraEnv, MAITRE_ROUTER: '1', MAITRE_VERIFY_RUN: runDir, MAITRE_HOME: join(runDir, 'home') };
   const warnings: string[] = [];
   // The project's cleanup (its stack down, say), in the worktree with the run folder; told, never fatal.
   const cleanup = async (): Promise<void> => {
@@ -523,6 +525,8 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
     return kept ? { verdict: saved, evidenceDir, worktree, warnings } : { verdict: saved, evidenceDir, warnings };
   } finally {
     await cleanup().catch((err: Error) => void warnings.push(`the cleanup command failed: ${err.message}`));
+    const left = await stopMarked(runDir).catch(() => []);
+    if (left.length > 0) warnings.push(`stopped ${left.length} process(es) the run left behind`);
     rmSync(pidFile, { force: true });
     if (!kept && existsSync(worktree)) {
       const why = await removeWorktree().catch((err: Error) => err.message);
@@ -533,4 +537,57 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
       }
     }
   }
+}
+
+// This process and its ancestors: never stopped, whatever their environment says.
+function ancestors(): Set<number> {
+  const out = new Set<number>();
+  for (let pid = process.pid; pid > 1 && !out.has(pid); ) {
+    out.add(pid);
+    try {
+      pid = Number(/^\d+ \(.*\) \S+ (\d+)/s.exec(readFileSync(`/proc/${pid}/stat`, 'latin1'))?.[1] ?? 0);
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
+// A zombie has exited; it only waits for its parent to read its status.
+function alive(pid: number): boolean {
+  try {
+    return !/^\d+ \(.*\) Z/s.test(readFileSync(`/proc/${pid}/stat`, 'latin1'));
+  } catch {
+    return false;
+  }
+}
+
+// Stops what a run left behind: each process whose environment has MAITRE_VERIFY_RUN=<runDir>
+// exactly, TERM then KILL. Returns the pids it signalled.
+export async function stopMarked(runDir: string): Promise<number[]> {
+  const needle = `MAITRE_VERIFY_RUN=${runDir}`;
+  const skip = ancestors();
+  const pids: number[] = [];
+  for (const d of readdirSync('/proc')) {
+    if (!/^\d+$/.test(d) || skip.has(Number(d))) continue;
+    try {
+      if (readFileSync(`/proc/${d}/environ`, 'latin1').split('\0').includes(needle)) pids.push(Number(d));
+    } catch {
+      // gone, or another user's
+    }
+  }
+  const signal = (sig: NodeJS.Signals) => {
+    for (const p of pids) {
+      try {
+        process.kill(p, sig);
+      } catch {
+        // already gone
+      }
+    }
+  };
+  if (pids.length === 0) return pids;
+  signal('SIGTERM');
+  for (let i = 0; i < 30 && pids.some(alive); i++) await new Promise((r) => setTimeout(r, 100));
+  signal('SIGKILL');
+  return pids;
 }

@@ -854,3 +854,18 @@ test('the plugin question is asked on a terminal, with the commands it runs, and
   assert.deepEqual(acted(dry.b), [], dry.out);
   assert.ok(dry.out.includes('write '), dry.out);
 });
+
+test('setup refuses to run inside a verifier run (MAITRE_VERIFY_RUN set), except with --dry-run', () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'maitre-setup-vr-'));
+  try {
+    const env = { PATH: join(tmp, 'no-bin'), HOME: tmp, MAITRE_HOME: join(tmp, 'm'), XDG_CONFIG_HOME: join(tmp, 'c'), XDG_DATA_HOME: join(tmp, 'd'), MAITRE_VERIFY_RUN: tmp };
+    const r = spawnSync(process.execPath, [MAITRE, 'setup', '--yes', '--no-service', '--no-shortcut', '--no-plugin'], { env, encoding: 'utf8', input: '' });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /verifier run/);
+    assert.equal(existsSync(join(tmp, 'm')), false, 'nothing installed');
+    const dry = spawnSync(process.execPath, [MAITRE, 'setup', '--yes', '--no-service', '--no-shortcut', '--no-plugin', '--dry-run'], { env, encoding: 'utf8', input: '' });
+    assert.doesNotMatch(dry.stderr, /verifier run/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

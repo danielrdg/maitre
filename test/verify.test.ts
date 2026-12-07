@@ -491,6 +491,47 @@ test('runVerify runs the cleanup command in the worktree with the run folder on 
   }
 });
 
+test('runVerify gives the verifier and the cleanup MAITRE_VERIFY_RUN=<run folder> and MAITRE_HOME=<run folder>/home', async () => {
+  const seen = join(tmpdir(), `maitre-venv-${process.pid}-${Date.now()}`);
+  const w = inproc({ claudeBefore: `echo "$MAITRE_VERIFY_RUN $MAITRE_HOME" > '${seen}'`, pass: { cleanup: `echo "$MAITRE_VERIFY_RUN $MAITRE_HOME" >> '${seen}'; :` } });
+  try {
+    await runVerify(w.pr.url, w.env);
+    const line = `${w.runDir} ${join(w.runDir, 'home')}`;
+    assert.deepEqual(readFileSync(seen, 'utf8').trim().split('\n'), [line, line]);
+  } finally {
+    rmSync(seen, { force: true });
+    w.done();
+  }
+});
+
+test('runVerify stops a process the verifier left behind with its run marker, and only that one', async () => {
+  const pidFile = join(tmpdir(), `maitre-left-${process.pid}-${Date.now()}`);
+  const w = inproc({ claudeBefore: `/bin/sleep 300 >/dev/null 2>&1 & echo $! > '${pidFile}'` });
+  const other = spawn('/bin/sleep', ['300'], { env: { MAITRE_VERIFY_RUN: `${w.runDir}-not` }, stdio: 'ignore' });
+  const alive = (pid: number) => {
+    try {
+      return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'latin1'));
+    } catch {
+      return false;
+    }
+  };
+  try {
+    await runVerify(w.pr.url, w.env);
+    const left = Number(readFileSync(pidFile, 'utf8').trim());
+    assert.equal(alive(left), false, 'the leftover is stopped');
+    assert.equal(alive(other.pid!), true, 'a process of another run is left alone');
+  } finally {
+    other.kill('SIGKILL');
+    try {
+      process.kill(Number(readFileSync(pidFile, 'utf8').trim()), 'SIGKILL');
+    } catch {
+      // already gone
+    }
+    rmSync(pidFile, { force: true });
+    w.done();
+  }
+});
+
 test('runVerify refuses a worktree whose run is live, and recovers one whose run is dead, cleaning up first', async () => {
   const w = inproc();
   const child = spawn('/bin/sleep', ['30']);

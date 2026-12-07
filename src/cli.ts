@@ -473,6 +473,12 @@ export async function main(argv: string[]): Promise<void> {
     return;
   }
   if (args.cmd === 'setup') {
+    // A pass verifier runs maitre's own code; installing it would change the owner's machine.
+    if (process.env.MAITRE_VERIFY_RUN !== undefined && !args.opts.dryRun) {
+      console.error('maitre: setup does not run inside a verifier run (MAITRE_VERIFY_RUN is set); use --dry-run');
+      process.exitCode = 1;
+      return;
+    }
     process.exitCode = await runSetup(args.opts);
     return;
   }

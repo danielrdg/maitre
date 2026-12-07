@@ -1755,7 +1755,8 @@ test('/api/events destroys a client that stops reading, not one still receiving 
     held = [];
     push(big(1));
     push(big(2));
-    await new Promise((r) => setImmediate(r));
+    // 'close' of a destroyed response arrives a few turns later.
+    await new Promise((r) => setTimeout(r, 50));
     assert.equal(d.rooms.listenerCount(), 1, 'the snapshot itself does not count against the cap');
     // The kernel buffers soak up some megabytes first, so push until the server gives up.
     for (let i = 0; i < 1000 && d.rooms.listenerCount() > 0; i++) {

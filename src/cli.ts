@@ -4,6 +4,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, resolve } from 'node:path';
 import { VERSION } from './version.js';
+import { shellQuote } from './herdr.js';
 import { EventTail } from './event-tail.js';
 import { LiveRooms, forTicks, liveRoutes } from './live-api.js';
 import { startTicks, type Ticks } from './lounge-ticks.js';
@@ -93,6 +94,9 @@ const STATS_USAGE = 'usage: maitre stats [--days <n>]';
 const CORRECT_USAGE = 'usage: maitre correct <project> [--days <n>] [--max <n>] [--dry-run]';
 const PASS_USAGE = 'usage: maitre pass verify <pr-url> (exit 0 PASS, 1 ISSUES, 2 BLOCKED, 3 error) | maitre pass status | maitre pass hold|release <pr-url>';
 const HISTORY_USAGE = 'usage: maitre history import [--days <n>] [--dry-run] [--yes]';
+const SERVE_USAGE = 'usage: maitre serve [--port <n>]';
+const PORT_USAGE = '--port needs a number from 0 to 65535';
+const LOUNGE_WORDS = ['lounge', 'serve', 'help', '--help', '-h', '--version', '-v'];
 const STATUS_USAGE = `usage: maitre status <${STATUSES.join('|')}> "<text>" [--option <o>]...`;
 
 const DAY_MS = 86_400_000;
@@ -268,6 +272,7 @@ export function parseArgs(argv: string[]): CliArgs {
     if (argv.length === 1) return { cmd: 'janitor', dryRun: false };
     return argv.length === 2 && argv[1] === '--dry-run' ? { cmd: 'janitor', dryRun: true } : usage(JANITOR_USAGE);
   }
+  if (!LOUNGE_WORDS.includes(argv[0])) return usage(`unknown command: ${safeLine(argv[0])}\n\n${HELP}`);
   const out: LoungeArgs = { cmd: 'help', demo: false, port: 8737, open: true, lang: 'en' };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -278,15 +283,16 @@ export function parseArgs(argv: string[]): CliArgs {
     else if (a === '--demo') out.demo = true;
     else if (a === '--no-open') out.open = false;
     else if (a === '--port') {
-      const p = Number(argv[++i]);
-      if (Number.isInteger(p) && p >= 0 && p <= 65535) out.port = p;
+      const v = argv[++i] ?? '';
+      if (!/^[0-9]+$/.test(v) || Number(v) > 65535) return usage(PORT_USAGE);
+      out.port = Number(v);
     } else if (a === '--lang') {
       const l = argv[++i];
       if (l === 'en' || l === 'pt-BR') out.lang = l;
     }
   }
   if (out.cmd === 'serve') {
-    out.demo = false;
+    if (argv.some((a) => a === '--demo' || a === '--no-open' || a === '--lang')) return usage(SERVE_USAGE);
     out.open = false;
   }
   return out;
@@ -432,6 +438,8 @@ function sendConfirm(): { confirmMs?: number } {
   return Number.isFinite(ms) && ms > 0 ? { confirmMs: ms } : {};
 }
 
+const noWindowReason = (env: NodeJS.ProcessEnv): string => (hasDisplay(env) ? 'no browser found (google-chrome or xdg-open)' : 'no display for a window');
+
 // Usually run from an app icon or a shortcut, with no terminal to read stderr: failures also notify.
 async function openDoor(cmd: 'open' | 'prompt', env: NodeJS.ProcessEnv = process.env): Promise<number> {
   try {
@@ -439,8 +447,8 @@ async function openDoor(cmd: 'open' | 'prompt', env: NodeJS.ProcessEnv = process
     const info = await ensureLounge(env, Number.isFinite(ms) && ms > 0 ? { timeoutMs: ms } : {});
     const url = await ticketUrl(info, cmd === 'open' ? '/' : '/prompt.html', uiLang(env));
     if (openWindow(cmd === 'open' ? 'lounge' : 'prompt', url, env)) return 0;
-    const why = hasDisplay(env) ? 'no browser found (google-chrome or xdg-open)' : 'no display for a window';
-    console.error(`maitre: ${why}; open ${url} within a minute`);
+    const why = noWindowReason(env);
+    console.error(`maitre: ${why}; open ${shellQuote(url)} within a minute`);
     notifyDesktop(why, env);
   } catch (err) {
     const message = (err as Error).message;
@@ -740,6 +748,11 @@ export async function main(argv: string[]): Promise<void> {
     process.exit(code);
   }
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'lounge');
+  const startFailed = (why: string): void => {
+    console.error(`maitre: could not start the lounge: ${why}`);
+    process.exitCode = 1;
+  };
+  if (!isDir(root)) return startFailed(`${root} is missing`);
   const live = !args.demo;
   if (live) {
     const running = await liveLounge();
@@ -769,13 +782,18 @@ export async function main(argv: string[]): Promise<void> {
   board.onDelivered((s, p, d) => sessions?.answered(s, p, d.behavior === 'deny'));
   const hookRoutes = rooms && sessions && sessionRoutes({ sessions, env: process.env, scan: scanDeps, board });
   const loungeRoutes = rooms && liveRoutes(rooms, { tickets, reception });
-  const server = await startLoungeServer({
-    root,
-    port: args.port,
-    token,
-    tickets,
-    routes: loungeRoutes && ((req, res, url, auth) => hookRoutes?.(req, res, url, auth) === true || loungeRoutes(req, res, url, auth)),
-  });
+  let server;
+  try {
+    server = await startLoungeServer({
+      root,
+      port: args.port,
+      token,
+      tickets,
+      routes: loungeRoutes && ((req, res, url, auth) => hookRoutes?.(req, res, url, auth) === true || loungeRoutes(req, res, url, auth)),
+    });
+  } catch (err) {
+    return startFailed((err as Error).message);
+  }
   if (live) claimLounge(server.port);
   const tail = rooms && new EventTail(join(maitreHome(), 'state'), (line) => rooms.apply(line));
   // The first scan is synchronous: existing rooms are replayed before the URL is printed.
@@ -842,7 +860,9 @@ export async function main(argv: string[]): Promise<void> {
     if (args.lang !== 'en') query += `&lang=${args.lang}`;
     console.log(`maitre lounge: ${server.url}${query}`);
     // The window gets a one-time ticket: the key URL above is for this terminal only.
-    if (args.open) openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${query}`);
+    if (args.open && !openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${query}`)) {
+      console.error(`maitre: ${noWindowReason(process.env)}; open ${shellQuote(server.url + query)} by hand`);
+    }
     console.log('Press Ctrl+C to stop.');
   }
   if (rooms) {

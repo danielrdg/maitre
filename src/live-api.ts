@@ -564,12 +564,14 @@ export function liveRoutes(rooms: LiveRooms, opts: { pingMs?: number; tickets?: 
 
     if (url.pathname === '/api/state') {
       if (req.method !== 'GET' && req.method !== 'HEAD') return notAllowed(res, 'GET, HEAD');
+      const body = JSON.stringify({ rooms: rooms.snapshot() });
       res.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
+        'content-length': Buffer.byteLength(body),
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
       });
-      res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ rooms: rooms.snapshot() }));
+      res.end(req.method === 'HEAD' ? undefined : body);
       return true;
     }
 

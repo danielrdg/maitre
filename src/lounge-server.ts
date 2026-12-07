@@ -103,7 +103,7 @@ export async function startLoungeServer(opts: {
   const server = createServer(async (req, res) => {
     const deny = (status: number) => {
       res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
-      res.end(status === 403 ? 'Forbidden' : 'Not found');
+      res.end(status === 403 ? 'Forbidden' : status === 404 ? 'Not found' : 'Internal error');
     };
     try {
       const hostHeader = req.headers.host;
@@ -118,6 +118,15 @@ export async function startLoungeServer(opts: {
       const q = raw.indexOf('?');
       const rawPath = q === -1 ? raw : raw.slice(0, q);
       const params = new URLSearchParams(q === -1 ? '' : raw.slice(q + 1));
+      let url: URL;
+      try {
+        // Concatenate, never resolve: new URL('//evil/x', base) would make "evil" the host.
+        url = new URL(`http://127.0.0.1:${boundPort}${raw}`);
+      } catch {
+        return deny(403);
+      }
+      // Routes match the normalized path and the checks below read the raw one: only paths where both agree pass.
+      if (url.pathname !== rawPath) return deny(404);
 
       if (rawPath === '/api/ping' && (req.method === 'GET' || req.method === 'HEAD')) {
         res.writeHead(200, {
@@ -151,16 +160,7 @@ export async function startLoungeServer(opts: {
       if (auth === undefined) return deny(403);
       if (auth === 'key' || auth === 'ticket') res.setHeader('set-cookie', `${cookieName}=${opts.token}; HttpOnly; SameSite=Strict; Path=/`);
 
-      if (opts.routes) {
-        let url: URL;
-        try {
-          // Concatenate, never resolve: new URL('//evil/x', base) would make "evil" the host.
-          url = new URL(`http://127.0.0.1:${boundPort}${raw}`);
-        } catch {
-          return deny(403);
-        }
-        if (await opts.routes(req, res, url, auth)) return;
-      }
+      if (opts.routes && (await opts.routes(req, res, url, auth))) return;
       if (req.method !== 'GET' && req.method !== 'HEAD') return deny(403);
       // An API no route answered (the demo lounge has none) is never a file.
       if (rawPath.startsWith('/api/')) return deny(403);
@@ -187,6 +187,7 @@ export async function startLoungeServer(opts: {
       }
       const headers: Record<string, string> = {
         'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
+        'content-length': String(body.length),
         'cache-control': 'no-store',
         'x-content-type-options': 'nosniff',
       };
@@ -194,7 +195,7 @@ export async function startLoungeServer(opts: {
       res.end(req.method === 'HEAD' ? undefined : body);
     } catch {
       if (res.headersSent) res.destroy();
-      else deny(404);
+      else deny(500);
     }
   });
 

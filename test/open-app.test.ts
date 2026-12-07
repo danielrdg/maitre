@@ -39,7 +39,7 @@ function sandbox(): { fb: FakeBin; home: string; env: NodeJS.ProcessEnv } {
     fb.cleanup();
     rmSync(home, { recursive: true, force: true });
   });
-  return { fb, home, env: { PATH: fb.bin, DISPLAY: ':99', MAITRE_HOME: home, HOME: home, XDG_CONFIG_HOME: join(home, 'config') } };
+  return { fb, home, env: { PATH: fb.bin, DISPLAY: ':99', MAITRE_HOME: home, HOME: home, XDG_CONFIG_HOME: join(home, 'config'), MAITRE_TOOL_TIMEOUT_MS: '30000' } };
 }
 
 const chromeArgs = (home: string, url: string) => [

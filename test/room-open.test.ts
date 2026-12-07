@@ -406,7 +406,8 @@ test('a request still unsent after that Enter is reported typed, to be sent by h
 test('a request that shows up in the input box only after the first look still gets its Enter, and is confirmed', async () => {
   await openScratch();
   process.env.FAKE_HERDR_PROMPT_HOOK = 'typed-late';
-  assert.deepEqual(await deliverToRoom('x', 'check the logout too', process.env, { confirmMs: 600 }), { result: 'delivered', busy: false });
+  // watchMs: the second look at the box is two more herdr calls away, however long they take.
+  assert.deepEqual(await deliverToRoom('x', 'check the logout too', process.env, { confirmMs: 600, watchMs: 60_000 }), { result: 'delivered', busy: false });
   assert.equal(enters().length, 1);
 });
 

@@ -11,7 +11,8 @@ import { CAP, isObject, str, trimEvent } from './trim.mjs';
 
 const PROTOCOL = 1;
 const POINTER_V = 1;
-const POST_MS = 300;
+// The env override is for tests on a loaded machine.
+const POST_MS = Math.min(10_000, Number(process.env.MAITRE_SESSION_HOOK_POST_MS) || 300);
 const HOLD_MS = 25_000;
 const POLL_MS = HOLD_MS + 5_000;
 const WAIT_MS = 590_000;

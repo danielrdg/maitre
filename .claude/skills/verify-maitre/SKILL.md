@@ -76,11 +76,14 @@ MAITRE_VERIFY_RUN="$RUN" node scripts/verify-capture.mjs --url "$(cat "$RUN/loun
 
 ### Tests
 
+Run only the test files the diff reaches, never the full `npm test`: you run on the owner's machine while rooms work, where the full suite's timing tests fail under load and would read as false ISSUES; CI runs the full suite for the gate. The build from Launch compiles them once; then, for each reached file:
+
 ```sh
-npm test
+node --test dist/test/<name>.test.js >> "$RUN/tests.txt" 2>&1
+node --test test/lounge/<name>.test.mjs >> "$RUN/tests.txt" 2>&1
 ```
 
-Or only the files the diff reaches, after `npm run build`: `node --test dist/test/<name>.test.js test/lounge/<name>.test.mjs`. Save the summary: `npm test > "$RUN/tests.txt" 2>&1`.
+A reached file is a test of a changed source file (`src/x.ts` -> `test/x.test.ts`, `lounge/js/x.js` -> `test/lounge/x.test.mjs`) or a changed test file itself. After a change to a `test/*.ts` file, run `npm run build` again first.
 
 ### The pass itself
 

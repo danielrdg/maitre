@@ -317,15 +317,18 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
     const now = clock();
     const patch = (j: Pick<Job, 'project' | 'number'>, fn: (job: Job) => Job | undefined) =>
       patchJob(j.project, j.number, (x) => (x === undefined ? undefined : fn(x)), env, now);
-    const ringFor = (job: Job, reason: string) => {
+    // `reason` is what rings once per SHA; `shown` may carry details that change between ticks. Returns the line rung.
+    const ringFor = (job: Job, reason: string, shown = reason): string | undefined => {
       const key = `${job.headSha} ${reason}`;
-      if (job.bellRungFor?.includes(key)) return;
+      if (job.bellRungFor?.includes(key)) return undefined;
       patch(job, (j) => ({ ...j, bellRungFor: [...(j.bellRungFor ?? []), key].slice(-RUNG_MAX) }));
+      const line = `pass: ${job.project} #${job.number}: ${shownText(shown, 200)}`;
       try {
-        ring(`pass: ${job.project} #${job.number}: ${shownText(reason, 200)}`);
+        ring(line);
       } catch {
         // best effort
       }
+      return line;
     };
     const hold = (job: Job, reason: string) => {
       const after = patch(job, (j) => ({ ...j, state: 'held', holdReason: reason }));
@@ -511,7 +514,9 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       if (!result.ok && hard.length === 0) {
         const after = patch(job, (j) => (j.state === 'verifying' && j.headSha === job.headSha ? { ...j, gateWaitSince: j.gateWaitSince ?? now, gateErrors: 0 } : undefined));
         if (after !== undefined && now - (after.gateWaitSince ?? now) >= s.gateWaitMs) {
-          ringFor(after, `the gate is still waiting after ${Math.round(s.gateWaitMs / 60_000)} minutes`);
+          const waiting = `the gate is still waiting after ${Math.round(s.gateWaitMs / 60_000)} minutes`;
+          const line = ringFor(after, waiting, `${waiting}: ${result.failures.map((x) => `${x.fact}: ${x.reason}`).join('; ')}`);
+          if (line !== undefined) log(`maitre: ${line}`);
         }
         continue;
       }

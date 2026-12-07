@@ -10,6 +10,9 @@
 // or asked for another origin, unless --allow-errors; the JSON says which.
 // Needs Chrome or Chromium (CHROME_PATH overrides the lookup) and ffmpeg with libx264.
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+
+// The lounge's key and ticket never reach a file or the terminal.
+const redact = (text) => String(text).replace(/([?&](?:key|ticket)=)[^&\s"'#]+/g, '$1…');
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -18,7 +21,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const USAGE = 'usage: node scripts/verify-capture.mjs --url <local url> --out <dir> [--name <n>] [--wait-for <css>] [--seconds <n>] [--fps <n>] [--width <px>] [--height <px>] [--timeout <s>] [--allow-errors]';
 
 function fail(msg, code = 2) {
-  console.error(`verify-capture: ${msg}`);
+  console.error(redact(`verify-capture: ${msg}`));
   process.exit(code);
 }
 
@@ -68,7 +71,7 @@ async function main() {
   const { default: puppeteer } = await import('puppeteer-core');
   mkdirSync(o.out, { recursive: true });
   const origin = new URL(o.url).origin;
-  const log = { url: o.url.replace(/([?&](key|ticket)=)[^&]+/g, '$1…'), pageErrors: [], consoleErrors: [], strayRequests: [] };
+  const log = { url: redact(o.url), pageErrors: [], consoleErrors: [], strayRequests: [] };
   const frames = mkdtempSync(join(o.out, `.${o.name}-frames-`));
   // A fresh profile per capture, so the owner's Chrome profile is never read or written.
   const profile = mkdtempSync(join(tmpdir(), 'maitre-capture-profile-'));
@@ -123,7 +126,7 @@ async function main() {
     rmSync(frames, { recursive: true, force: true });
     rmSync(profile, { recursive: true, force: true });
   }
-  writeFileSync(join(o.out, `${o.name}.json`), `${JSON.stringify(log, null, 2)}\n`);
+  writeFileSync(join(o.out, `${o.name}.json`), `${redact(JSON.stringify(log, null, 2))}\n`);
   console.log(join(o.out, `${o.name}.json`));
   const problems = [
     ...(log.error !== undefined ? [`capture failed: ${log.error}`] : []),
@@ -131,7 +134,7 @@ async function main() {
     ...log.consoleErrors.map((e) => `console error: ${e}`),
     ...log.strayRequests.map((u) => `request to another origin (blocked): ${u}`),
   ];
-  for (const p of problems) console.error(`verify-capture: ${p}`);
+  for (const p of problems) console.error(redact(`verify-capture: ${p}`));
   if (log.error !== undefined || (problems.length > 0 && !o.allowErrors)) process.exitCode = 1;
 }
 

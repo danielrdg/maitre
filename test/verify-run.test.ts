@@ -201,3 +201,36 @@ test('verify-capture records a screenshot and a video of the demo lounge once it
     rmSync(run, { recursive: true, force: true });
   }
 });
+
+test('verify-run cleanup never stops its own ancestors, even when they carry the marker (the verifier runs it through a shell)', () => {
+  const run = mkdtempSync(join(tmpdir(), 'maitre-vr-'));
+  try {
+    // A marked grandparent (playing the verifier) runs a shell that runs the cleanup.
+    const inner = `"${process.execPath}" "${RUN}" cleanup "${run}"; echo cleanup-exit $?`;
+    const r = spawnSync('bash', ['-c', `bash -c '${inner.replace(/'/g, "'\\''")}'; echo GRANDPARENT-ALIVE`], {
+      env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', MAITRE_VERIFY_RUN: run },
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.match(r.stdout, /GRANDPARENT-ALIVE/, `${r.stdout}\n${r.stderr}`);
+    assert.match(r.stdout, /cleanup-exit 0/);
+  } finally {
+    rmSync(run, { recursive: true, force: true });
+  }
+});
+
+test('verify-capture never writes the lounge key to its log, wherever it appears', { skip: noChrome }, async () => {
+  const out = mkdtempSync(join(tmpdir(), 'maitre-vc-'));
+  const page = await servePage('<!doctype html><script>console.error("failed at " + location.href)</script>');
+  try {
+    const r = await runAsync([CAPTURE, '--url', `${page.url}?key=s3cretkey&ticket=t1cket`, '--out', out, '--name', 'p', '--seconds', '0', '--timeout', '3', '--allow-errors']);
+    assert.equal(r.status, 0, r.stderr);
+    const json = readFileSync(join(out, 'p.json'), 'utf8');
+    assert.match(json, /failed at/);
+    assert.doesNotMatch(json, /s3cretkey|t1cket/);
+    assert.doesNotMatch(r.stderr, /s3cretkey|t1cket/);
+  } finally {
+    page.stop();
+    rmSync(out, { recursive: true, force: true });
+  }
+});

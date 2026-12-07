@@ -142,9 +142,24 @@ async function lounge(run, args) {
   fail(`the lounge did not start; see ${log}`, 1);
 }
 
+// This process and every ancestor: the verifier runs cleanup through a shell, and it carries the marker too.
+function ancestors() {
+  const seen = new Set();
+  let pid = process.pid;
+  while (pid > 1 && !seen.has(pid)) {
+    seen.add(pid);
+    try {
+      pid = Number(/^\d+ \(.*\) \S+ (\d+)/s.exec(readFileSync(`/proc/${pid}/stat`, 'latin1'))?.[1] ?? 0);
+    } catch {
+      break;
+    }
+  }
+  return seen;
+}
+
 function marked(run) {
   const needle = `${MARK}=${run}`;
-  const skip = new Set([process.pid, process.ppid]);
+  const skip = ancestors();
   const out = [];
   for (const d of readdirSync('/proc')) {
     if (!/^\d+$/.test(d) || skip.has(Number(d))) continue;

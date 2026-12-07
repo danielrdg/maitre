@@ -238,3 +238,9 @@ test('a room figure wins a click over every object under or over it; else the la
   assert.equal(pickHit([figure, box('npc', 40)], 50, 10).kind, 'npc');
   assert.equal(pickHit([figure], 1, 10), null, 'the 2 px inset stays');
 });
+
+test('an object wins a click over the level or view box behind it, whatever the order', () => {
+  const box = kind => ({ kind, x: 0, y: 0, w: 20, h: 20 });
+  for (const behind of ['level', 'call', 'view']) assert.equal(pickHit([box('neon'), box(behind)], 10, 10).kind, 'neon');
+  assert.equal(pickHit([box('level')], 10, 10).kind, 'level');
+});

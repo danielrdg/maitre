@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { t } from '../../lounge/js/i18n.js';
-import { createWorld, stepWorld, demoActions, makeRngs, STEP, onScreen } from '../../lounge/js/sim.js';
+import { createWorld, stepWorld, demoActions, makeRngs, STEP, onScreen, celebrate } from '../../lounge/js/sim.js';
 import { renderFrame } from '../../lounge/js/scene.js';
 
 // Just enough of a 2D canvas for renderFrame and the sprite builder to run in Node.
@@ -305,3 +305,16 @@ for (const [lang, [blocked, merged, admitted, mergedAgo, leaving, answered]] of 
     assert.equal(t('step.answered', lang, { text: '$& {n}' }), answered);
   });
 }
+
+test('a real merge sounds only with its floor in view, and makes no figure cheer', () => {
+  const floors = [{ project: 'api', floor: 1, theme: 'hall', locked: false }];
+  const world = createWorld({ floors });
+  const heard = [];
+  const hooks = { sfx: { fanfare: () => heard.push('fanfare') } };
+  for (const view of ['floor:other', 'lobby', 'facade']) { world.view = view; celebrate(world, 'floor:api', 1, hooks); }
+  assert.deepEqual(heard, []);
+  world.view = 'floor:api';
+  celebrate(world, 'floor:api', 1, hooks);
+  assert.deepEqual(heard, ['fanfare']);
+  assert.equal(world.cheerUntil, 0);
+});

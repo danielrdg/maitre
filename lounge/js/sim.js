@@ -94,10 +94,11 @@ export function stepWorld(world, dt, tNow, hooks = {}) {
   for (const emit of world.emitters) emit(world.frame, tNow);
 }
 
-// A merge at `place`: fireworks, cheers and the fanfare. hooks: { sfx, popup }.
+// A merge at `place`: fireworks and the fanfare, only with the place in view. No cheering here: it would make
+// rooms that merged nothing look as if they had. hooks: { sfx, popup }.
 export function celebrate(world, place, tNow, hooks = {}) {
-  world.fireworksUntil = tNow + 6; world.fireworksAt = place; world.cheerUntil = tNow + 2.5;
-  (hooks.sfx || QUIET).fanfare(); hooks.popup?.(400, 120, 'pop.merge', false, place);
+  world.fireworksUntil = tNow + 6; world.fireworksAt = place;
+  if (onScreen(world, place)) (hooks.sfx || QUIET).fanfare(); hooks.popup?.(400, 120, 'pop.merge', false, place);
 }
 
 // The demo menu. hooks: { sfx, popup, later(fn, seconds), lang }.
@@ -121,6 +122,7 @@ export function demoActions(world, hooks = {}) {
       const w = agents.find(a => a.state === 'whisky' && !a.walking);
       const place = w ? w.place : world.here ?? null;
       celebrate(world, place, tNow, hooks);
+      world.cheerUntil = tNow + 2.5;
       if (w) {
         w.info.steps = [...(w.info.steps || []), t('step.merged', hooks.lang)];
         if (w.info.pass) w.info.pass = { ...w.info.pass, state: 'merged' };

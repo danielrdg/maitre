@@ -197,6 +197,8 @@ export function boot(doc = document) {
 
   // When the neon sign was last clicked.
   let buzzAt = -9;
+  // Where the facade drew it, which follows the scroll.
+  let facadeNeon = null;
 
   function setView(v) {
     show(nav, v);
@@ -343,6 +345,7 @@ export function boot(doc = document) {
       world.emitters = r.emitters;
       placeTags([]);
       r.tags.forEach(label);
+      facadeNeon = r.neon;
       if (r.neon[1] > 0 && r.neon[1] < H) at(neon, r.neon); else hide(neon);
     }
     if (nav.view.view === 'classic') at(neon, FLOOR.neon);
@@ -460,7 +463,7 @@ export function boot(doc = document) {
   // The neon is an HTML overlay that takes no clicks: its box is listed first, so everything drawn wins over it.
   function hitAt(x, y) {
     const view = nav.view.view;
-    const sign = view === 'classic' ? FLOOR.neon : view === 'lobby' ? LOBBY.neon : null;
+    const sign = view === 'classic' ? FLOOR.neon : view === 'lobby' ? LOBBY.neon : view === 'facade' ? facadeNeon : null;
     return pickHit([
       ...(sign ? [{ kind: 'neon', x: sign[0] - 30, y: sign[1] - 12, w: 60, h: 24 }] : []),
       ...world.hitboxes,

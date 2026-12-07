@@ -1,5 +1,5 @@
 import { mulberry32 } from './rng.js';
-import { addAgent, hasFreeSpot, go, walkIn, seat, retarget, placeOf, SPOTS } from './agents.js';
+import { addAgent, hasFreeSpot, go, walkIn, seat, retarget, placeOf, SPOTS, calls } from './agents.js';
 import { HAIR_STYLES, OUTFITS } from './sim.js';
 import { DingScheduler } from './timing.js';
 import { t } from './i18n.js';
@@ -19,6 +19,17 @@ const liveState = state => (state === 'couch' || state === 'parked' ? 'sleep' : 
 function noticeOf(n) {
   if (!n || typeof n !== 'object' || !NOTICE_KINDS.includes(n.kind) || typeof n.text !== 'string') return undefined;
   return { kind: n.kind, text: n.text, ...(typeof n.url === 'string' && PR_LINK.test(n.url) ? { url: n.url } : {}) };
+}
+
+const PASS_STATES = ['queued', 'verifying', 'issues', 'ready', 'merging', 'merged', 'held'];
+
+function passOf(p) {
+  if (!p || typeof p !== 'object' || !PASS_STATES.includes(p.state) || !Number.isInteger(p.round) || typeof p.sha !== 'string') return undefined;
+  return {
+    state: p.state, round: p.round, sha: p.sha,
+    ...(Number.isInteger(p.maxRounds) ? { maxRounds: p.maxRounds } : {}),
+    ...(typeof p.reason === 'string' ? { reason: p.reason } : {}),
+  };
 }
 
 const HOSTS = ['desktop', 'herdr', 'tmux', 'terminal', 'unknown'];
@@ -70,6 +81,8 @@ export function roomToAgents(room) {
   if (typeof room.guestOf === 'string' && room.guestOf) info.guest = true;
   const notice = noticeOf(room.notice);
   if (notice) info.notice = notice;
+  const pass = passOf(room.pass);
+  if (pass) info.pass = pass;
   return {
     main: { id, label: outside?.label || id, model: colorKey(room.model), state: liveState(room.state), info },
     subagents: (room.subagents || []).map(s => {
@@ -200,19 +213,21 @@ export function createLiveCast(world) {
 // blocked room must still ring. The caller ticks it from a wall-clock timer.
 export function createBell({ ring, ding = new DingScheduler(22) }) {
   let blocked = new Set();
+  const ringing = r => calls({ state: r.state, info: r });
   const ringAt = tNow => { ding.markRung(tNow); ring(tNow); };
   return {
     snapshot(rooms, tNow) {
       ding.muted = false;
-      const next = new Set(rooms.filter(r => r.state === 'blocked').map(r => r.room));
+      const next = new Set(rooms.filter(ringing).map(r => r.room));
       const fresh = [...next].some(id => !blocked.has(id));
       blocked = next;
       if (fresh) ringAt(tNow);
     },
     room(r, tNow) {
       const was = blocked.has(r.room);
-      if (r.state === 'blocked') blocked.add(r.room); else blocked.delete(r.room);
-      if (!was && r.state === 'blocked') ringAt(tNow);
+      const is = ringing(r);
+      if (is) blocked.add(r.room); else blocked.delete(r.room);
+      if (!was && is) ringAt(tNow);
     },
     tick(tNow) { if (ding.shouldRing(tNow, blocked.size)) ring(tNow); },
     // The stream is gone for good: nothing would ever clear the block, so stop repeating. Muting the

@@ -1259,3 +1259,33 @@ test('the values of the details tab carry the val class', () => {
   const vals = walkNodes(root).filter(n => String(n.className ?? '').split(' ').includes('val')).map(n => n.textContent);
   assert.ok(vals.includes('Fix it') && vals.includes('api · main'), 'task and where');
 });
+
+const SHA = 'abcdef0';
+const PASS_LINES = [
+  [{ state: 'queued' }, 'Queued for the verifier', 'Na fila do verificador'],
+  [{ state: 'verifying' }, 'Verifying', 'Verificando'],
+  [{ state: 'issues', round: 1, maxRounds: 2 }, 'ISSUES, round 1 of 2', 'ISSUES, rodada 1 de 2'],
+  [{ state: 'ready' }, 'Would merge', 'Faria o merge'],
+  [{ state: 'merging' }, 'Merging', 'Fazendo o merge'],
+  [{ state: 'merged' }, 'Merged', 'Mergeado'],
+  [{ state: 'held', reason: 'held by hand' }, 'Held: held by hand', 'Retido: held by hand'],
+];
+
+test('the panel shows a Pass line for each state of the job, in both languages, in the details tab', () => {
+  for (const [pass, en, pt] of PASS_LINES) {
+    const a = liveAgent('api');
+    a.info.pass = { round: 0, sha: SHA, ...pass };
+    assert.equal(panelModel(a, 'en').pass, `${en} · ${SHA}`, pass.state);
+    assert.equal(panelModel(a, 'pt-BR').pass, `${pt} · ${SHA}`, pass.state);
+  }
+  assert.equal('pass' in panelModel(liveAgent('api')), false);
+});
+
+test('the details tab draws the Pass line under its label', () => {
+  const a = liveAgent('api');
+  a.info.pass = { state: 'verifying', round: 0, sha: SHA };
+  const root = clickDoc();
+  renderPanel(root, panelModel(a), () => {});
+  const nodes = walkNodes(root).map(n => n.textContent);
+  assert.equal(nodes[nodes.indexOf(t('panel.pass')) + 1], `Verifying · ${SHA}`);
+});

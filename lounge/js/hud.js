@@ -1,3 +1,4 @@
+import { calls } from './agents.js';
 import { t } from './i18n.js';
 import { SCRATCH } from './building.js';
 import { THEME_IDS, nextTheme } from './themes.js';
@@ -152,7 +153,7 @@ export function renderViews(root, model, lang = 'en') {
 
 // The red chip: the room that has needed you longest, among those already at the bell if any are.
 export function chipModel(agents) {
-  const blocked = agents.filter(a => a.state === 'blocked');
+  const blocked = agents.filter(calls);
   if (!blocked.length) return null;
   const since = a => (Number.isFinite(a.info?.since) ? a.info.since : Infinity);
   const atBell = blocked.filter(a => !a.walking);
@@ -162,7 +163,9 @@ export function chipModel(agents) {
 
 // A room still starting has no project yet: the chip names the room alone.
 export function chipText(m, lang = 'en') {
-  const text = t(m.project ? 'chip.needsYou' : 'chip.needsYouAlone', lang, { name: m.agent.label, project: m.project });
+  // A held figure is not at the bell: it stays where its room is.
+  const key = m.agent.state === 'blocked' ? 'chip.needsYou' : 'chip.held';
+  const text = t(m.project ? key : `${key}Alone`, lang, { name: m.agent.label, project: m.project });
   return m.more ? `${text} ${t('chip.more', lang, { n: m.more })}` : text;
 }
 
@@ -172,5 +175,5 @@ export function tagRise(a, withProject = false) {
   if (withProject && a.state === 'smoke') return a.spot % 2 ? 0 : 8;
   if (withProject && a.state === 'blocked') return a.spot % 2 ? 9 : 0;
   return (a.state === 'work' && (a.spot % 2 || a.spot === 4)) || (a.state === 'smoke' && a.spot === 1) || (a.state === 'coffee' && a.spot === 1)
-    || (a.state === 'dance' && a.spot === 1) || (a.state === 'ready' && !a.walking) ? 9 : 0;
+    || (a.state === 'dance' && a.spot === 1) || (!a.walking && (a.state === 'ready' || ['verifying', 'held', 'merged'].includes(a.info?.pass?.state))) ? 9 : 0;
 }

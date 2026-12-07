@@ -14,6 +14,7 @@ import { startLoungeServer, type LoungeServer } from '../src/lounge-server.js';
 import { roomDir } from '../src/paths.js';
 import { writeQueue, type QueueEntry } from '../src/queue.js';
 import { releaseClosing, takeClosing } from '../src/closing.js';
+import { writeJob, type Job } from '../src/pass.js';
 import { readPr, writePr, type PrState } from '../src/pr-state.js';
 import { prTick } from '../src/pr-watch.js';
 import { BRIEF_HEADER, writeBrief } from '../src/room-open.js';
@@ -1684,4 +1685,50 @@ test('forTicks: a session never reaches the doorman, a room always does', () => 
   assert.equal(forTicks({ ...sessionView('s1'), outside: undefined }), true);
   const { outside: _o, ...room } = sessionView('r1');
   assert.equal(forTicks(room), true);
+});
+
+const passJob = (extra: Partial<Job> = {}): Job => ({
+  url: PR, project: 'shop', repo: 'example/repo', number: 7, room: 'r1', headSha: 'abcdef0123456789', state: 'verifying',
+  round: 0, onHold: false, verdicts: [], updatedAt: 1, ...extra,
+});
+
+test("LiveRooms: a room carries the pass job of its own PR, and never another room's", () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-pass-') };
+  for (const room of ['r1', 'other-pr', 'other-project', 'no-pr']) {
+    writeRoomRecord({ ...REC, room, project: room === 'other-project' ? 'api' : 'shop' }, env);
+  }
+  writePr('r1', openPr(), env);
+  writePr('other-pr', openPr({ number: 8 }), env);
+  writePr('other-project', openPr(), env);
+  writeJob(passJob(), env);
+  const rooms = new LiveRooms(env);
+  for (const room of ['r1', 'other-pr', 'other-project', 'no-pr']) rooms.apply(at(room, 'SessionStart', 10));
+  assert.deepEqual(rooms.snapshot().map((r) => [r.room, r.pass]), [
+    ['no-pr', undefined], ['other-pr', undefined], ['other-project', undefined],
+    ['r1', { state: 'verifying', round: 0, sha: 'abcdef0' }],
+  ]);
+});
+
+test('LiveRooms: a rewritten pass job is sent on the next refresh: max rounds on issues, a cleaned reason on a hold, nothing once closed', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-passmove-') };
+  writeFileSync(join(env.MAITRE_HOME, 'config.json'), JSON.stringify({ projects: { shop: { pass: { maxRounds: 4 } } } }));
+  writeRoomRecord({ ...REC, project: 'shop' }, env);
+  writePr('r1', openPr(), env);
+  const rooms = new LiveRooms(env);
+  rooms.apply(at('r1', 'SessionStart', 10));
+  const sent: RoomState['pass'][] = [];
+  rooms.snapshot();
+  rooms.on((r) => sent.push(r.pass));
+  // A reason left over from an earlier state is sent only while the job is held.
+  writeJob(passJob({ state: 'issues', round: 1, holdReason: 'old' }), env);
+  rooms.refresh();
+  writeJob(passJob({ state: 'held', round: 1, holdReason: 'the gate‮ said no\u0007' }), env);
+  rooms.refresh();
+  writeJob(passJob({ state: 'closed', round: 1 }), env);
+  rooms.refresh();
+  assert.deepEqual(sent[0], { state: 'issues', round: 1, sha: 'abcdef0', maxRounds: 4 });
+  assert.equal(sent[1]?.state, 'held');
+  assert.doesNotMatch(sent[1]!.reason!, /[‮\u0007]/);
+  assert.match(sent[1]!.reason!, /^the gate.* said no/);
+  assert.equal(sent[2], undefined);
 });

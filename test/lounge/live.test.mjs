@@ -4,11 +4,11 @@ import { roomToAgents, diffRooms, lookFor, createLiveCast, LiveSource, createBel
 import { STATE_KEYS, t } from '../../lounge/js/i18n.js';
 import { MODEL } from '../../lounge/js/sprites.js';
 import { panelModel, renderPanel } from '../../lounge/js/panel.js';
-import { createWorld, stepWorld, makeRngs, STEP } from '../../lounge/js/sim.js';
+import { createWorld, stepWorld, makeRngs, STEP, demoActions } from '../../lounge/js/sim.js';
 import { createCast, SPOTS, stepAgents, rehome } from '../../lounge/js/agents.js';
 import { mulberry32 } from '../../lounge/js/rng.js';
 import { badgeFor, isDim } from '../../lounge/js/scene.js';
-import { chipModel, chipText } from '../../lounge/js/hud.js';
+import { chipModel, chipText, tagRise } from '../../lounge/js/hud.js';
 
 const room = (over = {}) => ({
   room: 'r1', session: 's-1', model: 'opus', state: 'work', since: 1_000_000, updatedAt: 1_000_000,
@@ -981,4 +981,68 @@ test("in the building a session and its sub-figure stand on its project's floor,
   const unplaced = buildingWorld([{ project: 'api', floor: 1, theme: 'deco', locked: false }]);
   unplaced.cast.snapshot([session({ kind: undefined, project: undefined, branch: undefined })]);
   assert.equal(unplaced.world.agents[0].place, 'lobby', 'no place yet: the lobby, like a room still starting');
+});
+
+const PASS = { state: 'verifying', round: 0, sha: 'abcdef0' };
+const HELD = { state: 'held', round: 1, sha: 'abcdef0', reason: 'held by hand' };
+
+test('a room keeps a well-formed pass job and drops anything else', () => {
+  assert.deepEqual(roomToAgents(room({ pass: { ...HELD, extra: 1 } })).main.info.pass, HELD);
+  assert.deepEqual(roomToAgents(room({ pass: { state: 'issues', round: 1, sha: 'abcdef0', maxRounds: 2 } })).main.info.pass.maxRounds, 2);
+  for (const pass of ['junk', { state: 'closed', round: 0, sha: 'a' }, { state: 'held' }]) {
+    assert.equal('pass' in roomToAgents(room({ pass })).main.info, false);
+  }
+});
+
+test('the stage: a magnifier while verifying, the alert on a hold, the check once merged', () => {
+  const badge = (pass, state = 'work', over = {}) => badgeFor({ state, walking: false, info: { pass, ...over } }, 0);
+  const notice = { notice: { kind: 'merged', text: 'x' } };
+  assert.equal(badge(PASS), 'magnify');
+  assert.equal(badge(HELD, 'whisky', notice), 'alert');
+  assert.equal(badge({ ...PASS, state: 'merged' }, 'dance', notice), 'check', 'the merged notice does not hide the check');
+  assert.equal(badge(PASS, 'blocked'), 'alert', 'a blocked room still comes first');
+  assert.equal(badge(HELD, 'exit'), null);
+  assert.equal(badge({ ...PASS, state: 'queued' }), null);
+});
+
+test('a held job rings the bell and shows on the chip; a room walking out with one does not', () => {
+  const { bell, rings, ticks } = bellOn();
+  bell.snapshot([room({ room: 'a' })], 0);
+  bell.room(room({ room: 'a', state: 'whisky', pass: HELD }), 1);
+  assert.deepEqual(rings, [1]);
+  assert.equal(bell.count, 1);
+  bell.room(room({ room: 'a', state: 'exit', pass: HELD }), 2);
+  ticks(3, 40);
+  assert.deepEqual(rings, [1]);
+
+  const { world, hooks, dings, cast } = liveWorld();
+  cast.snapshot([room({ room: 'a', state: 'whisky', pass: HELD })]);
+  let t = 0;
+  for (let i = 0; i < 25 / STEP; i++) { t += STEP; stepWorld(world, STEP, t, hooks); }
+  assert.ok(dings.length > 0, 'the render loop rings too');
+  assert.equal(chipModel(world.agents).agent.label, 'a');
+});
+
+test('the demo shows a verifying, an ISSUES, a held and a merged job', () => {
+  const states = createCast({ rng: mulberry32(1) }).map(a => a.info?.pass?.state).filter(Boolean).sort();
+  assert.deepEqual(states, ['held', 'issues', 'merged', 'verifying']);
+});
+
+test('the chip for a held job does not say the room is at the lobby bell', () => {
+  const m = { agent: { label: 'a', state: 'whisky' }, project: 'api', more: 0 };
+  assert.equal(chipText(m, 'en'), 'a · api needs you · the pass holds its PR');
+  assert.equal(chipText(m, 'pt-BR'), 'a · api precisa de você · o pass reteve o PR');
+  assert.equal(chipText({ ...m, project: null }, 'en'), 'a needs you · the pass holds its PR');
+});
+
+test("a name tag rises over the pass's balloon, as it does over the ready check", () => {
+  for (const state of ['verifying', 'held', 'merged']) assert.equal(tagRise({ state: 'whisky', spot: 0, walking: false, info: { pass: { state } } }), 9, state);
+  assert.equal(tagRise({ state: 'whisky', spot: 0, walking: false, info: { pass: { state: 'queued' } } }), 0);
+});
+
+test("the demo's merge turns the whisky room's verifying job into a merged one", () => {
+  const { world } = liveWorld();
+  world.agents.push({ id: 'w', state: 'whisky', walking: false, x: 0, y: 0, spot: 0, path: [], info: { steps: [], pass: { state: 'verifying', round: 0, sha: 'abc' } } });
+  demoActions(world, { later: () => {} }).merge(0);
+  assert.equal(world.agents.at(-1).info.pass.state, 'merged');
 });

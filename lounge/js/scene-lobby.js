@@ -1,3 +1,4 @@
+import { calls } from './agents.js';
 import { W, H } from './scene-static.js';
 import { THEMES, lantern, stringLightsOn } from './themes.js';
 import { peopleItems, furnitureItem, liftDoors, vignette, glowOn } from './scene.js';
@@ -73,7 +74,7 @@ export function drawLobby(ctx, bg, s) {
   const glow = glowOn(ctx);
   const hit = [], tags = [];
   const blinkOn = (t % .9) < .6;
-  const alertOn = new Set(world.agents.filter(a => a.state === 'blocked').map(a => a.info?.project));
+  const alertOn = new Set(world.agents.filter(calls).map(a => a.info?.project));
   g.drawImage(bg, 0, 0);
 
   // the terrace
@@ -125,7 +126,7 @@ export function drawLobby(ctx, bg, s) {
   [[220, 44], [470, 46], ...LIFT_LANTERNS].forEach(([x, y], i) => glow(x + 5, y + 9, 56, `rgba(255,186,90,${.26 + Math.sin(t * 6 + i) * .02})`));
   glow(42, 176, 46, 'rgba(255,60,150,.22)'); glow(129, 170, 30, 'rgba(255,200,110,.16)'); glow(540, 22, 26, 'rgba(160,180,255,.14)');
   glow(246, 266, 38, 'rgba(255,200,110,.18)'); glow(382, 168, 40, 'rgba(255,186,90,.1)'); glow(561, 228, 34, 'rgba(255,220,150,.22)');
-  if (blinkOn) agents.filter(a => a.state === 'blocked' && !a.walking).forEach(a => glow(a.x, a.y - 30, 20, 'rgba(255,40,40,.38)'));
+  if (blinkOn) agents.filter(a => calls(a) && !a.walking).forEach(a => glow(a.x, a.y - 30, 20, 'rgba(255,40,40,.38)'));
   g.globalCompositeOperation = 'source-over';
   vignette(W, H, .55, ctx);
   return { hitboxes: hit, tags, neon: LOBBY.neon, terraceNeon: LOBBY.terraceNeon };

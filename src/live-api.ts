@@ -1,12 +1,14 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isClosing } from './closing.js';
 import { countsAsActivity, type HookLine } from './events.js';
+import { DEFAULTS, loadConfig, passSettings } from './config.js';
 import { SCRATCH, openFloors, warnOnce, type Floor, type Warn } from './floors.js';
 import { herdrSession } from './herdr.js';
 import type { LoungeAuth, TicketStore } from './lounge-server.js';
 import { statSync } from 'node:fs';
 import { join } from 'node:path';
 import { roomDir } from './paths.js';
+import { jobFile, readJob, type Job } from './pass.js';
 import { shownText } from './pending.js';
 import { ownsPr, patchPr, readPr, readsNotice, type PrState } from './pr-state.js';
 import { queueFile, readQueue, type QueueEntry } from './queue.js';
@@ -107,6 +109,39 @@ export class LiveRooms {
     }
     const pr = hit.pr;
     return pr !== undefined && ownsPr(rec, pr) ? pr : undefined;
+  }
+
+  // Pass job records, keyed by file and mtime the same way.
+  private readonly jobs = new Map<string, { stamp: string; job: Job | undefined }>();
+
+  // The pass job of a room's own PR, as the lounge is sent it; a closed job says nothing.
+  private passOf(project: string, number: number): RoomState['pass'] {
+    const file = jobFile(project, number, this.env);
+    let stamp: string;
+    try {
+      const st = statSync(file);
+      stamp = `${st.mtimeMs}:${st.size}`;
+    } catch {
+      this.jobs.delete(file);
+      return undefined;
+    }
+    let hit = this.jobs.get(file);
+    if (hit?.stamp !== stamp) {
+      hit = { stamp, job: readJob(project, number, this.env) };
+      this.jobs.set(file, hit);
+    }
+    const job = hit.job;
+    if (job === undefined || job.state === 'closed') return undefined;
+    const out: NonNullable<RoomState['pass']> = { state: job.state, round: job.round, sha: shownText(job.headSha.slice(0, 7), 7) };
+    if (job.state === 'held' && typeof job.holdReason === 'string') out.reason = shownText(job.holdReason, NOTICE_MAX);
+    if (job.state === 'issues') {
+      try {
+        out.maxRounds = passSettings(loadConfig(this.env), project).pass.maxRounds;
+      } catch {
+        out.maxRounds = DEFAULTS.maxRounds;
+      }
+    }
+    return out;
   }
 
   // Claude stopped with the room still open: released for its seat, or gone with a session to resume.
@@ -210,6 +245,8 @@ export class LiveRooms {
     if (out.state === 'exit') return out;
     const pr = this.prOf(rec);
     if (out.prUrl === undefined && pr !== undefined && PR_LINK.test(pr.url)) out.prUrl = pr.url;
+    const pass = pr !== undefined && out.project !== undefined ? this.passOf(out.project, pr.number) : undefined;
+    if (pass !== undefined) out.pass = pass;
     const n = pr?.notice;
     if (n !== undefined && (this.lastPrompt.get(state.room) ?? -Infinity) <= n.since) {
       out.notice = { kind: n.kind, text: shownText(n.text, NOTICE_MAX), ...(PR_LINK.test(n.url) ? { url: n.url } : {}) };

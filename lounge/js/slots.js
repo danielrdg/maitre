@@ -61,7 +61,8 @@ export function stepSlot(slot, t) {
     if (t >= slot.stopAt[r]) {
       slot.spin[r] = false;
       slot.reels[r] = slot.result[r];
-      if (slot.user) slot.events.push('stop');
+      // After a hidden tab, every reel is overdue on the same step: one stop sound, not three.
+      if (slot.user && !slot.events.includes('stop')) slot.events.push('stop');
       if (r === 2 && slot.user) {
         slot.user = false;
         slot.auto = t + 2;

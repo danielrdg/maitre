@@ -309,10 +309,11 @@ export function boot(doc = document) {
       r.tags.forEach(label);
       at(neon2, r.terraceNeon);
     } else {
-      const r = drawFacade(ctx, facadeBg(floors.length), { t: tNow, frame: world.frame, floors, scroll: nav.scroll, lift: nav.lift, agents, tr, makeCanvas,
+      const r = drawFacade(ctx, facadeBg(floors.length), { t: tNow, floors, scroll: nav.scroll, lift: nav.lift, agents, tr, makeCanvas,
         npcs: { maitre: desk, bouncer: world.npcs.find(n => n.kind === 'bouncer') }, ringUntil: world.ringUntil, focus: nav.focus,
         particles: world.particles, carOpen: doorOpen(tNow - carOpenAt) });
       world.hitboxes = r.hitboxes;
+      world.emitters = r.emitters;
       placeTags([]);
       r.tags.forEach(label);
       if (r.neon[1] > 0 && r.neon[1] < H) at(neon, r.neon); else hide(neon);
@@ -348,7 +349,7 @@ export function boot(doc = document) {
     win.requestAnimationFrame(loop);
   }
 
-  // Capture clock: one step, one drawn frame, so frame-gated emitters never skip.
+  // Capture clock: one step, one drawn frame.
   function captureTick() {
     simTime += STEP;
     const due = timers.filter(x => x.at <= simTime); timers = timers.filter(x => x.at > simTime);

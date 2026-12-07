@@ -31,7 +31,7 @@ export function createWorld({ demo = false, rng = Math.random, fxRng = Math.rand
     npcs: createNpcs(),
     slots: SLOT_X.map((x, i) => createSlot(x, i)),
     particles: createParticles(fxRng),
-    hitboxes: [], frame: 0, rng, fxRng,
+    hitboxes: [], emitters: [], frame: 0, rng, fxRng,
     ding: new DingScheduler(22),
     cheerUntil: 0, ringUntil: 0, fireworksUntil: 0, fireworksAt: null, lastCard: 0,
   };
@@ -88,6 +88,8 @@ export function stepWorld(world, dt, tNow, hooks = {}) {
     } else if (outcome === 'lose') { sfx.lose(); hooks.popup?.(s.x + 14, 150, 'pop.lose', true, world.here); }
   });
   stepParticles(world.particles);
+  // Registered by the last drawn frame: only what is on screen emits, from where it was drawn.
+  for (const emit of world.emitters) emit(world.frame, tNow);
 }
 
 // The demo menu. hooks: { sfx, popup, later(fn, seconds) }.

@@ -73,6 +73,7 @@ export function drawLobby(ctx, bg, s) {
   const { t, world, floors, agents, tr } = s;
   const glow = glowOn(ctx);
   const hit = [], tags = [];
+  world.emitters = [];
   const blinkOn = (t % .9) < .6;
   const alertOn = new Set(world.agents.filter(calls).map(a => a.info?.project));
   g.drawImage(bg, 0, 0);

@@ -472,7 +472,10 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
     for (const job of listJobs(env)) {
       if (job.state !== 'verifying' || runs.has(keyOf(job)) || !passAtHead(job)) continue;
       if (job.origin === 'correct') {
-        hold(job, CORRECT_HOLD);
+        // Rung once per job, not once per SHA: the reason never changes.
+        const rungBefore = job.bellRungFor?.some((k) => k.endsWith(` ${CORRECT_HOLD}`)) === true;
+        if (rungBefore) patch(job, (j) => ({ ...j, state: 'held', holdReason: CORRECT_HOLD }));
+        else hold(job, CORRECT_HOLD);
         continue;
       }
       const ps = settingsOf(job.project);

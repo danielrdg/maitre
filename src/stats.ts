@@ -1,4 +1,4 @@
-import type { Revert } from './correct.js';
+import { revertsJob, type Revert, type SquashSettings } from './correct.js';
 import type { HistoryRead, HistorySession } from './history.js';
 import type { Job } from './pass.js';
 import { OUTCOMES } from './outcomes.js';
@@ -227,18 +227,24 @@ export interface PassRow {
   firstPass: number;
   issuesRounds?: number;
   held: number;
+  // Jobs of rooms opened by maitre correct: always held for the owner, so counted apart from held.
+  correct: number;
   mergedByPass: number;
   mergedByHand: number;
-  // Undefined when the base's reverts could not be read.
+  // Undefined when the base's reverts or the squash settings could not be read, or a merged job has no merge commit.
   reverted?: number;
   tooFew: boolean;
 }
 
 const REVERT_MS = 14 * DAY_MS;
-const sameCommit = (a: string, b: string) => a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
+
+export interface ProjectReverts {
+  reverts: Revert[];
+  squash: SquashSettings;
+}
 
 // A job counts in the window by its last update. Merged by the pass: its log has the merging -> merged line.
-export function summarizePass(jobs: Job[], log: PassLogLine[], reverts: Map<string, Revert[]>, o: { now: number; days: number }): PassRow[] {
+export function summarizePass(jobs: Job[], log: PassLogLine[], reverts: Map<string, ProjectReverts>, o: { now: number; days: number }): PassRow[] {
   const since = o.now - o.days * DAY_MS;
   const mergedLine = new Map<string, PassLogLine>();
   for (const l of log) if (l.to === 'merged') mergedLine.set(l.url, l);
@@ -254,29 +260,29 @@ export function summarizePass(jobs: Job[], log: PassLogLine[], reverts: Map<stri
       project,
       prs: js.length,
       firstPass: js.filter((j) => j.verdicts[0]?.verdict === 'PASS').length,
-      held: js.filter((j) => j.state === 'held').length,
+      held: js.filter((j) => j.state === 'held' && j.origin !== 'correct').length,
+      correct: js.filter((j) => j.origin === 'correct').length,
       mergedByPass: byPass,
       mergedByHand: merged.length - byPass,
       tooFew,
     };
     if (!tooFew) row.issuesRounds = median(js.map((j) => j.verdicts.filter((v) => v.verdict === 'ISSUES').length));
-    if (rs !== undefined) {
+    if (rs !== undefined && merged.every((j) => j.mergeCommit !== undefined)) {
       row.reverted = merged.filter((j) => {
-        if (j.mergeCommit === undefined) return false;
         const at = mergedLine.get(j.url)?.ts ?? j.updatedAt;
-        return rs.some((r) => r.at >= at && r.at <= at + REVERT_MS && r.reverts.some((c) => sameCommit(c, j.mergeCommit!)));
+        return rs.reverts.some((r) => r.at >= at && r.at <= at + REVERT_MS && revertsJob(r, j, rs.squash));
       }).length;
     }
     return row;
   });
 }
 
-const PASS_COLUMNS = ['project', 'prs', 'pass-1st', 'issues-rounds', 'held', 'merged-pass', 'merged-hand', 'reverted-14d'];
+const PASS_COLUMNS = ['project', 'prs', 'pass-1st', 'issues-rounds', 'held', 'correct', 'merged-pass', 'merged-hand', 'reverted-14d'];
 
 // Nothing when no job is in the window, so maitre stats is unchanged without the pass.
 export function formatPass(rows: PassRow[]): string[] {
   if (rows.length === 0) return [];
-  const cells = rows.map((r) => [shownText(r.project, 40), String(r.prs), String(r.firstPass), num(r.issuesRounds), String(r.held), String(r.mergedByPass), String(r.mergedByHand), r.reverted === undefined ? '-' : String(r.reverted)]);
+  const cells = rows.map((r) => [shownText(r.project, 40), String(r.prs), String(r.firstPass), num(r.issuesRounds), String(r.held), String(r.correct), String(r.mergedByPass), String(r.mergedByHand), r.reverted === undefined ? '-' : String(r.reverted)]);
   const all = [PASS_COLUMNS, ...cells];
   const widths = PASS_COLUMNS.map((_, i) => Math.max(...all.map((c) => c[i].length)));
   const line = (c: string[]) => `  ${c.map((v, i) => v.padEnd(widths[i])).join(' ')}`.trimEnd();

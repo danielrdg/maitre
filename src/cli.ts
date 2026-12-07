@@ -31,15 +31,16 @@ import { warnOnce } from './floors.js';
 import { wakeRoom } from './wake.js';
 import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './router.js';
 import { loadTable } from './routing-table.js';
-import { PR_URL, runVerify, type VerifyResult } from './verify.js';
+import { PR_URL, repoOf, runVerify, type VerifyResult } from './verify.js';
 import { formatStatus, holdJob, listJobs, passLog, releaseJob } from './pass.js';
-import { parseReverts, revertLogArgs, runCorrect, type Revert } from './correct.js';
+import { parseReverts, parseSquash, revertLogArgs, runCorrect } from './correct.js';
+import { toolEnv } from './pending.js';
 import { readJsonLines } from './jsonl-file.js';
 import { isTaskType } from './task-types.js';
 import { readOutcomes } from './outcome-read.js';
 import { HISTORY, readHistory } from './history.js';
 import { importHistory } from './history-import.js';
-import { formatHistory, formatPass, formatStats, formatTable, loadTableSafe, summarize, summarizeHistory, summarizePass, type PassLogLine } from './stats.js';
+import { formatHistory, formatPass, formatStats, formatTable, loadTableSafe, summarize, summarizeHistory, summarizePass, type PassLogLine, type ProjectReverts } from './stats.js';
 import { formatSuggestions, suggest } from './suggest.js';
 import { safeLine } from './text.js';
 import { STATUSES, runStatus, type RoomStatus } from './status.js';
@@ -291,6 +292,16 @@ export function parseArgs(argv: string[]): CliArgs {
   return out;
 }
 
+const PASS_LOG_CAP = 4 * 1024 * 1024;
+const passLogCut = (env: NodeJS.ProcessEnv): boolean =>
+  [passLog(env), `${passLog(env)}.1`].some((f) => {
+    try {
+      return statSync(f).size > PASS_LOG_CAP;
+    } catch {
+      return false;
+    }
+  });
+
 // Reverts are read from each project's local origin/<base>, without a fetch: stats stays offline.
 function passStatsLines(days: number, now: number, env: NodeJS.ProcessEnv = process.env): string[] {
   const jobs = listJobs(env).filter((j) => j.updatedAt >= now - days * DAY_MS);
@@ -306,17 +317,21 @@ function passStatsLines(days: number, now: number, env: NodeJS.ProcessEnv = proc
         return { skip: 'not JSON' };
       }
     },
-    { names: { line: 'pass.log', file: 'pass.log' }, capBytes: 4 * 1024 * 1024 },
+    { names: { line: 'pass.log', file: 'pass.log' }, capBytes: PASS_LOG_CAP },
   );
   if (log.warning !== undefined) console.error(`maitre: warning: ${log.warning}`);
-  const reverts = new Map<string, Revert[]>();
+  if (passLogCut(env)) console.error(`maitre: warning: pass.log is over ${PASS_LOG_CAP / 1024 / 1024} MB; only its newest part was read`);
+  const reverts = new Map<string, ProjectReverts>();
   const index = readIndex(env);
   for (const project of new Set(jobs.map((j) => j.project))) {
     const p = index.find((x) => x.name === project);
-    if (p === undefined) continue;
+    const repo = p?.remote !== undefined ? repoOf(p.remote) : undefined;
+    if (p === undefined || repo === undefined) continue;
     try {
+      const squash = parseSquash(execFileSync('gh', ['api', `repos/${repo}`], { cwd: p.path, env: toolEnv(env), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 20_000 }));
+      if (squash === undefined) throw new Error('no squash settings');
       const out = execFileSync('git', revertLogArgs(p.base, now - (days + 14) * DAY_MS), { cwd: p.path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
-      reverts.set(project, parseReverts(out));
+      reverts.set(project, { reverts: parseReverts(out), squash });
     } catch {
       console.error(`maitre: warning: could not read the reverts of ${safeLine(project)}`);
     }

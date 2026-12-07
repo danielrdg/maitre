@@ -4,7 +4,8 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { delimiter, dirname, join } from 'node:path';
+import { fakeBin } from './fake-bin.js';
 import { fileURLToPath } from 'node:url';
 import { parseOutcomeLine, type Outcome, type OutcomeRead } from '../src/outcome-read.js';
 import type { HistorySession } from '../src/history.js';
@@ -433,6 +434,7 @@ test('the Pass section: per project, PRs, PASS first, median ISSUES rounds, held
     pjob('app', 3, { verdicts: [verdict('ISSUES'), verdict('ISSUES'), verdict('PASS')], mergeCommit: mc('3') }),
     pjob('app', 4, { state: 'held', verdicts: [verdict('BLOCKED')] }),
     pjob('app', 5, { state: 'ready', verdicts: [verdict('PASS')] }),
+    pjob('app', 8, { state: 'held', origin: 'correct', verdicts: [verdict('PASS')] }),
     pjob('app', 6, { verdicts: [verdict('PASS')], mergeCommit: mc('6') }),
     pjob('app', 7, { updatedAt: NOW - 100 * DAY, verdicts: [verdict('PASS')] }),
     pjob('web', 1, { verdicts: [verdict('PASS')], mergeCommit: mc('9') }),
@@ -441,31 +443,35 @@ test('the Pass section: per project, PRs, PASS first, median ISSUES rounds, held
     { ts: NOW - 5 * DAY, url: jobs[0]!.url, from: 'merging', to: 'merged' },
     { ts: NOW - 5 * DAY, url: jobs[1]!.url, from: 'merging', to: 'merged' },
     { ts: NOW - 30 * DAY, url: jobs[2]!.url, from: 'ready', to: 'merged' },
-    { ts: NOW - 5 * DAY, url: jobs[5]!.url, from: 'ready', to: 'merged' },
+    { ts: NOW - 5 * DAY, url: jobs[6]!.url, from: 'ready', to: 'merged' },
   ];
   const reverts = new Map([
-    ['app', [
-      { sha: mc('f'), at: NOW - 4 * DAY, subject: 'Revert "one"', reverts: [mc('1')] },
-      { sha: mc('e'), at: NOW - DAY, subject: 'Revert "three"', reverts: [mc('3').slice(0, 12)] },
-    ]],
+    ['app', { squash: { title: 'PR_TITLE', message: 'PR_BODY' }, reverts: [
+      { sha: mc('f'), at: NOW - 4 * DAY, subject: 'Revert "one"', body: '', reverts: [mc('1')] },
+      { sha: mc('e'), at: NOW - DAY, subject: 'Revert "three"', body: '', reverts: [mc('3').slice(0, 12)] },
+      { sha: mc('d'), at: NOW - 3 * DAY, subject: 'Revert "six (#6)" (#20)', body: 'Reverts acme/app#6', reverts: [] },
+    ] }],
   ]);
   const rows = summarizePass(jobs, log, reverts, { now: NOW, days: 30 });
   assert.deepEqual(rows, [
-    { project: 'app', prs: 6, firstPass: 3, issuesRounds: 0, held: 1, mergedByPass: 2, mergedByHand: 2, reverted: 1, tooFew: false },
-    { project: 'web', prs: 1, firstPass: 1, held: 0, mergedByPass: 0, mergedByHand: 1, tooFew: true },
+    { project: 'app', prs: 7, firstPass: 4, issuesRounds: 0, held: 1, correct: 1, mergedByPass: 2, mergedByHand: 2, reverted: 2, tooFew: false },
+    { project: 'web', prs: 1, firstPass: 1, held: 0, correct: 0, mergedByPass: 0, mergedByHand: 1, tooFew: true },
   ]);
   assert.deepEqual(formatPass(rows), [
     'Pass',
-    '  project prs pass-1st issues-rounds held merged-pass merged-hand reverted-14d',
-    '  app     6   3        0             1    2           2           1',
-    '  web     1   1        -             0    0           1           -  too few to read',
+    '  project prs pass-1st issues-rounds held correct merged-pass merged-hand reverted-14d',
+    '  app     7   4        0             1    1       2           2           2',
+    '  web     1   1        -             0    0       0           1           -  too few to read',
   ]);
   assert.deepEqual(formatPass(summarizePass([], [], new Map(), { now: NOW, days: 30 })), []);
 });
 
-test('the Pass section: no reverts read for a project shows - and hostile project names never print', () => {
+test('the Pass section: no reverts read, or a merged job without its merge commit, shows -; hostile project names never print', () => {
   const rows = summarizePass([pjob('a\u001b[2Jb', 1, { mergeCommit: 'c'.repeat(40) })], [], new Map(), { now: NOW, days: 30 });
   assert.equal(rows[0]!.reverted, undefined);
+  const known = new Map([['p', { squash: { title: 'PR_TITLE', message: 'PR_BODY' }, reverts: [] }]]);
+  assert.equal(summarizePass([pjob('p', 1, { mergeCommit: 'c'.repeat(40) })], [], known, { now: NOW, days: 30 })[0]!.reverted, 0);
+  assert.equal(summarizePass([pjob('p', 1)], [], known, { now: NOW, days: 30 })[0]!.reverted, undefined);
   const lines = formatPass(rows);
   assert.ok(lines.every((l: string) => !l.includes('\u001b')));
   assert.ok(lines[2]!.includes('a?[2Jb'));
@@ -483,18 +489,23 @@ test('maitre stats prints the Pass section last when pass jobs exist, with rever
     const merged = git('rev-parse', 'HEAD');
     git('commit', '-q', '--allow-empty', '-m', 'Revert "feat: totals"', '-m', `This reverts commit ${merged}.`);
     git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-    writeIndex([{ name: 'app', path: repo, base: 'main', branchPrefix: 'maitre/' }], s.env);
+    writeIndex([{ name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }], s.env);
+    const fake = fakeBin();
+    fake.add('gh', { stdout: JSON.stringify({ squash_merge_commit_title: 'PR_TITLE', squash_merge_commit_message: 'PR_BODY' }) });
+    s.env.PATH = `${fake.bin}${delimiter}${process.env.PATH}`;
     const now = Date.now();
     const j = pjob('app', 1, { updatedAt: now - 1000, verdicts: [verdict('PASS')], mergeCommit: merged });
     writeJob(j, s.env);
     writeFileSync(passLog(s.env), JSON.stringify({ ts: now - 60_000, url: j.url, project: 'app', number: 1, from: 'merging', to: 'merged', sha: SHA_A, round: 0 }) + '\n');
     const r = run(s.env);
+    assert.deepEqual(fake.calls('gh'), [['api', 'repos/acme/app']]);
+    fake.cleanup();
     assert.equal(r.status, 0, r.stderr);
     assert.equal(r.stderr, '');
     assert.deepEqual(r.stdout.trimEnd().split('\n').slice(-3), [
       'Pass',
-      '  project prs pass-1st issues-rounds held merged-pass merged-hand reverted-14d',
-      '  app     1   1        -             0    1           0           1  too few to read',
+      '  project prs pass-1st issues-rounds held correct merged-pass merged-hand reverted-14d',
+      '  app     1   1        -             0    0       1           0           1  too few to read',
     ]);
   } finally {
     s.done();

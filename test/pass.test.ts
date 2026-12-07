@@ -742,7 +742,14 @@ test('a correct room: its job is on hold from the intake, verified on every SHA,
     assert.equal(w.job().holdReason, CORRECT_HOLD);
     assert.equal(w.gateCalls.length, 0);
     assert.equal(w.merges.length, 0);
-    assert.ok(w.rung.some((m) => m.includes(CORRECT_HOLD)));
+    assert.equal(w.rung.filter((m) => m.includes(CORRECT_HOLD)).length, 1);
+    w.prs.set(URL1, { state: 'OPEN', headRefOid: 'c'.repeat(40) });
+    await t.tick(w.env);
+    w.runs[2]!.resolve('PASS');
+    await t.settled();
+    await t.tick(w.env);
+    assert.equal(w.job().state, 'held');
+    assert.equal(w.rung.filter((m) => m.includes(CORRECT_HOLD)).length, 1, 'the same reason rings once per job');
     assert.throws(() => releaseJob(URL1, w.env), /a correct PR is the owner's to merge/);
     holdJob(URL1, w.env);
     assert.throws(() => releaseJob(URL1, w.env), /owner's to merge/);

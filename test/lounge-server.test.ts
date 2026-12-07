@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, symlink } from 'node:fs/promises';
 import { createServer, request, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LiveRooms, liveRoutes } from '../src/live-api.js';
@@ -97,7 +97,7 @@ test('blocks traversal', async () => {
     const probes = ['/../secret.txt', '/..%2fsecret.txt', '/%2e%2e%2fsecret.txt', '/js/..%2f..%2fsecret.txt', '/%2e%2e/secret.txt'];
     for (const p of probes) {
       const { status, body } = await raw(s.port, p, { cookie: `maitre_key_${s.port}=${TOKEN}` });
-      assert.equal(status, 403, `${p} -> ${status}`);
+      assert.equal(status, p === '/../secret.txt' || p === '/%2e%2e/secret.txt' ? 404 : 403, `${p} -> ${status}`);
       assert.ok(!body.includes('"name": "maitre"'), `${p} leaked sentinel`);
     }
   } finally {
@@ -166,6 +166,7 @@ test('port-scoped cookie', async () => {
     assert.ok((res.headers.get('set-cookie') ?? '').startsWith(`maitre_key_${s.port}=`));
     const other = await raw(s.port, '/', { cookie: `maitre_key_${s.port + 1}=${TOKEN}` });
     assert.equal(other.status, 403);
+    assert.equal((await raw(s.port, '/', { cookie: `maitre_key=${TOKEN}` })).status, 403);
   } finally {
     await s.close();
   }
@@ -475,6 +476,116 @@ test('CSRF: a non-GET authenticated by cookie, key or ticket needs Origin and x-
       { method: 'DELETE', auth: 'header' },
       { method: 'GET', auth: 'cookie' },
     ]);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a path the URL parser would rewrite is 404 and reaches no route', async () => {
+  const seen: LoungeAuth[] = [];
+  const s = await startLoungeServer({ root: await fixture(), port: 0, token: TOKEN, routes: stateRoute(seen) });
+  try {
+    const headers = { 'x-maitre-token': TOKEN };
+    for (const p of ['/x/../api/state', '/x/%2e%2e/api/state', '/./api/state', '/api\\state', '/js/./main.js']) {
+      assert.equal((await send(s.port, p, { headers })).status, 404, p);
+    }
+    assert.deepEqual(seen, []);
+    assert.equal((await send(s.port, '/api/state?next=/x/../y', { headers })).status, 200);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a route that throws answers 500; after headers are sent the connection is dropped', async () => {
+  const s = await startLoungeServer({
+    root: await fixture(),
+    port: 0,
+    token: TOKEN,
+    routes: (_req, res, url) => {
+      if (url.pathname === '/api/reject') return Promise.reject(new Error('boom'));
+      if (url.pathname === '/api/half') res.writeHead(200).write('partial');
+      throw new Error('boom');
+    },
+  });
+  try {
+    const headers = { 'x-maitre-token': TOKEN };
+    for (const p of ['/api/throw', '/api/reject']) assert.equal((await send(s.port, p, { headers })).status, 500, p);
+    await assert.rejects(fetch(`http://127.0.0.1:${s.port}/api/half`, { headers }).then((r) => r.text()));
+  } finally {
+    await s.close();
+  }
+});
+
+test('HEAD on /api/state and a static file sends the Content-Length of the GET body', async () => {
+  const s = await ticketServer();
+  try {
+    const headers = { 'x-maitre-token': TOKEN };
+    for (const p of ['/api/state', '/js/main.js']) {
+      const get = await send(s.port, p, { headers });
+      const head = await send(s.port, p, { method: 'HEAD', headers });
+      assert.equal(head.status, 200, p);
+      assert.equal(head.body, '', p);
+      assert.equal(head.headers['content-length'], String(Buffer.byteLength(get.body)), p);
+    }
+  } finally {
+    await s.close();
+  }
+});
+
+test('API routes are refused on a foreign Host or Origin, even with the token', async () => {
+  const seen: LoungeAuth[] = [];
+  const s = await startLoungeServer({ root: await fixture(), port: 0, token: TOKEN, routes: stateRoute(seen) });
+  try {
+    for (const foreign of [{ host: `evil.example:${s.port}` }, { origin: 'http://evil.example' }] as Record<string, string>[]) {
+      const res = await send(s.port, '/api/state', { headers: { 'x-maitre-token': TOKEN, ...foreign } });
+      assert.equal(res.status, 403, JSON.stringify(foreign));
+    }
+    assert.deepEqual(seen, []);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a missing or uppercase Host is refused', async () => {
+  const s = await startLoungeServer({ root: await fixture(), port: 0, token: TOKEN });
+  try {
+    // HTTP/1.0: Node itself answers 400 to a HTTP/1.1 request without Host, before the handler.
+    const bare = await new Promise<string>((resolve, reject) => {
+      let data = '';
+      const c = connect(s.port, '127.0.0.1', () => c.write(`GET /?key=${TOKEN} HTTP/1.0\r\n\r\n`));
+      c.on('data', (d) => (data += d));
+      c.on('end', () => resolve(data));
+      c.on('error', reject);
+    });
+    assert.match(bare, /^HTTP\/1\.1 403 /);
+    assert.equal((await raw(s.port, `/?key=${TOKEN}`, { host: `LOCALHOST:${s.port}` })).status, 403);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a non-GET to a static file is refused', async () => {
+  const s = await startLoungeServer({ root: await fixture(), port: 0, token: TOKEN });
+  try {
+    for (const method of ['POST', 'PUT', 'DELETE']) {
+      const res = await send(s.port, '/js/main.js', { method, headers: { 'x-maitre-token': TOKEN } });
+      assert.equal(res.status, 403, method);
+    }
+  } finally {
+    await s.close();
+  }
+});
+
+test('an encoded // path neither reaches a route nor leaves the root', async () => {
+  const seen: LoungeAuth[] = [];
+  const s = await startLoungeServer({ root: await fixture(), port: 0, token: TOKEN, routes: stateRoute(seen) });
+  try {
+    const headers = { 'x-maitre-token': TOKEN };
+    assert.equal((await send(s.port, '/%2F%2Fapi/state', { headers })).status, 404);
+    const out = await send(s.port, '/%2F%2F..%2Fsecret.txt', { headers });
+    assert.equal(out.status, 403);
+    assert.ok(!out.body.includes('"name": "maitre"'));
+    assert.deepEqual(seen, []);
   } finally {
     await s.close();
   }

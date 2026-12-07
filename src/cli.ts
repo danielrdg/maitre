@@ -12,7 +12,7 @@ import { ReceptionQueue, receptionRoutes } from './lounge-reception.js';
 import { claimLounge, liveLounge, loungeToken, releaseLounge } from './lounge-file.js';
 import { startLoungeServer, TicketStore } from './lounge-server.js';
 import { ensureLounge, hasDisplay, notifyDesktop, openWindow, ticketUrl, uiLang } from './open-app.js';
-import { configPath, loadConfig, saveConfig } from './config.js';
+import { configPath, loadConfig, passSettings, saveConfig, settings } from './config.js';
 import { maitreHome, roomSlug } from './paths.js';
 import { readIndex, scanProjects, writeIndex } from './projects.js';
 import { closeRoom, formatDecisions, janitorTick } from './janitor.js';
@@ -391,7 +391,7 @@ Commands:
   correct       Group a project's recent ISSUES and BLOCKED verdicts, reverts and review comments into mistake classes with one Opus call, and open a room per class to encode it (--dry-run: only print the classes)
   history import Import your own Claude Code sessions as context for stats (one Haiku call per new session)
   pass verify   Verify one PR on the running product with a headless Opus verifier and print its verdict (merges nothing; exit 0 PASS, 1 ISSUES, 2 BLOCKED, 3 error)
-  pass status   List the open pass jobs: project, PR number, state, round, short SHA and why a job is held
+  pass status   List the open pass jobs (project, PR number, state, round, short SHA and why a job is held), then each project with a pass config: enabled, autoMerge and the verifiers cap
   pass hold     Hold a PR's pass job: nothing verifies or merges it until it is released
   pass release  Release a held pass job: back to the gate after a PASS at its head, else back to the queue
   reception     Run the reception in this terminal (the maître session starts it for you)
@@ -657,6 +657,14 @@ export async function main(argv: string[]): Promise<void> {
   }
   if (args.cmd === 'pass-status') {
     for (const line of formatStatus(listJobs(process.env))) console.log(line);
+    const cfg = loadConfig(process.env);
+    const { verifiers } = settings(process.env);
+    const onOff = (b: boolean) => (b ? 'on' : 'off');
+    for (const name of Object.keys(cfg.projects).sort()) {
+      if (!Object.hasOwn(cfg.projects[name] ?? {}, 'pass')) continue;
+      const { pass } = passSettings(cfg, name);
+      console.log(`${name}: enabled ${onOff(pass.enabled)}, autoMerge ${onOff(pass.autoMerge)}, verifiers ${verifiers}`);
+    }
     return;
   }
   if (args.cmd === 'pass-hold' || args.cmd === 'pass-release') {

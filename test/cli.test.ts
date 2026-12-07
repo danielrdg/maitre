@@ -728,3 +728,23 @@ test('maitre serve wires the decision board: a lounge answer reaches the hook’
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('maitre pass status: with no jobs it says so, then lists each project with a pass config', () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-pass-status-'));
+  try {
+    const env = { PATH: process.env.PATH ?? '', MAITRE_HOME: home };
+    const run = () => spawnSync(process.execPath, [MAITRE, 'pass', 'status'], { env, encoding: 'utf8' });
+    const none = run();
+    assert.equal(none.status, 0, none.stderr);
+    assert.equal(none.stdout, 'no open pass jobs\n');
+    writeFileSync(
+      join(home, 'config.json'),
+      JSON.stringify({ roots: [], projects: { zeta: { pass: { enabled: true, autoMerge: true } }, alpha: { pass: {} }, plain: { base: 'main' } }, pass: { verifiers: 3 } }),
+    );
+    const r = run();
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, 'no open pass jobs\nalpha: enabled off, autoMerge off, verifiers 3\nzeta: enabled on, autoMerge on, verifiers 3\n');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

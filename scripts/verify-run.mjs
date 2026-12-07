@@ -36,7 +36,9 @@ function runFolder(arg) {
   if (arg === undefined) fail(USAGE);
   if (!isAbsolute(arg)) fail(`the run folder must be an absolute path: ${arg}`);
   const run = resolve(arg);
-  const realHome = process.env.MAITRE_HOME ? resolve(process.env.MAITRE_HOME) : join(process.env.HOME || homedir(), '.maitre');
+  // Inside a pass run, MAITRE_HOME is already the run's own home; the owner's is then the default one.
+  const set = process.env.MAITRE_HOME ? resolve(process.env.MAITRE_HOME) : undefined;
+  const realHome = set !== undefined && set !== join(run, 'home') ? set : join(process.env.HOME || homedir(), '.maitre');
   if (inside(run, realHome)) fail(`${run} holds the real maitre home (${realHome}); use a folder of its own`);
   return run;
 }
@@ -106,14 +108,16 @@ function cli(run, args) {
   const shown = `$ maitre ${args.join(' ')}\n# MAITRE_HOME=${env.MAITRE_HOME}\n--- stdout\n${r.stdout ?? ''}--- stderr\n${r.stderr ?? ''}exit: ${r.status ?? r.signal}\n`;
   writeFileSync(join(run, `cli-${name}.txt`), shown);
   process.stdout.write(shown);
-  return 0;
+  return r.status ?? 1;
 }
 
 async function lounge(run, args) {
   const live = args.includes('--live');
   prepare(run);
   const log = join(run, 'lounge.log');
-  const fd = openSync(log, 'w');
+  // Append mode: the log is rewritten below without the key, and the lounge's later lines still land at its end.
+  writeFileSync(log, '');
+  const fd = openSync(log, 'a');
   const child = spawn(process.execPath, [MAITRE, 'lounge', ...(live ? [] : ['--demo']), '--no-open', '--port', '0'], {
     cwd: run,
     env: runEnv(run),
@@ -124,8 +128,10 @@ async function lounge(run, args) {
   child.unref();
   writeFileSync(join(run, 'lounge.pid'), `${child.pid}\n`);
   for (let i = 0; i < 150; i++) {
-    const m = /maitre lounge: (http\S+)/.exec(readFileSync(log, 'utf8'));
+    const text = readFileSync(log, 'utf8');
+    const m = /maitre lounge: (http\S+)/.exec(text);
     if (m) {
+      writeFileSync(log, text.replace(/([?&]key=)[^&\s]+/g, '$1…'));
       writeFileSync(join(run, 'lounge.url'), `${m[1]}\n`);
       console.log(m[1]);
       return 0;

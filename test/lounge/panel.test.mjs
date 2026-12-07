@@ -1247,6 +1247,15 @@ test('the drawer, the sans-serif reading text and the tool lines are styled', ()
     const rule = new RegExp(`${sel.replace(/\./g, '\\.')}[^{]*\\{[^}]*font:[^}]*var\\(--font-read\\)`);
     assert.match(css, rule, sel);
   }
-  assert.match(css, /\.panel \.turn\.tool[^{]*\{[^}]*monospace/);
+  const shared = css.match(/\.panel:not\(\.music\):not\(\.help\) :is\(([^)]*\))?[^)]*\) \{[^}]*font:[^}]*var\(--font-read\)/s)?.[0] ?? '';
+  for (const sel of ['.val', '.wait', '.note', '.turn.tool', '.stuck .opt', '.other textarea', '.other input']) assert.ok(shared.includes(sel), `${sel} reads in the system sans`);
+  for (const sel of ['.lbl', '.turn b', '.chip', 'h4']) assert.ok(!shared.includes(sel), `${sel} keeps its pixel or tag font`);
   assert.doesNotMatch(css, /font:[^;}]*\b1[0-4]px\b[^;}]*var\(--font-read\)/, 'never under 15 px');
+});
+
+test('the values of the details tab carry the val class', () => {
+  const root = clickDoc();
+  renderPanel(root, panelModel(liveAgent('api', { info: { live: true, task: 'Fix it', steps: ['a'], where: 'api · main', since: Date.now(), minutes: 3 } })), () => {});
+  const vals = walkNodes(root).filter(n => String(n.className ?? '').split(' ').includes('val')).map(n => n.textContent);
+  assert.ok(vals.includes('Fix it') && vals.includes('api · main'), 'task and where');
 });

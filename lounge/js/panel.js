@@ -432,12 +432,12 @@ export function renderPanel(root, model, onAnswer, {
   if (model.wait) root.append(el(doc, 'div', 'wait', model.wait));
   if (model.notice) root.append(el(doc, 'div', 'lbl', t('panel.notice', lang)), noticeBox(doc, lang, model.notice));
   root.append(
-    el(doc, 'div', 'lbl', t('panel.doing', lang)), el(doc, 'div', null, model.task),
-    el(doc, 'div', 'lbl', t('panel.where', lang)), el(doc, 'div', null, model.where),
+    el(doc, 'div', 'lbl', t('panel.doing', lang)), el(doc, 'div', 'val', model.task),
+    el(doc, 'div', 'lbl', t('panel.where', lang)), el(doc, 'div', 'val', model.where),
     el(doc, 'div', 'lbl', t('panel.steps', lang)), list,
   );
   if (model.reply) root.append(el(doc, 'div', 'lbl', t('panel.lastReply', lang)), el(doc, 'div', 'reply', model.reply));
-  if (model.usage != null) root.append(el(doc, 'div', 'lbl', model.usageLabel), el(doc, 'div', null, model.usage));
+  if (model.usage != null) root.append(el(doc, 'div', 'lbl', model.usageLabel), el(doc, 'div', 'val', model.usage));
   if (session && model.outsideNote && model.outsideNote !== model.block?.note) root.append(el(doc, 'div', 'note', model.outsideNote));
   if (session && model.open && onOpenSession) root.append(terminalRow(doc, lang, onOpenSession, openError));
   if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, state?.open === true));

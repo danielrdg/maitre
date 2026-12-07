@@ -1118,3 +1118,47 @@ test('a live boss says how many subagents it is orchestrating; the demo advisor 
   assert.equal(panelModel(a, 'en').state, 'Orchestrating 2 subagents');
   assert.equal(stateText({ state: 'boss', info: {} }, 'en'), 'House advisor');
 });
+
+const FLOORS = [{ project: 'api', floor: 1, theme: 'hall', locked: false }];
+const MERGE_URL = 'https://github.com/o/r/pull/7';
+const pr = (extra = {}) => room({ room: 'a', state: 'smoke', kind: 'code', project: 'api', prUrl: MERGE_URL, ...extra });
+const MERGED = { notice: { kind: 'merged', text: 'PR #7 merged', url: MERGE_URL } };
+function mergeCast() {
+  const world = createWorld({ floors: FLOORS });
+  const places = [];
+  return { world, places, cast: createLiveCast(world, { onMerged: p => places.push(p) }) };
+}
+
+test('a PR turning MERGED celebrates once, on its room\'s floor', () => {
+  const { places, cast } = mergeCast();
+  cast.snapshot([pr()]);
+  assert.deepEqual(places, []);
+  cast.room(pr(MERGED));
+  assert.deepEqual(places, ['floor:api']);
+  // The same merge told again by the other signals, with a spell of work in between.
+  cast.room(pr({ state: 'work' }));
+  cast.room(pr({ state: 'dance' }));
+  cast.room(pr({ pass: { state: 'merged', round: 0, sha: 'abc1234' } }));
+  cast.snapshot([pr(MERGED)]);
+  assert.deepEqual(places, ['floor:api']);
+});
+
+test('a PR already merged on first load does not celebrate', () => {
+  for (const signal of [MERGED, { state: 'dance' }, { pass: { state: 'merged', round: 0, sha: 'abc1234' } }]) {
+    const { places, cast } = mergeCast();
+    cast.snapshot([pr(signal)]);
+    cast.room(pr(MERGED));
+    cast.snapshot([pr(signal)]);
+    assert.deepEqual(places, []);
+  }
+});
+
+test('a room reopened after leaving celebrates its next merge', () => {
+  const { places, cast } = mergeCast();
+  cast.snapshot([pr()]);
+  cast.room(pr(MERGED));
+  cast.room(pr({ state: 'exit' }));
+  cast.room(pr());
+  cast.room(pr(MERGED));
+  assert.deepEqual(places, ['floor:api', 'floor:api']);
+});

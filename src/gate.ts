@@ -9,6 +9,8 @@ export interface GateFacts {
   requiredChecks: string[]; checks: GateCheck[];
   unresolvedThreads: number; files: string[]; holdPaths: string[];
   onHold: boolean; enabled: boolean; readErrors: string[];
+  // The checks at the tip of the base branch: a PR verified on its own can still merge into a red base.
+  baseChecks: GateCheck[];
 }
 // hard: hold and ring; soft: wait and re-read.
 export interface GateFailure { fact: string; reason: string; hard: boolean }
@@ -70,6 +72,8 @@ export function evaluateGate(f: GateFacts): GateResult {
   if (notPassing.length > 0) fail('checks', `not passing: ${notPassing.join(', ')}`, false);
   if (missing.length > 0) fail('checks', `required missing: ${missing.join(', ')}`, false);
   if (f.checks.length === 0 && f.requiredChecks.length === 0) fail('checks', 'no checks ran', false);
+  const redBase = f.baseChecks.filter((c) => !passing(c)).map((c) => `${c.name} (${c.conclusion ?? c.status})`);
+  if (redBase.length > 0) fail('baseChecks', `${f.projectBase} is not green: ${redBase.join(', ')}`, false);
   if (f.unresolvedThreads !== 0) fail('threads', `${f.unresolvedThreads} unresolved review thread(s)`, false);
   const globs = [...ALWAYS_HOLD, ...f.holdPaths.map(normalizeGlob)];
   const held = f.files.filter((file) => globs.some((g) => globMatch(g, file)));
@@ -178,6 +182,16 @@ async function changedFiles(url: string, repo: string, gh: Gh, cwd: string): Pro
   return { paths, count: entries.length };
 }
 
+// The latest run of each check at the tip of the base branch (GitHub's default filter is the latest per name).
+async function baseChecks(repo: string, base: string, gh: Gh, cwd: string): Promise<GateCheck[]> {
+  const pages = parse(await gh(['api', '--paginate', '--slurp', `repos/${repo}/commits/${base}/check-runs?per_page=100`], cwd), 'base checks');
+  if (!Array.isArray(pages) || !pages.every((p) => isObject(p) && Array.isArray(p.check_runs))) throw new Error('base checks: unexpected output');
+  return (pages as { check_runs: unknown[] }[]).flatMap((p) => p.check_runs).map((r) => {
+    if (!isObject(r) || typeof r.name !== 'string') throw new Error('base checks: unexpected entry');
+    return { name: r.name, status: str(r.status).toUpperCase(), conclusion: typeof r.conclusion === 'string' ? r.conclusion.toUpperCase() : null };
+  });
+}
+
 export async function readGateFacts(
   input: {
     url: string; repo: string; projectBase: string; holdPaths: string[];
@@ -190,13 +204,14 @@ export async function readGateFacts(
     url: input.url, headSha: '', state: '', isDraft: false, mergeable: '', baseRef: '', projectBase: input.projectBase,
     ...(input.verdict !== undefined ? { verdict: input.verdict } : {}),
     requiredChecks: [], checks: [], unresolvedThreads: 0, files: [], holdPaths: [...input.holdPaths],
-    onHold: input.onHold, enabled: input.enabled, readErrors: [],
+    onHold: input.onHold, enabled: input.enabled, readErrors: [], baseChecks: [],
   };
-  const [view, files, required, threads] = await Promise.allSettled([
+  const [view, files, required, threads, base] = await Promise.allSettled([
     gh(['pr', 'view', input.url, '--json', VIEW_FIELDS], cwd).then((out) => parse(out, 'pr view')),
     changedFiles(input.url, input.repo, gh, cwd),
     requiredChecks(input.repo, input.projectBase, gh, cwd),
     unresolvedThreads(input.url, gh, cwd),
+    baseChecks(input.repo, input.projectBase, gh, cwd),
   ]);
   if (view.status === 'fulfilled' && isObject(view.value)) {
     const v = view.value;
@@ -217,6 +232,8 @@ export async function readGateFacts(
   // An unknown thread count must not read as zero: the read error already fails the gate.
   if (threads.status === 'fulfilled') f.unresolvedThreads = threads.value;
   else f.readErrors.push(`review threads: ${message(threads.reason)}`);
+  if (base.status === 'fulfilled') f.baseChecks = base.value;
+  else f.readErrors.push(`base checks: ${message(base.reason)}`);
   return f;
 }
 

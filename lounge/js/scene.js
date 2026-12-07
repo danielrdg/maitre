@@ -128,25 +128,29 @@ const glowAt = (x, y, r, c) => {
 
 // One agent or staff member as a depth-sorted drawable, with its ember, smoke, steam and balloon.
 function agentItem(a, t, world, hitboxes) {
-  const { particles: ps, frame, cheerUntil } = world;
+  const { particles: ps, cheerUntil } = world;
   const ps2 = poseFor(a, t, cheerUntil);
   return { y: a.y, draw() {
     const spr = buildSprite(a.look, ps2.pose);
     const o = drawSprite(spr, a.x, a.y, ps2.flip, ps2.bob, isDim(a) && dimAlpha(a), !(a.state === 'ready' && !a.walking));
     hitboxes.push({ kind: 'agent', ref: a, x: o[0], y: o[1], w: 18, h: 34 });
-    if (ps2.ember) { const [ex, ey] = anc(o, ps2.ember, ps2.flip); R(ex, ey, 1, 1, (t * 3 + a.off) % 1 < .5 ? '#ff7a1a' : '#ffd04a');
-      if (frame % (a.state === 'boss' ? 16 : 10) === 0) emitSmoke(ps, ex + .5, ey, 1, false); }
-    if (ps2.steam && frame % 12 === 0) { const [sx, sy] = anc(o, ps2.steam, ps2.flip); ps.parts.push({ k: 'steam', x: sx, y: sy, vx: .02, vy: -.18, life: 0, max: 60 }); }
-    if (a.state === 'smoke' && ps2.pose.mouth === 'o' && frame % 2 === 0) emitSmoke(ps, o[0] + 9, o[1] + 11, 3, true);
-    if (a.state === 'boss' && frame % 170 === 85) ps.parts.push({ k: 'ring', x: o[0] + 12, y: o[1] + 9, vx: .06, vy: -.15, life: 0, max: 130 });
-    if (a.state === 'sleep' && frame % 70 === 0) ps.parts.push({ k: 'zz', x: o[0] + 13, y: o[1] + 4, life: 0, max: 80 });
+    if (ps2.ember) { const [ex, ey] = anc(o, ps2.ember, ps2.flip); R(ex, ey, 1, 1, (t * 3 + a.off) % 1 < .5 ? '#ff7a1a' : '#ffd04a'); }
+    // Run by the simulation step (not here), so a frame that ran two steps skips no beat.
+    world.emitters.push((frame, now) => {
+      const p = poseFor(a, now, world.cheerUntil);
+      if (p.ember && frame % (a.state === 'boss' ? 16 : 10) === 0) { const [ex, ey] = anc(o, p.ember, p.flip); emitSmoke(ps, ex + .5, ey, 1, false); }
+      if (p.steam && frame % 12 === 0) { const [sx, sy] = anc(o, p.steam, p.flip); ps.parts.push({ k: 'steam', x: sx, y: sy, vx: .02, vy: -.18, life: 0, max: 60 }); }
+      if (a.state === 'smoke' && p.pose.mouth === 'o' && frame % 2 === 0) emitSmoke(ps, o[0] + 9, o[1] + 11, 3, true);
+      if (a.state === 'boss' && frame % 170 === 85) ps.parts.push({ k: 'ring', x: o[0] + 12, y: o[1] + 9, vx: .06, vy: -.15, life: 0, max: 130 });
+      if (a.state === 'sleep' && frame % 70 === 0) ps.parts.push({ k: 'zz', x: o[0] + 13, y: o[1] + 4, life: 0, max: 80 });
+    });
     const badge = badgeFor(a, t);
     if (badge) drawBubble(o, badge);
   } };
 }
 
 function npcItem(n, t, world, hitboxes) {
-  const { particles: ps, frame, ringUntil, beat = null } = world;
+  const { particles: ps, ringUntil, beat = null } = world;
   const ps2 = npcPose(n, t, ringUntil, beat);
   return { y: n.y, draw() {
     const o = drawSprite(buildSprite(n.look, ps2.pose), n.x, n.y, ps2.flip, ps2.bob);
@@ -154,7 +158,9 @@ function npcItem(n, t, world, hitboxes) {
     if (n.kind === 'sax') {
       // With music on, one note every two beats, so the rate follows the bpm.
       const k = beat === null ? null : Math.floor(beat / 2);
-      if (k === null ? frame % 26 === 0 : k !== n.noteAt) ps.parts.push({ k: 'note', x: o[0] + 14, y: o[1] + 18, life: 0, max: 90 });
+      const note = () => ps.parts.push({ k: 'note', x: o[0] + 14, y: o[1] + 18, life: 0, max: 90 });
+      if (k === null) world.emitters.push(frame => { if (frame % 26 === 0) note(); });
+      else if (k !== n.noteAt) note();
       n.noteAt = k;
     }
     if (n.kind === 'barman') { const gx = o[0] + 8 + Math.round(Math.sin(t * 4) * 2); R(gx, o[1] + 17, 3, 4, '#dfe8ee'); R(gx, o[1] + 17, 3, 1, '#ffffff'); }
@@ -186,7 +192,7 @@ export const doorOpen = since => { const k = since / 1.6; return k < 0 || k > 1 
 // The hall's floor in the building has a gong where the single-room lounge has the reception desk.
 const HALL_GONG_Y = 304;
 
-// Draws one frame and refreshes world.hitboxes. Returns whether the neon is lit.
+// Draws one frame and refreshes world.hitboxes and world.emitters. Returns whether the neon is lit.
 // `floor` makes it a floor of the building: only those agents and staff, the lift landing on the left
 // (doors open `floor.open`, 0..1) instead of the street, and the theme's signature piece instead of the desk.
 export function renderFrame(ctx, bg, world, t, th = THEMES.hall, floor = null) {
@@ -194,6 +200,7 @@ export function renderFrame(ctx, bg, world, t, th = THEMES.hall, floor = null) {
   const { slots, particles: ps, fxRng, fireworksUntil } = world;
   const agents = floor ? floor.agents : world.agents, npcs = floor ? floor.npcs : world.npcs;
   const hitboxes = world.hitboxes = [];
+  world.emitters = [];
   g.drawImage(bg, 0, 0);
   drawParticles(g, ps);
   drawFireworks(g, ps);

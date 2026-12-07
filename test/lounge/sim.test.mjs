@@ -252,3 +252,35 @@ test('two rapid "new room" clicks never admit the same front room twice', async 
   const admits = world.agents.map(a => (a.info.steps || []).filter(s => s === demo.STEPS.admitted).length).filter(Boolean);
   assert.ok(admits.length >= 1 && admits.every(n => n === 1), `${admits}`);
 });
+
+test('emitters fire on the same steps at 1 and 2 simulation ticks per drawn frame', () => {
+  const count = ticks => {
+    const { rng, fxRng } = makeRngs(42);
+    const world = createWorld({ demo: true, rng, fxRng });
+    const ctx = fakeCanvas().getContext('2d'), bg = fakeCanvas(), seen = {};
+    const push = world.particles.parts.push.bind(world.particles.parts);
+    world.particles.parts.push = p => { seen[p.k] = (seen[p.k] || 0) + 1; return push(p); };
+    renderFrame(ctx, bg, world, 0);
+    for (let i = 1; i <= 600; i++) {
+      stepWorld(world, STEP, i * STEP);
+      if (i % ticks === 0) renderFrame(ctx, bg, world, i * STEP);
+    }
+    return seen;
+  };
+  const one = count(1);
+  for (const k of ['smoke', 'steam', 'ring', 'zz', 'note']) assert.ok(one[k] > 0, `some ${k}`);
+  assert.deepEqual(count(2), one);
+});
+
+test('resuming long after a hidden tab plays one reel stop and one outcome, not every queued sound', async () => {
+  const { startSpin } = await import('../../lounge/js/slots.js');
+  const { rng, fxRng } = makeRngs(3);
+  const world = createWorld({ rng, fxRng });
+  const heard = [];
+  const sfx = new Proxy({}, { get: (_, k) => () => heard.push(k) });
+  stepWorld(world, STEP, 1, { sfx });
+  startSpin(world.slots[0], 1, true, () => 0.9);
+  stepWorld(world, STEP, 60, { sfx });
+  stepWorld(world, STEP, 60 + STEP, { sfx });
+  assert.deepEqual(heard, ['thunk', 'lose']);
+});

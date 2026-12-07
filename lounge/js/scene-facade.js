@@ -189,17 +189,17 @@ export function buildFacade(makeCanvas, floorCount) {
 
 const parapet = (x0, x1, y) => { R(x0 - 4, y, x1 - x0 + 8, 10, '#3a2628'); R(x0 - 4, y, x1 - x0 + 8, 2, '#5a4038'); R(x0 - 4, y + 8, x1 - x0 + 8, 2, '#24161a'); };
 
-// The pieces of the world the facade shows. `s`: { t, frame, floors, scroll, lift, agents, npcs, ringUntil, focus,
-// particles, makeCanvas, tr }. Returns the hitboxes, the tags to place and where the neon goes.
+// The pieces of the world the facade shows. `s`: { t, floors, scroll, lift, agents, npcs, ringUntil, focus,
+// particles, makeCanvas, tr }. Returns the hitboxes, the emitters, the tags to place and where the neon goes.
 export function drawFacade(ctx, bg, s) {
   g = ctx;
-  const { t, frame, floors, lift, agents, tr, makeCanvas } = s;
+  const { t, floors, lift, agents, tr, makeCanvas } = s;
   const scroll = Math.round(s.scroll);
   const { levels } = facadeLayout(floors, scroll);
   // Off the stage, a glow costs nothing.
   const glow = (x, y, r, c) => { if (y + r > 0 && y - r < H) ctx.drawImage(glowTile(makeCanvas, r, c), Math.round(x - r), Math.round(y - r)); };
   const shown = L => L.y < H && L.y + L.h > 0;
-  const hit = [], tags = [];
+  const hit = [], tags = [], emitters = [];
   const blinkOn = (t % .9) < .6;
   const blocked = agents.filter(a => a.state === 'blocked');
   const projectOf = a => a.info?.project;
@@ -246,8 +246,12 @@ export function drawFacade(ctx, bg, s) {
     const ps = poseFor(a, t), flip = i % 2 === 1, x = SMOKER_X[i % SMOKER_X.length] + Math.floor(i / SMOKER_X.length) * 8;
     const o = spriteOn(ctx, buildSprite(a.look, ps.pose, makeCanvas), x, roof.y + 36, flip, ps.bob, 0, false);
     hit.push({ kind: 'agent', ref: a, x: o[0], y: o[1], w: 18, h: 34 });
-    if (ps.ember) { const [ex, ey] = anc(o, ps.ember, flip); R(ex, ey, 1, 1, '#ff7a1a'); if (frame % 12 === 0) emitSmoke(s.particles, ex, ey, 1, false); }
-    if (ps.pose.mouth === 'o' && frame % 3 === 0) emitSmoke(s.particles, o[0] + 9, o[1] + 11, 2, true);
+    if (ps.ember) { const [ex, ey] = anc(o, ps.ember, flip); R(ex, ey, 1, 1, '#ff7a1a'); }
+    emitters.push((frame, now) => {
+      const p = poseFor(a, now);
+      if (p.ember && frame % 12 === 0) emitSmoke(s.particles, ...anc(o, p.ember, flip), 1, false);
+      if (p.pose.mouth === 'o' && frame % 3 === 0) emitSmoke(s.particles, o[0] + 9, o[1] + 11, 2, true);
+    });
   });
   parapet(FX.x0, FX.x1, roof.y + 30);
   R(420, roof.y + 24, 1, 6, '#8a8a92'); R(417, roof.y + 23, 7, 2, '#6a6a72');
@@ -339,5 +343,5 @@ export function drawFacade(ctx, bg, s) {
   }
   g.globalCompositeOperation = 'source-over';
 
-  return { hitboxes: hit, tags: tags.filter(tg => tg.y > -8 && tg.y < H + 8), neon: [298, lobby.y + 8] };
+  return { emitters, hitboxes: hit, tags: tags.filter(tg => tg.y > -8 && tg.y < H + 8), neon: [298, lobby.y + 8] };
 }

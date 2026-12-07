@@ -52,6 +52,8 @@ export interface RoomRecord {
   // before M3a has only closedAt, like one whose Claude died, and is never offered for waking.
   resumable?: true;
   via?: 'route' | 'hand';
+  // Opened by `maitre correct`: its PR enters the pass but is always held for the owner.
+  origin?: 'correct';
   tableModel?: string | null;
   typeGuessed?: true;
   tally?: Tally;

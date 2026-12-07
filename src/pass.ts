@@ -36,7 +36,11 @@ export interface Job {
   repo: string;
   number: number;
   room?: string;
+  // From a room opened by `maitre correct`: on hold for good, never merged by the pass.
+  origin?: 'correct';
   headSha: string;
+  // The squash commit GitHub reports once the PR is merged.
+  mergeCommit?: string;
   state: JobState;
   round: number;
   // Set by `maitre pass hold`; `held` is the state, which the pass also enters on its own.
@@ -83,6 +87,7 @@ const LOG_ROTATE_BYTES = 1024 * 1024;
 const TELL_MAX = 1500;
 const RUNG_MAX = 50;
 const GATE_ERRORS_MAX = 3;
+export const CORRECT_HOLD = "a correct PR is the owner's to merge";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const sha7 = (s: string) => s.slice(0, 7);
@@ -220,6 +225,7 @@ export function releaseJob(url: string, env: NodeJS.ProcessEnv = process.env): J
     job.number,
     (j) => {
       if (j === undefined) return undefined;
+      if (j.origin === 'correct') throw new Error(`${CORRECT_HOLD}: ${url}`);
       const next: Job = { ...j, onHold: false };
       if (j.state === 'held') {
         next.state = passAtHead(j) ? 'verifying' : 'queued';
@@ -323,10 +329,11 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       const after = patch(job, (j) => ({ ...j, state: 'held', holdReason: reason }));
       if (after !== undefined) ringFor(after, reason);
     };
-    const view = async (url: string): Promise<{ state: string; headRefOid: string }> => {
-      const out = JSON.parse(await gh(['pr', 'view', url, '--json', 'state,headRefOid'], home)) as unknown;
+    const view = async (url: string): Promise<{ state: string; headRefOid: string; mergeCommit?: string }> => {
+      const out = JSON.parse(await gh(['pr', 'view', url, '--json', 'state,headRefOid,mergeCommit'], home)) as unknown;
       if (!isObject(out) || typeof out.state !== 'string' || typeof out.headRefOid !== 'string') throw new Error('gh pr view: unexpected output');
-      return { state: out.state, headRefOid: out.headRefOid };
+      const oid = isObject(out.mergeCommit) && typeof out.mergeCommit.oid === 'string' ? out.mergeCommit.oid : undefined;
+      return { state: out.state, headRefOid: out.headRefOid, ...(oid !== undefined ? { mergeCommit: oid } : {}) };
     };
 
     // 1. Verdicts that came in since the last tick.
@@ -417,7 +424,8 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
         }
         if (head.state !== 'OPEN') continue;
         const project = rec.project;
-        patchJob(project, pr.number, (j) => j ?? { url: pr.url, project, repo, number: pr.number, room: rec.room, headSha: head.headRefOid, state: 'queued', round: 0, onHold: false, verdicts: [], updatedAt: now }, env, now);
+        const correct = rec.origin === 'correct' ? { origin: 'correct' as const, onHold: true, holdReason: CORRECT_HOLD } : { onHold: false };
+        patchJob(project, pr.number, (j) => j ?? { url: pr.url, project, repo, number: pr.number, room: rec.room, headSha: head.headRefOid, state: 'queued', round: 0, ...correct, verdicts: [], updatedAt: now }, env, now);
       }
     }
 
@@ -425,7 +433,7 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
     const open = listJobs(env).filter((j) => !ENDED.includes(j.state));
     await Promise.all(
       open.map(async (job) => {
-        let head: { state: string; headRefOid: string };
+        let head: { state: string; headRefOid: string; mergeCommit?: string };
         try {
           head = await view(job.url);
         } catch (err) {
@@ -434,13 +442,14 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
         }
         patch(job, (j) => {
           if (ENDED.includes(j.state)) return undefined;
-          if (head.state === 'MERGED') return { ...j, state: 'merged' };
+          if (head.state === 'MERGED') return { ...j, state: 'merged', ...(head.mergeCommit !== undefined ? { mergeCommit: head.mergeCommit } : {}) };
           if (head.state === 'CLOSED') return { ...j, state: 'closed' };
           if (head.headRefOid === j.headSha) {
             // A merge that was in flight when the lounge stopped: the PR is still open, so back to the gate.
             return j.state === 'merging' && !merging.has(keyOf(j)) ? { ...j, state: 'verifying' } : undefined;
           }
-          const next: Job = { ...j, headSha: head.headRefOid, ...(j.onHold ? {} : { state: 'queued' as const }) };
+          // A correct job is on hold for good, yet each push is verified again.
+          const next: Job = { ...j, headSha: head.headRefOid, ...(j.onHold && j.origin !== 'correct' ? {} : { state: 'queued' as const }) };
           delete next.gateWaitSince;
           delete next.gateErrors;
           return next;
@@ -462,6 +471,10 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
     // 4. The gate, for each job with a PASS at its head and no run.
     for (const job of listJobs(env)) {
       if (job.state !== 'verifying' || runs.has(keyOf(job)) || !passAtHead(job)) continue;
+      if (job.origin === 'correct') {
+        hold(job, CORRECT_HOLD);
+        continue;
+      }
       const ps = settingsOf(job.project);
       const projectBase = readIndex(env).find((p) => p.name === job.project)?.base ?? '';
       if (projectBase === '') {
@@ -519,9 +532,11 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       } finally {
         merging.delete(key);
       }
+      let mergeCommit: string | undefined;
+      if (merged.merged) mergeCommit = await view(claimed.url).then((v) => v.mergeCommit, () => undefined);
       const after = patch(claimed, (j) => {
         if (j.state !== 'merging' || j.headSha !== claimed.headSha) return undefined;
-        return merged.merged ? { ...j, state: 'merged' } : { ...j, state: 'held', holdReason: `the merge failed: ${merged.error ?? 'unknown error'}` };
+        return merged.merged ? { ...j, state: 'merged', ...(mergeCommit !== undefined ? { mergeCommit } : {}) } : { ...j, state: 'held', holdReason: `the merge failed: ${merged.error ?? 'unknown error'}` };
       });
       if (after?.state === 'held') ringFor(after, after.holdReason!);
     }

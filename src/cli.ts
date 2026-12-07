@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -31,12 +32,14 @@ import { wakeRoom } from './wake.js';
 import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './router.js';
 import { loadTable } from './routing-table.js';
 import { PR_URL, runVerify, type VerifyResult } from './verify.js';
-import { formatStatus, holdJob, listJobs, releaseJob } from './pass.js';
+import { formatStatus, holdJob, listJobs, passLog, releaseJob } from './pass.js';
+import { parseReverts, revertLogArgs, runCorrect, type Revert } from './correct.js';
+import { readJsonLines } from './jsonl-file.js';
 import { isTaskType } from './task-types.js';
 import { readOutcomes } from './outcome-read.js';
 import { HISTORY, readHistory } from './history.js';
 import { importHistory } from './history-import.js';
-import { formatHistory, formatStats, formatTable, loadTableSafe, summarize, summarizeHistory } from './stats.js';
+import { formatHistory, formatPass, formatStats, formatTable, loadTableSafe, summarize, summarizeHistory, summarizePass, type PassLogLine } from './stats.js';
 import { formatSuggestions, suggest } from './suggest.js';
 import { safeLine } from './text.js';
 import { STATUSES, runStatus, type RoomStatus } from './status.js';
@@ -59,6 +62,7 @@ export type CliArgs =
   | { cmd: 'room-wake'; room: string }
   | { cmd: 'janitor'; dryRun: boolean }
   | { cmd: 'stats'; days: number }
+  | { cmd: 'correct'; project: string; days: number; max: number; dryRun: boolean }
   | { cmd: 'pass-verify'; url: string }
   | { cmd: 'pass-status' }
   | { cmd: 'pass-hold'; url: string }
@@ -85,10 +89,12 @@ const ROUTE_USAGE = 'usage: maitre route <id> [<id>...] [--json]';
 const DISPATCH_USAGE = 'usage: maitre dispatch <id>';
 const JANITOR_USAGE = 'usage: maitre janitor [--dry-run]';
 const STATS_USAGE = 'usage: maitre stats [--days <n>]';
+const CORRECT_USAGE = 'usage: maitre correct <project> [--days <n>] [--max <n>] [--dry-run]';
 const PASS_USAGE = 'usage: maitre pass verify <pr-url> (exit 0 PASS, 1 ISSUES, 2 BLOCKED, 3 error) | maitre pass status | maitre pass hold|release <pr-url>';
 const HISTORY_USAGE = 'usage: maitre history import [--days <n>] [--dry-run] [--yes]';
 const STATUS_USAGE = `usage: maitre status <${STATUSES.join('|')}> "<text>" [--option <o>]...`;
 
+const DAY_MS = 86_400_000;
 const usage = (error: string): CliArgs => ({ cmd: 'usage', error });
 const isName = (s: string | undefined): s is string => s !== undefined && !s.startsWith('-');
 const isDir = (p: string): boolean => {
@@ -196,6 +202,23 @@ function daysOf(v: string | undefined): number | undefined {
   return v !== undefined && /^[0-9]+$/.test(v) && Number.isSafeInteger(n) && n > 0 ? n : undefined;
 }
 
+function parseCorrect(rest: string[]): CliArgs {
+  const [project, ...flags] = rest;
+  if (!isName(project)) return usage(CORRECT_USAGE);
+  const out = { cmd: 'correct' as const, project, days: 30, max: 3, dryRun: false };
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i];
+    if (flag === '--dry-run') out.dryRun = true;
+    else if (flag === '--days' || flag === '--max') {
+      const n = daysOf(flags[++i]);
+      if (n === undefined) return usage(CORRECT_USAGE);
+      if (flag === '--days') out.days = n;
+      else out.max = n;
+    } else return usage(CORRECT_USAGE);
+  }
+  return out;
+}
+
 function parseHistory(rest: string[]): CliArgs {
   if (rest[0] !== 'import') return usage(HISTORY_USAGE);
   const seen = new Set<string>();
@@ -234,6 +257,7 @@ export function parseArgs(argv: string[]): CliArgs {
     return argv.length === 3 && argv[1] === '--days' && n !== undefined ? { cmd: 'stats', days: n } : usage(STATS_USAGE);
   }
   if (argv[0] === 'history') return parseHistory(argv.slice(1));
+  if (argv[0] === 'correct') return parseCorrect(argv.slice(1));
   if (argv[0] === 'pass') {
     if (argv.length === 2 && argv[1] === 'status') return { cmd: 'pass-status' };
     if (argv.length === 3 && (argv[1] === 'hold' || argv[1] === 'release') && PR_URL.test(argv[2])) return { cmd: argv[1] === 'hold' ? 'pass-hold' : 'pass-release', url: argv[2] };
@@ -267,6 +291,39 @@ export function parseArgs(argv: string[]): CliArgs {
   return out;
 }
 
+// Reverts are read from each project's local origin/<base>, without a fetch: stats stays offline.
+function passStatsLines(days: number, now: number, env: NodeJS.ProcessEnv = process.env): string[] {
+  const jobs = listJobs(env).filter((j) => j.updatedAt >= now - days * DAY_MS);
+  if (jobs.length === 0) return [];
+  const log = readJsonLines<PassLogLine>(
+    passLog(env),
+    (text) => {
+      try {
+        const o = JSON.parse(text) as Record<string, unknown>;
+        if (typeof o.ts !== 'number' || typeof o.url !== 'string' || typeof o.to !== 'string') return { skip: 'fields' };
+        return { ts: o.ts, url: o.url, to: o.to, ...(typeof o.from === 'string' ? { from: o.from } : {}) };
+      } catch {
+        return { skip: 'not JSON' };
+      }
+    },
+    { names: { line: 'pass.log', file: 'pass.log' }, capBytes: 4 * 1024 * 1024 },
+  );
+  if (log.warning !== undefined) console.error(`maitre: warning: ${log.warning}`);
+  const reverts = new Map<string, Revert[]>();
+  const index = readIndex(env);
+  for (const project of new Set(jobs.map((j) => j.project))) {
+    const p = index.find((x) => x.name === project);
+    if (p === undefined) continue;
+    try {
+      const out = execFileSync('git', revertLogArgs(p.base, now - (days + 14) * DAY_MS), { cwd: p.path, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
+      reverts.set(project, parseReverts(out));
+    } catch {
+      console.error(`maitre: warning: could not read the reverts of ${safeLine(project)}`);
+    }
+  }
+  return formatPass(summarizePass(jobs, log.parsed, reverts, { now, days }));
+}
+
 export const HELP = `maitre ${VERSION}
 
 Usage:
@@ -289,6 +346,7 @@ Usage:
   maitre dispatch <id>
   maitre janitor [--dry-run]
   maitre stats [--days <n>]
+  maitre correct <project> [--days <n>] [--max <n>] [--dry-run]
   maitre history import [--days <n>] [--dry-run] [--yes]
   maitre pass verify <pr-url>
   maitre pass status
@@ -315,6 +373,7 @@ Commands:
   dispatch      Open or feed the room a stored route points to
   janitor       Close rooms idle with nothing pending, with minutes (--dry-run: only print the decisions)
   stats         Print how closed rooms turned out, per task type and model (numbers only)
+  correct       Group a project's recent ISSUES and BLOCKED verdicts, reverts and review comments into mistake classes with one Opus call, and open a room per class to encode it (--dry-run: only print the classes)
   history import Import your own Claude Code sessions as context for stats (one Haiku call per new session)
   pass verify   Verify one PR on the running product with a headless Opus verifier and print its verdict (merges nothing; exit 0 PASS, 1 ISSUES, 2 BLOCKED, 3 error)
   pass status   List the open pass jobs: project, PR number, state, round, short SHA and why a job is held
@@ -561,6 +620,18 @@ export async function main(argv: string[]): Promise<void> {
     const h = readHistory(process.env);
     if (h.warning !== undefined) console.error(`maitre: warning: ${h.warning}`);
     for (const line of formatHistory(summarizeHistory(h.sessions, { now: Date.now(), days: args.days }), h, args.days)) console.log(line);
+    for (const line of passStatsLines(args.days, Date.now())) console.log(line);
+    return;
+  }
+  if (args.cmd === 'correct') {
+    try {
+      const r = await runCorrect(args.project, { days: args.days, max: args.max, dryRun: args.dryRun }, process.env);
+      for (const line of r.lines) console.log(line);
+      if (r.failed) process.exitCode = 1;
+    } catch (err) {
+      console.error(`maitre: ${(err as Error).message}`);
+      process.exitCode = 1;
+    }
     return;
   }
   if (args.cmd === 'pass-status') {

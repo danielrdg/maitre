@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { parseArgs } from '../src/cli.js';
 import { passSettings, loadConfig } from '../src/config.js';
 import {
+  CORRECT_HOLD,
   formatStatus,
   holdJob,
   jobFile,
@@ -37,7 +38,7 @@ interface Run {
   reject: (err: Error) => void;
 }
 
-function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms?: { room: string; url: string; number: number; project?: string }[] } = {}) {
+function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms?: { room: string; url: string; number: number; project?: string; origin?: 'correct' }[] } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'maitre-passjobs-'));
   const env = { MAITRE_HOME: home };
   writeIndex([{ name: 'app', path: join(home, 'code', 'app'), remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }], env);
@@ -46,10 +47,10 @@ function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms
     JSON.stringify({ roots: [], projects: { app: { pass: { enabled: true, skill: 'S.md', ...opts.pass } }, other: {} }, pass: { verifiers: opts.verifiers ?? 1 } }),
   );
   for (const r of opts.rooms ?? [{ room: 'total-row', url: URL1, number: 7 }]) {
-    writeRoom({ room: r.room, project: r.project ?? 'app', kind: 'code', dir: join(home, 'wt', r.room), branch: `maitre/${r.room}`, model: 'opus', taskType: 'build', createdAt: 1 }, env);
+    writeRoom({ room: r.room, project: r.project ?? 'app', kind: 'code', dir: join(home, 'wt', r.room), branch: `maitre/${r.room}`, model: 'opus', taskType: 'build', createdAt: 1, ...(r.origin !== undefined ? { origin: r.origin } : {}) }, env);
     writePr(r.room, { url: r.url, number: r.number, state: 'OPEN', headRefName: `maitre/${r.room}`, seenAt: 2, failing: [] }, env);
   }
-  const prs = new Map<string, { state: string; headRefOid: string }>([
+  const prs = new Map<string, { state: string; headRefOid: string; mergeCommit?: { oid: string } | null }>([
     [URL1, { state: 'OPEN', headRefOid: SHA1 }],
     [URL2, { state: 'OPEN', headRefOid: SHA1 }],
   ]);
@@ -711,6 +712,57 @@ test('holdPaths changed while the gate runs stop the merge', async () => {
     await t.tick(w.env);
     assert.equal(w.merges.length, 0);
     assert.equal(w.job().state, 'verifying');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('a correct room: its job is on hold from the intake, verified on every SHA, held at the gate with the owner reason, and release refuses it', async () => {
+  const w = world({ rooms: [{ room: 'correct-x', url: URL1, number: 7, origin: 'correct' }] });
+  try {
+    assert.equal(CORRECT_HOLD, "a correct PR is the owner's to merge");
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    assert.equal(w.job().origin, 'correct');
+    assert.equal(w.job().onHold, true);
+    assert.equal(w.job().holdReason, CORRECT_HOLD);
+    assert.equal(w.runs.length, 1, 'a correct PR is still verified');
+    w.runs[0]!.resolve('ISSUES', [{ what: 'w', where: 'f.ts', repro: 'r' }]);
+    await t.settled();
+    await t.tick(w.env);
+    assert.equal(w.job().state, 'issues');
+    w.prs.set(URL1, { state: 'OPEN', headRefOid: SHA2 });
+    await t.tick(w.env);
+    assert.equal(w.job().headSha, SHA2);
+    assert.equal(w.runs.length, 2, 'a push re-verifies a correct PR though it is on hold');
+    w.runs[1]!.resolve('PASS');
+    await t.settled();
+    await t.tick(w.env);
+    assert.equal(w.job().state, 'held');
+    assert.equal(w.job().holdReason, CORRECT_HOLD);
+    assert.equal(w.gateCalls.length, 0);
+    assert.equal(w.merges.length, 0);
+    assert.ok(w.rung.some((m) => m.includes(CORRECT_HOLD)));
+    assert.throws(() => releaseJob(URL1, w.env), /a correct PR is the owner's to merge/);
+    holdJob(URL1, w.env);
+    assert.throws(() => releaseJob(URL1, w.env), /owner's to merge/);
+    assert.equal(w.job().onHold, true);
+    await t.stop();
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('a merged job keeps the merge commit GitHub reports', async () => {
+  const w = world();
+  try {
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    w.prs.set(URL1, { state: 'MERGED', headRefOid: SHA1, mergeCommit: { oid: SHA2 } });
+    await t.tick(w.env);
+    assert.equal(w.job().state, 'merged');
+    assert.equal(w.job().mergeCommit, SHA2);
+    assert.deepEqual(w.ghCalls[0], ['pr', 'view', URL1, '--json', 'state,headRefOid,mergeCommit']);
   } finally {
     w.cleanup();
   }

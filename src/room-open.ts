@@ -797,7 +797,8 @@ const PROMPT_MARK = '❯';
 const CHIP = /\[[^\]]*\]/;
 
 // What Claude Code's input box (the bottom pair of rules, starting with ❯) holds, exactly: ''
-// for nothing after the ❯ and its one separating space, or for dim text alone (the placeholder or a grey
+// for nothing after the ❯ and its one separating space (alone, or with one empty line under it, the way an idle
+// box is drawn), or for dim text alone (the placeholder or a grey
 // suggestion; typed text is never dim) without a chip. Spaces count. undefined when no such box is on screen.
 export function inputText(screen: string): string | undefined {
   const lines = screen.split('\n').map(cells);
@@ -815,6 +816,8 @@ export function inputText(screen: string): string | undefined {
   for (const l of lines.slice(top + 2, bottom)) rest = [...rest, { c: '\n', dim: false }, ...l];
   const text = plainOf(rest);
   const shown = rest.filter((x) => x.c !== '\n');
+  // Claude Code 2.1.337 draws an idle box as the ❯ line and one empty line; that exact shape holds nothing.
+  if (text === '\n') return '';
   if (text === '' || (shown.length > 0 && shown.every((x) => x.dim) && !CHIP.test(text))) return '';
   return text;
 }

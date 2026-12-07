@@ -82,7 +82,7 @@ test('openRoom: a code room gets a worktree, a herdr tab running only quoted ma√
   assert.equal(git(dir, 'rev-parse', 'HEAD'), git(p.path, 'rev-parse', 'origin/main'));
 
   assert.deepEqual(herdrCalls('workspace', 'create'), [
-    ['workspace', 'create', '--cwd', dir, '--label', 'proj / nf-bug', '--env', 'MAITRE_ROOM=nf-bug', '--env', `MAITRE_HOME=${sb.home}`, '--no-focus'],
+    ['workspace', 'create', '--cwd', dir, '--label', 'proj / nf-bug', '--env', 'MAITRE_ROOM=nf-bug', '--env', `MAITRE_HOME=${sb.home}`, '--env', 'MAITRE_HERDR_SESSION=maitre-test', '--no-focus'],
   ]);
 
   const briefPath = join(roomDir('nf-bug'), 'brief.md');

@@ -35,6 +35,7 @@ export function createWorld({ demo = false, rng = Math.random, fxRng = Math.rand
     hitboxes: [], emitters: [], frame: 0, rng, fxRng,
     ding: new DingScheduler(22),
     cheerUntil: 0, ringUntil: 0, fireworksUntil: 0, fireworksAt: null, lastCard: 0,
+    drinkAt: -9, handAt: -9,
   };
 }
 
@@ -93,6 +94,12 @@ export function stepWorld(world, dt, tNow, hooks = {}) {
   for (const emit of world.emitters) emit(world.frame, tNow);
 }
 
+// A merge at `place`: fireworks, cheers and the fanfare. hooks: { sfx, popup }.
+export function celebrate(world, place, tNow, hooks = {}) {
+  world.fireworksUntil = tNow + 6; world.fireworksAt = place; world.cheerUntil = tNow + 2.5;
+  (hooks.sfx || QUIET).fanfare(); hooks.popup?.(400, 120, 'pop.merge', false, place);
+}
+
 // The demo menu. hooks: { sfx, popup, later(fn, seconds), lang }.
 export function demoActions(world, hooks = {}) {
   const { agents, rng } = world;
@@ -113,8 +120,7 @@ export function demoActions(world, hooks = {}) {
     merge(tNow) {
       const w = agents.find(a => a.state === 'whisky' && !a.walking);
       const place = w ? w.place : world.here ?? null;
-      world.fireworksUntil = tNow + 6; world.fireworksAt = place; world.cheerUntil = tNow + 2.5;
-      sfx.fanfare(); hooks.popup?.(400, 120, 'pop.merge', false, place);
+      celebrate(world, place, tNow, hooks);
       if (w) {
         w.info.steps = [...(w.info.steps || []), t('step.merged', hooks.lang)];
         if (w.info.pass) w.info.pass = { ...w.info.pass, state: 'merged' };

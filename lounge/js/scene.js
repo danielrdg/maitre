@@ -36,6 +36,21 @@ function drawSlots(t, slots, th) {
 }
 
 export const LANTERNS = FLOOR.lanterns;
+
+// The bartender's drink, `s` seconds after the click: it slides down the counter, rests, and is gone.
+function drawDrink(s) {
+  if (s < 0 || s > 2.2) return;
+  const x = 422 - 52 * (1 - (1 - Math.min(1, s / 0.6)) ** 3);
+  R(x, 171, 5, 7, '#dfe8ee'); R(x + 1, 173, 3, 4, '#d98a2a'); R(x, 171, 5, 1, '#ffffff');
+}
+// The dealer's own game, `s` seconds after the click: a riffle between two halves, then a fan. Large red
+// backs, so it never reads as the small face-up cards on the table.
+function drawHand(s) {
+  if (s < 0 || s > 2.4) return;
+  const card = (x, y) => { R(x, y, 6, 9, '#f2ede2'); R(x + 1, y + 1, 4, 7, '#a3221b'); R(x + 2, y + 3, 2, 3, '#d9a441'); };
+  if (s < 0.8) { const gap = Math.floor(s * 12) % 2 ? 2 : 7; card(232 - gap, 221); card(232 + gap, 221); return; }
+  for (let i = 0; i < 5; i++) card(222 + i * 5, 219 + Math.abs(i - 2) * 2);
+}
 function danceFloor(t, th) { const C = th.dance;
   for (let ty = 0; ty < 4; ty++) for (let tx = 0; tx < 10; tx++) { const x = 330 + tx * 14, y = 274 + ty * 12;
     const on = ((tx + ty + Math.floor(t * 2)) % 5); R(x, y, 13, 11, C[on]); R(x, y, 13, 1, 'rgba(255,255,255,.12)'); } R(330, 272, 140, 2, th.gold); }
@@ -225,6 +240,7 @@ export function renderFrame(ctx, bg, world, t, th = THEMES.hall, floor = null) {
   }
   if (sig) items.push({ y: sigY, draw: () => drawSignature(g, th, t) });
   items.sort((a, b) => a.y - b.y).forEach(it => it.draw());
+  drawDrink(t - world.drinkAt); drawHand(t - world.handAt);
 
   drawCeiling(g, th, t);
   drawHaze(g, ps); drawParticles(g, ps);

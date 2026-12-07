@@ -49,6 +49,9 @@ export function createSfx({ makeCtx = defaultCtx, rng = Math.random } = {}) {
       [392, 523, 659, 784, 659, 784, 1047].forEach((f, i) => tone(f, 0.17, 'square', 0.045, i * 0.12));
       for (let i = 0; i < 5; i++) noise(0.25, 0.06, 0.9 + i * 0.35);
     },
+    slide() { noise(0.45, 0.03); tone(1976, 0.18, 'sine', 0.05, 0.5); },
+    shuffle() { for (let i = 0; i < 9; i++) noise(0.04, 0.05, i * 0.065); },
+    buzz() { [0, 0.18, 0.5].forEach(w => tone(110, 0.14, 'sawtooth', 0.045, w, 0.9)); },
     pop() { tone(880, 0.06, 'square', 0.03); },
     lift() { tone(1319, 0.5, 'sine', 0.07); tone(1047, 0.7, 'sine', 0.07, 0.18); },
   };

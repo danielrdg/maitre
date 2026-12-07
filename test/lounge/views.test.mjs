@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createNav, rideTo, stepNav, landing, applyFloors, show, keyOfView, floorButton, liftHere, themeOfView, musicOfView, userActs, canvasClicked, roofScroll } from '../../lounge/js/views.js';
+import { createNav, rideTo, stepNav, landing, applyFloors, show, keyOfView, floorButton, liftHere, themeOfView, musicOfView, userActs, canvasClicked, roofScroll, pickHit } from '../../lounge/js/views.js';
 import { facadeLayout } from '../../lounge/js/building.js';
 import { MusicController } from '../../lounge/js/music.js';
 import { createWorld } from '../../lounge/js/sim.js';
@@ -227,4 +227,14 @@ test('a theme-only floor list leaves the view, the riding car and the agents alo
   world.floors = demoFloors().map(f => (f.project === 'api' ? { ...f, theme: 'tiki' } : f));
   assert.deepEqual(rehome(world), [], 'nobody moves');
   assert.deepEqual(world.agents.map(a => ({ uid: a.uid, x: a.x, y: a.y, place: a.place, dest: a.dest, state: a.state, walking: a.walking })), before);
+});
+
+test('a room figure wins a click over every object under or over it; else the last box wins', () => {
+  const box = (kind, x = 0) => ({ kind, x, y: 0, w: 20, h: 20 });
+  const figure = box('agent');
+  assert.equal(pickHit([box('neon'), figure, box('npc'), box('lever')], 10, 10), figure);
+  const lever = box('lever');
+  assert.equal(pickHit([box('neon'), box('npc'), lever], 10, 10), lever);
+  assert.equal(pickHit([figure, box('npc', 40)], 50, 10).kind, 'npc');
+  assert.equal(pickHit([figure], 1, 10), null, 'the 2 px inset stays');
 });

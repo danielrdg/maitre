@@ -53,6 +53,7 @@ export const STRINGS = {
     'queue.one': 'queue · {n} room',
     'queue.many': 'queue · {n} rooms',
     'tip.lever': 'pull the lever',
+    'tip.neon': 'neon sign',
     'tip.agent': '{name} · {state}',
 
     'pop.jackpot': 'JACKPOT!',
@@ -197,7 +198,7 @@ export const STRINGS = {
     'npc.bouncer': 'doorman',
     'quip.maitre': 'Good evening! Tell me the topic and I will find the right table.',
     'quip.barman': 'Coffee for those arriving, whisky for those delivering.',
-    'quip.dealer': 'Every card on the table is a tool the room used.',
+    'quip.dealer': 'Shuffle up and deal. Just for fun.',
     'quip.sax': 'I play while you work.',
     'quip.waiter': 'Excuse me, coming through!',
     'quip.bouncer': 'Full house: 6 of 6 rooms. I will let you in shortly.',
@@ -315,6 +316,7 @@ export const STRINGS = {
     'queue.one': 'fila · {n} sala',
     'queue.many': 'fila · {n} salas',
     'tip.lever': 'puxar a alavanca',
+    'tip.neon': 'letreiro neon',
     'tip.agent': '{name} · {state}',
 
     'pop.jackpot': 'JACKPOT!',
@@ -459,7 +461,7 @@ export const STRINGS = {
     'npc.bouncer': 'porteiro',
     'quip.maitre': 'Boa noite! Me diga o assunto que eu acho a mesa certa.',
     'quip.barman': 'Café pra quem chega, uísque pra quem entrega.',
-    'quip.dealer': 'Cada carta na mesa é uma ferramenta que a sala usou.',
+    'quip.dealer': 'Embaralha e distribui. Só de brincadeira.',
     'quip.sax': 'Toco enquanto vocês trabalham.',
     'quip.waiter': 'Licença, licença!',
     'quip.bouncer': 'Casa cheia: 6 de 6 salas. Já já libero.',

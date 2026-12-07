@@ -15,8 +15,8 @@ import { demoFloors } from './demo.js';
 import { layoutTags, tagName } from './labels.js';
 import { FLOOR, LOBBY } from './places.js';
 import { defaultView, viewOf } from './building.js';
-import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs, canvasClicked, roofScroll, keyOfView } from './views.js';
-import { STEP, makeRngs, createWorld, stepWorld, ringNow, demoActions, onScreen } from './sim.js';
+import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs, canvasClicked, roofScroll, keyOfView, pickHit } from './views.js';
+import { STEP, makeRngs, createWorld, stepWorld, ringNow, demoActions, onScreen, celebrate } from './sim.js';
 import { createLiveCast, createBell, titleFor, LiveSource, singleRoom } from './live.js';
 import { receptionSession, openTerminal, openSession, wakeRoom, sendAnswer, sendSessionAnswer, answerTimeout, sendMessage, sendSessionMessage, fetchConversation, fetchSessionConversation, oneWakeAtATime, loungePlacement } from './reception.js';
 import { conversationFeed } from './conversation.js';
@@ -195,6 +195,9 @@ export function boot(doc = document) {
   let carOpenAt = -9;
   const placeKey = p => (p === 'lobby' ? 'lobby' : p === 'terrace' ? 'roof' : floorOf(nav, p?.slice(6))?.floor);
 
+  // When the neon sign was last clicked.
+  let buzzAt = -9;
+
   function setView(v) {
     show(nav, v);
     if (building) {
@@ -204,6 +207,7 @@ export function boot(doc = document) {
     for (const el of passing) el.remove();
     passing.clear();
     world.hitboxes = [];
+    world.drinkAt = world.handAt = buzzAt = -9;
     world.particles.parts.length = 0; world.particles.tableCards.length = 0;
     tip.style.display = 'none';
     closePanel(); reception?.close();
@@ -345,7 +349,8 @@ export function boot(doc = document) {
     else if (nav.view.view === 'lobby') at(neon, LOBBY.neon);
     else if (nav.view.view === 'floor') hide(neon);
     if (nav.view.view !== 'lobby') hide(neon2);
-    neon.style.opacity = neonOn ? 1 : 0.25;
+    const buzzing = tNow - buzzAt < 1.2 && Math.floor(tNow * 8) % 2 === 0;
+    neon.style.opacity = neonOn && !buzzing ? 1 : 0.25;
     if (building) { flushLabels(); updateChip(tNow); }
     // Tells a headless capture the first frame is on screen (scripts/verify-capture.mjs waits for it).
     doc.documentElement.dataset.ready = '1';
@@ -452,14 +457,15 @@ export function boot(doc = document) {
 
   // ---------- interaction ----------
   const toCanvas = e => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * W, (e.clientY - r.top) / r.height * H]; };
+  // The neon is an HTML overlay that takes no clicks: its box is listed first, so everything drawn wins over it.
   function hitAt(x, y) {
-    if (nav.view.view === 'classic' || nav.view.view === 'floor') for (const s of world.slots) if (x >= s.x + 24 && x <= s.x + 34 && y >= 146 && y <= 180) return { kind: 'lever', ref: s };
-    const hb = world.hitboxes;
-    for (let i = hb.length - 1; i >= 0; i--) {
-      const h = hb[i];
-      if (x >= h.x + 2 && x <= h.x + h.w - 2 && y >= h.y + 1 && y <= h.y + h.h - 2) return h;
-    }
-    return null;
+    const view = nav.view.view;
+    const sign = view === 'classic' ? FLOOR.neon : view === 'lobby' ? LOBBY.neon : null;
+    return pickHit([
+      ...(sign ? [{ kind: 'neon', x: sign[0] - 30, y: sign[1] - 12, w: 60, h: 24 }] : []),
+      ...world.hitboxes,
+      ...(view === 'classic' || view === 'floor' ? world.slots.map(s => ({ kind: 'lever', ref: s, x: s.x + 22, y: 145, w: 14, h: 37 })) : []),
+    ], x, y);
   }
 
   // True for the gesture that armed the sound.
@@ -478,6 +484,7 @@ export function boot(doc = document) {
     if (!h) { tip.style.display = 'none'; return; }
     tip.style.display = 'block';
     tip.textContent = h.kind === 'lever' ? tr('tip.lever')
+      : h.kind === 'neon' ? tr('tip.neon')
       : h.kind === 'npc' ? tr(h.ref.kind === 'sax' ? 'tip.sax' : `npc.${h.ref.kind}`)
       : h.kind === 'level' || h.kind === 'call' ? tr('tip.level', { place: levelName(h.key) })
       : h.kind === 'view' ? tr(`view.${h.view}`)
@@ -499,6 +506,12 @@ export function boot(doc = document) {
     canvasClicked(nav, { armedSound, hit: h });
     if (!h) return;
     if (h.kind === 'lever') { if (!isSpinning(h.ref)) { startSpin(h.ref, nowSec(), true, rng); sfx.thunk(); } return; }
+    if (h.kind === 'neon') { buzzAt = nowSec(); sfx.buzz(); return; }
+    if (h.kind === 'npc' && (h.ref.kind === 'barman' || h.ref.kind === 'dealer')) {
+      if (h.ref.kind === 'barman') { world.drinkAt = nowSec(); sfx.slide(); } else { world.handAt = nowSec(); sfx.shuffle(); }
+      popup(h.x + 9, h.y - 9, tr(`quip.${h.ref.kind}`), true);
+      return;
+    }
     sfx.pop();
     if (h.kind === 'level' || h.kind === 'call') { rideTo(h.key); return; }
     if (h.kind === 'view') { nav.userMoved = true; setView({ view: h.view }); return; }
@@ -636,7 +649,8 @@ export function boot(doc = document) {
 
   // ---------- live rooms ----------
   function startLive() {
-    let cast = createLiveCast(world);
+    const newCast = () => createLiveCast(world, { onMerged: place => celebrate(world, place, nowSec(), hooks) });
+    let cast = newCast();
     // Shares world.ding with the render loop, so a visible tab never rings twice.
     const bell = createBell({ ding: world.ding, ring: () => { world.ringUntil = nowSec() + 1; sfx.ding(); } });
     win.setInterval(() => bell.tick(nowSec()), 1000);
@@ -656,7 +670,7 @@ export function boot(doc = document) {
       if (old === oldServer) return;
       oldServer = old;
       for (const a of singleRoom(world, old, floors)) hooks.onGone(a);
-      cast = createLiveCast(world);
+      cast = newCast();
       building = !old;
       oldNote.style.display = old ? '' : 'none';
       viewsEl.style.display = old ? 'none' : '';

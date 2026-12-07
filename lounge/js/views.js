@@ -117,3 +117,9 @@ export function applyFloors(nav, floors, { hold = false } = {}) {
   }
   return null;
 }
+
+// The click target at (x, y): a room's figure wins over every object; else the last box listed.
+export function pickHit(boxes, x, y) {
+  const at = boxes.filter(h => x >= h.x + 2 && x <= h.x + h.w - 2 && y >= h.y + 1 && y <= h.y + h.h - 2);
+  return at.findLast(h => h.kind === 'agent') ?? at.at(-1) ?? null;
+}

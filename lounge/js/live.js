@@ -117,13 +117,23 @@ export function lookFor(id, model) {
 }
 
 // Applies snapshots and room events to world.agents. Each call returns the agents it touched.
-export function createLiveCast(world) {
+// onMerged(place) hears a room seen unmerged turn merged.
+export function createLiveCast(world, { onMerged = () => {} } = {}) {
   const { agents } = world;
   const mains = new Map();
   const subs = new Map();
   // Rooms with subagents, id → floor, in the order they started: a floor has one armchair.
   const orchestrators = new Map();
+  // Rooms already known as merged. The notice, the pass and the dance come and go apart, so it sticks
+  // until the room leaves; a room has one watched PR per opening.
+  const merged = new Set();
   let seated = false;
+
+  function watchMerge(room, { id, info }) {
+    if (merged.has(id) || !(room.state === 'dance' || info.notice?.kind === 'merged' || info.pass?.state === 'merged')) return;
+    merged.add(id);
+    if (mains.has(id)) onMerged(floorOf(info) ? `floor:${info.project}` : null);
+  }
 
   // takeSpot only runs on a state change, so an agent sharing a full spot stays off to its side
   // until a spot frees up. hasFreeSpot ignores the agent itself, so the freed spot can be its own:
@@ -146,7 +156,7 @@ export function createLiveCast(world) {
 
   function drop(id) {
     const gone = [...(mains.has(id) ? [mains.get(id)] : []), ...(subs.get(id)?.values() ?? [])].map(leave);
-    mains.delete(id); subs.delete(id); orchestrators.delete(id);
+    mains.delete(id); subs.delete(id); orchestrators.delete(id); merged.delete(id);
     return gone;
   }
 
@@ -216,6 +226,7 @@ export function createLiveCast(world) {
   function apply(room, arriving) {
     const { main, subagents } = roomToAgents(room);
     if (main.state === 'exit') return drop(main.id);
+    watchMerge(room, main);
     queueForChair(main, subagents.length > 0);
     const a = mains.has(main.id) ? update(mains.get(main.id), main) : place(main, arriving);
     mains.set(main.id, a);

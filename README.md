@@ -21,7 +21,7 @@
 </p>
 
 > [!NOTE]
-> **maître is early.** It runs on Linux, with Claude Code. Its rooms live in herdr, and an optional plugin shows the Claude Code sessions you start yourself too. Nothing else yet. What works today and what is still to come are in the [Roadmap](#roadmap).
+> **maître is early.** It runs on Linux, with Claude Code. Its rooms live in herdr, and an optional plugin shows the Claude Code sessions you start yourself too. Nothing else yet. It was tested with Claude Code 2.1.337 and herdr 0.8.2. maître reads Claude Code's screen, so a new Claude Code version can break it: 2.1.337 changed the input box and broke that reading once, fixed in [#72](https://github.com/danielrdg/maitre/pull/72). What works today and what is still to come are in the [Roadmap](#roadmap).
 
 ## What is it
 
@@ -38,6 +38,7 @@ maître runs the place for you, like the maître d' of a busy lounge. You tell h
 - **The right model for the job.** Haiku for quick lookups, Sonnet for exploring and clear changes, Opus for building and deciding. Code applies the table, you can override it, and `maitre stats` shows how each pairing turned out.
 - **A janitor that never loses work.** A room closes only when nothing is pending: no uncommitted change, no unpushed commit, no open PR, no question for you. Anything with loose ends naps on the couch instead, with the reason.
 - **A lounge you can leave open all day.** Where an agent stands tells you what it is doing, so you read the room at a glance.
+- **A pass before every merge.** Each PR a room opens is checked on the running product by a fresh verifier, then by a gate written in code, and only then merged. See [The pass](#the-pass).
 
 ## Features
 
@@ -59,7 +60,7 @@ maître runs the place for you, like the maître d' of a busy lounge. You tell h
 
 *Right this way.*
 
-You need Linux, Node.js 20 or newer, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [herdr](https://herdr.dev) and `git`. Google Chrome is optional: with it, the lounge opens as an app window.
+You need Linux, Node.js 20 or newer, [Claude Code](https://docs.anthropic.com/en/docs/claude-code), [herdr](https://herdr.dev) and `git`; the pass also needs `gh`. Google Chrome is optional: with it, the lounge opens as an app window.
 
 ```sh
 git clone https://github.com/danielrdg/maitre
@@ -95,6 +96,8 @@ reception   $ maitre route 42
 
 The reception tells you the outcome in a line of its own. Super+M and a click on the maître in the lounge run the same two steps for you.
 
+The first room in a project stops on Claude Code's question about trusting the repository. maître never answers it for you: answer it once, with the buttons in the room's lounge panel or in its tab, and later rooms of that project start without asking.
+
 `fix-login` walks into the lounge with a coffee, plays cards while it works, and rings the bell if it needs you. When its PR is merged, it dances, then the janitor writes its minutes and closes it. A request on a new topic while six rooms are busy gets `queued: <room> waits for a seat (position 1)`, and it walks in when a seat frees.
 
 Every command, the janitor's rules, what you can answer from the lounge, and setup's flags are in **[the maître guide](docs/guide.md)**.
@@ -129,6 +132,22 @@ flowchart LR
 6. **Your own sessions join through a plugin.** Sessions you start in the Claude desktop app or a terminal are not rooms. With the optional plugin, a hook hands their events to the lounge and waits for your answer to a permission or a question; without it, the lounge still lists them from Claude Code's own session list, read-only.
 
 The lounge listens on `127.0.0.1` only, behind a random token. A request that opens a room or a terminal must come from the lounge's own page (its `Origin` and a custom header are checked), so another website cannot send one, and agent text is rendered as text, never as HTML. maître assumes a single-user machine; [who maître trusts](docs/guide.md#one-step-setup-works-today) has the details. The full design is in [docs/design.md](docs/design.md).
+
+## The pass
+
+In a project with `pass.enabled`, the lounge sends every PR a room opens through three steps:
+
+1. **A fresh verifier.** A headless Opus session that has never seen the room checks out the PR's head in its own worktree and proves the change on the running product, following the project's verify skill. It returns PASS, ISSUES or BLOCKED, with evidence files. Code checks the verdict: a PASS for another SHA, or one with no evidence, counts as BLOCKED. ISSUES go back to the room, which fixes them and pushes; the next head is verified again.
+2. **A gate written in code.** A PASS for the head SHA, every check green, no open review thread, and no file under the hold paths. The hold paths always include what Claude Code loads from a checkout (`.claude/`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`), so a PR that changes how PRs are judged waits for you.
+3. **A squash merge** with `--match-head-commit`, so a push after the gate read fails the merge.
+
+The pass runs in shadow mode by default (`autoMerge: false`): it does everything up to the merge and rings "would merge" instead. `maitre pass verify <pr-url>` checks one PR by hand, `maitre pass status` lists the open jobs, and `maitre pass hold|release <pr-url>` stop and restart one.
+
+maître runs its own PRs through the pass, with the [`verify-maitre`](.claude/skills/verify-maitre) skill. In [#70](https://github.com/danielrdg/maitre/pull/70) the verifier found two real issues, the room fixed them, and the next head got a PASS and merged on its own; [#71](https://github.com/danielrdg/maitre/pull/71) went through on the first round. [#69](https://github.com/danielrdg/maitre/pull/69) changed `src/gate.ts`: it got a PASS and was held for the owner. The acceptance run of the pass found the 2.1.337 regression fixed in [#72](https://github.com/danielrdg/maitre/pull/72).
+
+**Mistakes that come back become checks.** `maitre correct <project>` collects the last 30 days of fix commits, review comments, ISSUES verdicts and reverts, has Opus group the repeated ones into classes, and opens one room per class (three at most, `--dry-run` to only print them). Each room turns its class into a check that fails on a real past instance and passes on today's code. The pass verifies those PRs but never merges them: they change the rules, so you merge them. `maitre stats` ends with the pass record per project: PASS on the first round, ISSUES per PR, held, merged by the pass or by hand, and reverted within 14 days.
+
+The details are in [docs/design.md](docs/design.md#611-the-pass-verify-by-hand-p1).
 
 ## The lounge
 
@@ -223,7 +242,7 @@ Every firstmate cell below comes from firstmate's (or, for the dashboard, shipma
 | Harnesses | Claude Code, Grok, Pi, Codex, OpenCode, Cursor and more ([README][fm-req]) | Claude Code only |
 | Session backends | tmux by default, herdr, and experimental ones such as Zellij, cmux and Orca ([README][fm-crew], [backends][fm-backends]) | herdr for maître's rooms; any session for watching and answering (M6) |
 | Platforms | macOS and Linux ([README][fm-top]) | Linux; macOS later |
-| Maturity | Shipping today, with a large [test suite][fm-tests] | Early: the reception, rooms in worktrees and the lounge (M2a), the setup, login service and quick prompt (M2b), the doorman and the janitor (M3a), parking, PR watching and the router's memory (M3b), the building (M4), answering from the lounge (M5a), the record and `maitre stats` (M5b1), the owner's table and history as context (M5b2), every Claude Code session in the lounge (M6) |
+| Maturity | Shipping today, with a large [test suite][fm-tests] | Early: the reception, rooms in worktrees and the lounge (M2a), the setup, login service and quick prompt (M2b), the doorman and the janitor (M3a), parking, PR watching and the router's memory (M3b), the building (M4), answering from the lounge (M5a), the record and `maitre stats` (M5b1), the owner's table and history as context (M5b2), every Claude Code session in the lounge (M6), the pass and `maitre correct` (P1 to P3) |
 
 If you need many harnesses, many backends, macOS, or a mature tool today, use firstmate. If you live in Claude Code and herdr and want each topic in its own room with a lounge to watch, maître is being built for you.
 
@@ -277,9 +296,10 @@ The maître d' greets you at the door, finds you the right table and keeps the r
 - [x] **M5b1 · The record:** a fuller outcome line for every close, a 14-day follow-up of the PR, and `maitre stats`, which marks a row under 5 rooms as too few to read. Covered by an isolated end-to-end test; not checked on a real Claude Code and herdr.
 - [x] **M5b2 · The owner's table, and history as context:** the `routing.models` override, the table in force in `maitre stats`, and `maitre history import`, which adds your own Claude Code sessions to stats as context. Covered by an isolated end-to-end test, with the flags and `gh` texts it relies on checked against the real tools; the import itself has not run on a real Claude Code.
 - [x] **M5b3 · Suggestions:** an optional `routing.learn` makes `maitre stats` suggest a routing-table change from the record (up a model when PRs fail too often, or one down as an experiment when nearly all merge) and print the `routing` section to paste. It only suggests: nothing writes the table, and the router's prompt does not change. The thresholds are provisional until there is real data. Covered by unit and CLI tests; not run on real data.
-- [x] **M6 · Every session in the lounge:** an optional Claude Code plugin shows every session you start, in the Claude desktop app or a terminal, as one figure, answers its permissions and questions from the lounge and from notifications, opens its herdr or tmux pane, and types a follow-up into that pane, so it arrives as your own words (herdr and tmux sessions only, never the desktop app; it refuses while the session is busy, waits on you, has a draft on its prompt, or the text would run a command, and checks that the session received it). Covered by an opt-in end-to-end test on a real Claude Code 2.1.334 (an allow, a deny, `claude -p` kept out, a terminal session reporting `cli`), with herdr 0.8.2 and tmux 3.4 "open" measured, and the typing measured in a spike. Not verified: the typing through the lounge against a real pane (tested with fakes), and a question answered through maître's own hook on a real Claude (the end-to-end test answers permissions; questions were tried only in the spike, with a throwaway hook). Not built: an "Open in app" for the desktop app, IDE sessions and macOS. The owner's check with real desktop-app sessions and a herdr room at once is the last step.
+- [x] **M6 · Every session in the lounge:** an optional Claude Code plugin shows every session you start, in the Claude desktop app or a terminal, as one figure, answers its permissions and questions from the lounge and from notifications, opens its herdr or tmux pane, and types a follow-up into that pane (never into the desktop app, and never while the session is busy or has a draft). Covered by an opt-in end-to-end test on a real Claude Code 2.1.334. Not verified: the typing through the lounge against a real pane, and a question answered through maître's own hook on a real Claude. Not built: an "Open in app" for the desktop app, IDE sessions and macOS.
 - [x] **P1 · Verify by hand:** `maitre pass verify <pr-url>` checks out the PR's head in its own worktree, runs a headless Opus verifier with the project's verify skill and a deny list, checks its verdict and evidence in code, and prints it. It merges and comments nothing. Covered by unit and CLI tests with fakes, and run once on a real pull request: PASS in 9 minutes, no permission denied, the product's stack stopped afterwards.
-- [x] **P2 · Jobs, the gate and the merge:** the lounge takes each PR a room opens in an enabled project through a fresh verifier and a gate written in code (a PASS for the head, every check passing, no open thread, nothing under the hold paths, which always include what Claude Code loads from a checkout), then squash-merges with `--match-head-commit` when `pass.autoMerge` is on; off, it rings "would merge". `maitre pass status|hold|release`. Covered by unit tests with fakes, real reads of the gate on GitHub, and a shadow run with the real verifier and gate; a job taken in from a room, the installed lounge's bell and a real `gh pr merge` have not run yet.
+- [x] **P2 · Jobs, the gate and the merge:** the lounge takes each PR a room opens in an enabled project through a fresh verifier and the gate, then squash-merges with `--match-head-commit` when `pass.autoMerge` is on; off, it rings "would merge". `maitre pass status|hold|release`. Run on maître's own PRs: [#70](https://github.com/danielrdg/maitre/pull/70) and [#71](https://github.com/danielrdg/maitre/pull/71) were verified and merged by the pass, and [#69](https://github.com/danielrdg/maitre/pull/69) was held for touching the gate.
+- [x] **P3 · Correct and the record:** `maitre correct` opens a room per class of repeated mistakes, to turn it into a check; the pass never merges those PRs. `maitre stats` gains the pass record. Covered by unit tests.
 
 ## Credits
 

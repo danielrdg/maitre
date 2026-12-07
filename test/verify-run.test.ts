@@ -76,6 +76,27 @@ test('verify-run cli runs maitre on a throwaway home inside the run folder and s
   }
 });
 
+test("verify-run cli exits with maitre's own exit code", () => {
+  const run = mkdtempSync(join(tmpdir(), 'maitre-vr-'));
+  try {
+    const r = verifyRun(['cli', run, '--name', 'bad', '--', 'pass', 'verify', 'nope']);
+    assert.notEqual(r.status, 0);
+    assert.match(readFileSync(join(run, 'cli-bad.txt'), 'utf8'), new RegExp(`\\nexit: ${r.status}\\n$`));
+  } finally {
+    rmSync(run, { recursive: true, force: true });
+  }
+});
+
+test('verify-run accepts a run whose MAITRE_HOME is its own home folder, as the pass sets it', () => {
+  const run = mkdtempSync(join(tmpdir(), 'maitre-vr-'));
+  try {
+    const r = verifyRun(['cli', run, '--', '--version'], { MAITRE_HOME: join(run, 'home'), MAITRE_VERIFY_RUN: run });
+    assert.equal(r.status, 0, r.stderr);
+  } finally {
+    rmSync(run, { recursive: true, force: true });
+  }
+});
+
 test('verify-run lounge starts the demo lounge on a free port, and cleanup stops it', async () => {
   const run = mkdtempSync(join(tmpdir(), 'maitre-vr-'));
   try {
@@ -84,6 +105,8 @@ test('verify-run lounge starts the demo lounge on a free port, and cleanup stops
     const url = readFileSync(join(run, 'lounge.url'), 'utf8').trim();
     assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/.*demo=1/);
     assert.equal((await fetch(url)).status, 200);
+    const key = /key=([^&]+)/.exec(url)![1];
+    assert.equal(readFileSync(join(run, 'lounge.log'), 'utf8').includes(key), false, 'the key is not in the log');
     const c = verifyRun(['cleanup', run]);
     assert.equal(c.status, 0, c.stderr);
     await assert.rejects(fetch(url));
@@ -105,22 +128,73 @@ test('verify-capture prints usage without a url and refuses a non-local one', ()
 
 const hasTool = (names: string[]) => names.some((n) => (process.env.PATH ?? '').split(delimiter).some((d) => d !== '' && existsSync(join(d, n))));
 const browser = process.env.CHROME_PATH !== undefined || hasTool(['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser']);
+const noChrome = !(browser && hasTool(['ffmpeg'])) && 'needs Chrome and ffmpeg';
 
-test('verify-capture records a screenshot and a video of the demo lounge', { skip: !(browser && hasTool(['ffmpeg'])) && 'needs Chrome and ffmpeg' }, () => {
+// Runs a command without blocking this process, so a server it started here can still answer.
+function runAsync(args: string[], env: NodeJS.ProcessEnv = process.env): Promise<{ status: number | null; stderr: string }> {
+  return new Promise((res) => {
+    const child = spawn(process.execPath, args, { env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (d) => (stderr += d));
+    child.on('exit', (status) => res({ status, stderr }));
+  });
+}
+
+// Serves one page on 127.0.0.1 from a child process; returns its URL.
+async function servePage(html: string) {
+  const code = `const s=require('http').createServer((q,r)=>{r.setHeader('content-type','text/html');r.end(process.argv[1])});s.listen(0,'127.0.0.1',()=>console.log(s.address().port))`;
+  const child = spawn(process.execPath, ['-e', code, html], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const port = await new Promise<string>((res) => child.stdout.once('data', (d) => res(String(d).trim())));
+  return { url: `http://127.0.0.1:${port}/`, stop: () => child.kill('SIGKILL') };
+}
+
+async function capturePage(html: string, extra: string[]) {
+  const out = mkdtempSync(join(tmpdir(), 'maitre-vc-'));
+  const page = await servePage(html);
+  try {
+    const r = await runAsync([CAPTURE, '--url', page.url, '--out', out, '--name', 'p', '--seconds', '0', '--timeout', '3', ...extra]);
+    const json = join(out, 'p.json');
+    const log = existsSync(json) ? (JSON.parse(readFileSync(json, 'utf8')) as { pageErrors: string[]; strayRequests: string[] }) : undefined;
+    return { ...r, log };
+  } finally {
+    page.stop();
+    rmSync(out, { recursive: true, force: true });
+  }
+}
+
+const BROKEN = '<!doctype html><canvas id="lounge"></canvas><script>throw new Error("boom")</script>';
+
+test('verify-capture fails on a page that throws, even when the awaited element is static markup', { skip: noChrome }, async () => {
+  const r = await capturePage(BROKEN, ['--wait-for', '#lounge']);
+  assert.notEqual(r.status, 0);
+  assert.match(r.log!.pageErrors.join(' '), /boom/);
+  const allowed = await capturePage(BROKEN, ['--wait-for', '#lounge', '--allow-errors']);
+  assert.equal(allowed.status, 0, allowed.stderr);
+});
+
+test('verify-capture fails when the ready signal never comes', { skip: noChrome }, async () => {
+  const r = await capturePage(BROKEN, ['--wait-for', '[data-ready]', '--allow-errors']);
+  assert.notEqual(r.status, 0);
+});
+
+test('verify-capture blocks and fails on a request that leaves the origin', { skip: noChrome }, async () => {
+  const r = await capturePage('<!doctype html><img src="http://203.0.113.9/x.png"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">', []);
+  assert.notEqual(r.status, 0);
+  assert.deepEqual(r.log!.strayRequests, ['http://203.0.113.9/x.png']);
+});
+
+test('verify-capture records a screenshot and a video of the demo lounge once it has drawn', { skip: noChrome }, async () => {
   const run = mkdtempSync(join(tmpdir(), 'maitre-vr-'));
   try {
     assert.equal(verifyRun(['lounge', run]).status, 0);
     const url = readFileSync(join(run, 'lounge.url'), 'utf8').trim();
-    const r = spawnSync(process.execPath, [CAPTURE, '--url', url, '--out', run, '--name', 'shot', '--wait-for', '#lounge', '--seconds', '2'], {
-      env: { ...process.env, MAITRE_VERIFY_RUN: run },
-      encoding: 'utf8',
-      timeout: 90000,
-    });
+    const r = await runAsync([CAPTURE, '--url', url, '--out', run, '--name', 'shot', '--wait-for', '[data-ready]', '--seconds', '2'], { ...process.env, MAITRE_VERIFY_RUN: run });
     assert.equal(r.status, 0, r.stderr);
     const png = readFileSync(join(run, 'shot.png'));
     assert.equal(png.subarray(1, 4).toString(), 'PNG');
     assert.equal(readFileSync(join(run, 'shot.mp4')).subarray(4, 8).toString(), 'ftyp');
     const log = JSON.parse(readFileSync(join(run, 'shot.json'), 'utf8')) as { pageErrors: string[]; strayRequests: string[] };
+    assert.deepEqual(log.pageErrors, []);
     assert.deepEqual(log.strayRequests, []);
   } finally {
     verifyRun(['cleanup', run]);

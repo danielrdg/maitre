@@ -1,11 +1,12 @@
 ---
 name: verify-maitre
-description: Prove a maitre pull request's behavior on the running product (CLI output, the lounge in headless Chrome, the pass on fakes) and save the evidence in the run folder. Used by `maitre pass verify` on maitre itself, or by hand on a checkout of a PR.
+description: For a maitre pass run that has a run folder - prove a maitre pull request's behavior on the running product (CLI output, the lounge in headless Chrome, the pass on fakes) and save the evidence in that run folder.
+disable-model-invocation: true
 ---
 
 # Verify a maitre pull request
 
-You are in a detached checkout of the PR's head. `$RUN` below is the run folder you were given (an absolute path). Every file you make goes there, never in the checkout: a tracked change in the checkout turns the verdict into BLOCKED.
+You are in a detached checkout of the PR's head. `$RUN` below is the run folder you were given (an absolute path). maitre starts you with `MAITRE_VERIFY_RUN=$RUN` and `MAITRE_HOME=$RUN/home` already set. Every file you make goes there, never in the checkout: a tracked change in the checkout turns the verdict into BLOCKED.
 
 ## Absolute rules
 
@@ -48,7 +49,7 @@ Pick the kinds the diff reaches. Most PRs need one or two.
 node scripts/verify-run.mjs cli "$RUN" --name <label> -- <maitre args>
 ```
 
-This runs `node bin/maitre <args>` on the throwaway home and writes `$RUN/cli-<label>.txt` with the command, the home, stdout, stderr and the exit code. For state the command reads, write it into `$RUN/home` first, in the shapes the tests use:
+This runs `node bin/maitre <args>` on the throwaway home, writes `$RUN/cli-<label>.txt` with the command, the home, stdout, stderr and the exit code, and exits with maitre's exit code. For state the command reads, write it into `$RUN/home` first, in the shapes the tests use:
 
 - A fake project: `mkdir -p "$RUN/projects/app" && git -C "$RUN/projects/app" init -q`, then `node scripts/verify-run.mjs cli "$RUN" --name index -- index --root "$RUN/projects"`.
 - A fake room with events: `MAITRE_HOME="$RUN/home" node scripts/replay-events.mjs test/fixtures/hook-events.jsonl --room "Demo Room" --delay 0`.
@@ -65,13 +66,13 @@ node scripts/verify-run.mjs lounge "$RUN"          # the demo lounge, simulated 
 node scripts/verify-run.mjs lounge "$RUN" --live   # the live lounge on the throwaway home
 ```
 
-It prints the URL (with its key) and writes it to `$RUN/lounge.url`; the log is `$RUN/lounge.log`. Use `--live` when the change is about real rooms, sessions or the API; feed it rooms first with `scripts/replay-events.mjs` as above. Then record it:
+It prints the URL (with its key) and writes it to `$RUN/lounge.url`; the log is `$RUN/lounge.log`, with the key redacted. `lounge.url` holds the key: never name it as evidence. Use `--live` when the change is about real rooms, sessions or the API; feed it rooms first with `scripts/replay-events.mjs` as above. Then record it:
 
 ```sh
-MAITRE_VERIFY_RUN="$RUN" node scripts/verify-capture.mjs --url "$(cat "$RUN/lounge.url")" --out "$RUN" --name lounge --wait-for '#lounge' --seconds 8
+MAITRE_VERIFY_RUN="$RUN" node scripts/verify-capture.mjs --url "$(cat "$RUN/lounge.url")" --out "$RUN" --name lounge --wait-for '[data-ready]' --seconds 8
 ```
 
-This writes `lounge.png`, `lounge.mp4` and `lounge.json` (page errors, console errors and any request that left the origin). Open the PNG and check that it shows what the PR claims. For a state you have to reach first (a panel open, a language), add it to the URL (`&lang=pt-BR`) or capture after driving the page; the lounge's own query flags are in `lounge/js/`. Keep `MAITRE_VERIFY_RUN="$RUN"` on the capture command, so cleanup can find a Chrome left by a crash.
+`[data-ready]` is set by `lounge/js/main.js` after the first drawn frame; `#lounge` is static markup and proves nothing. The capture writes `lounge.png`, `lounge.mp4` and `lounge.json`. It blocks every request to another origin, and exits 1 when the page threw, logged a console error, asked for another origin, or never became ready; `lounge.json` says which. Before claiming PASS, read `lounge.json` (its `pageErrors`, `consoleErrors`, `strayRequests` and `error` must be empty or absent) and open the PNG to check that it shows what the PR claims. Use `--allow-errors` only when the PR is about an error the page shows, and say so in the verdict. For a state you have to reach first (a panel open, a language), add it to the URL (`&lang=pt-BR`) or capture after driving the page; the lounge's own query flags are in `lounge/js/`. Keep `MAITRE_VERIFY_RUN="$RUN"` on the capture command, so cleanup can find a Chrome left by a crash.
 
 ### Tests
 
@@ -93,10 +94,10 @@ node scripts/verify-run.mjs cli "$RUN" --name pass -- pass verify https://github
 
 ## Evidence
 
-- Every file named in the verdict lives in `$RUN`: `cli-*.txt`, `lounge.png`, `lounge.mp4`, `lounge.json`, `lounge.log`, `tests.txt`, `doctor.txt`.
+- Every file named in the verdict lives in `$RUN`: `cli-*.txt`, `lounge.png`, `lounge.mp4`, `lounge.json`, `lounge.log`, `tests.txt`, `doctor.txt`. Never `lounge.url`.
 - Kinds: `output` for `cli-*.txt`, `log` for logs and test output, `screenshot` for PNGs, `video` for MP4s.
 - Each `shows` says what the file proves about the PR, in one line ("`room list` prints the new model column for both rooms").
-- PASS needs a check that ran the product and at least one evidence file from it. When the product could not run (Chrome missing, the build failing), the verdict is BLOCKED with the reason, not PASS on tests alone.
+- PASS needs a check that ran the product and at least one evidence file from it. A capture that exited non-zero is not evidence of a working lounge. When the product could not run (Chrome missing, the build failing), the verdict is BLOCKED with the reason, not PASS on tests alone.
 
 ## Cleanup
 
@@ -104,4 +105,4 @@ node scripts/verify-run.mjs cli "$RUN" --name pass -- pass verify https://github
 node scripts/verify-run.mjs cleanup "$RUN"
 ```
 
-It stops every process started for the run (the lounge, a Chrome left by a crash): each process whose environment has `MAITRE_VERIFY_RUN=$RUN`, with TERM and then KILL. It deletes nothing, so the evidence stays. Run it before you write the verdict; maitre runs it again when the run ends (`projects.<name>.pass.cleanup`).
+It stops every process started for the run (the lounge, a Chrome left by a crash): each process whose environment has `MAITRE_VERIFY_RUN=$RUN`, with TERM and then KILL. It deletes nothing, so the evidence stays. Run it before you write the verdict; maitre runs it again when the run ends (`projects.<name>.pass.cleanup`), and then stops any process still marked with the run folder.

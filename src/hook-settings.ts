@@ -46,8 +46,8 @@ export function receptionSettings(opts: { requestHook: string; guardHook: string
   if (opts.herdrHook !== undefined) {
     sessionStart.push({ matcher: '*', hooks: [{ type: 'command', command: `bash ${quote(opts.herdrHook)} session`, timeout: 10 }] });
   }
-  // A PreToolUse hook that times out does not block the tool, so the limit stays far above a slow node start.
-  const guard = { type: 'command', command: `${node} ${quote(resolve(opts.guardHook))} || exit 2`, timeout: 30 };
+  // A timed-out hook lets the tool run unless it says otherwise (onFailure, Claude Code 2.1.295 or newer).
+  const guard = { type: 'command', command: `${node} ${quote(resolve(opts.guardHook))} || exit 2`, timeout: 30, onFailure: 'block' };
   const hooks = {
     UserPromptSubmit: [{ hooks: [request] }],
     PreToolUse: [{ hooks: [guard] }],

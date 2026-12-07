@@ -780,6 +780,30 @@ test('autoWake on: ci or review news of a PR that merged or closed in the same p
   assert.deepEqual(told, { wakes: [], sent: [] });
 });
 
+test('autoWake on: news of a room whose PR ended in the same poll is dropped, even while pr.json still reads OPEN', async () => {
+  writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ roots: [], projects: {}, pr: { autoWake: true } }));
+  const { gh } = prRoom('alpha', {});
+  const { told, deps } = autoWakeDeps(gh, 'not running');
+  const events: PrEvent[] = [
+    { room: 'alpha', kind: 'ci', text: 'CI failed: x' },
+    { room: 'alpha', kind: 'merged', text: 'PR #7 merged' },
+  ];
+  ticks = startTicks(process.env, { ...deps, pr: async () => events });
+  await ticks.idle();
+  assert.equal(readPr('alpha')?.state, 'OPEN');
+  assert.deepEqual(told, { wakes: [], sent: [] });
+});
+
+test('autoWake on: a woken room that needs you is not sent the line', async () => {
+  writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ roots: [], projects: {}, pr: { autoWake: true } }));
+  const { gh } = prRoom('alpha', failingCheck);
+  const { told, deps } = autoWakeDeps(gh, 'not running', { needsYou: true });
+  ticks = startTicks(process.env, deps);
+  await ticks.idle();
+  assert.equal(told.wakes.length, 1);
+  assert.deepEqual(told.sent, []);
+});
+
 test('autoWake on: a fresh Claude got the line in its brief, so nothing more is sent; a failed delivery is logged and the timer runs on', async () => {
   writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ roots: [], projects: {}, pr: { autoWake: true } }));
   const { gh, rec } = prRoom('alpha', failingCheck);

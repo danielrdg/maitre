@@ -1017,6 +1017,47 @@ test('a draft in a quiet couched room: skip, no seat, never /exit', async () => 
   assert.equal(exitSent(), false);
 });
 
+test('a parked room waits from when it gave up its seat, not from a line written after that', async () => {
+  await open('a');
+  age('a', HOURS);
+  writeRoom({ ...readRoom('a')!, seat: { releasedAt: Date.now() - 5 * HOURS, session: 's1' } });
+  killTabs();
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: ['not running, nothing pending'] }]);
+});
+
+// origin renamed to GitHub, so gh is asked for the branch's PRs; no git call may reach the network.
+function mergedPrs(clone: string, headRefOid: string): void {
+  git(clone, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  const file = join(sb.dir, 'prs.json');
+  writeFileSync(file, JSON.stringify([{ state: 'MERGED', headRefOid, url: PR_URL }]));
+  Object.assign(process.env, { FAKE_GH_PRS: file, GIT_ALLOW_PROTOCOL: 'file' });
+}
+
+test('a merged PR whose head contains HEAD has landed: nothing to push, the room closes', async () => {
+  const p = project();
+  const rec = await open('a', 'proj');
+  unpushed(rec);
+  git(rec.dir, 'commit', '-q', '--allow-empty', '-m', 'added on GitHub');
+  const head = git(rec.dir, 'rev-parse', 'HEAD');
+  git(rec.dir, 'reset', '-q', '--hard', 'HEAD~1');
+  mergedPrs(p.path, head);
+  pr(rec, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] }]);
+});
+
+test('a commit made after the merge has not landed: the room goes to the couch', async () => {
+  const p = project();
+  const rec = await open('a', 'proj');
+  unpushed(rec);
+  git(rec.dir, 'push', '-q', 'origin', rec.branch!);
+  const head = git(rec.dir, 'rev-parse', 'HEAD');
+  git(rec.dir, 'commit', '-q', '--allow-empty', '-m', 'after the merge');
+  mergedPrs(p.path, head);
+  pr(rec, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'couch', reasons: ['1 commit(s) not pushed'] }]);
+  assert.ok(existsSync(rec.dir));
+});
+
 test('a parked clean room closes after idleHours, and the closed record drops its seat', async () => {
   const rec = await open('a');
   age('a', HOURS);

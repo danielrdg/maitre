@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { isActive, isIdle, isQuiet, roomActivity, type RoomActivity } from '../src/activity.js';
 import type { HookLine } from '../src/events.js';
 import { roomDir } from '../src/paths.js';
+import { readEventsTail } from '../src/room-open.js';
 import type { RoomRecord } from '../src/rooms.js';
 
 const HOUR = 3_600_000;
@@ -100,6 +101,8 @@ test('isIdle: ready and coffee past the limit; work, blocked, smoke never; recen
     assert.equal(isIdle(act({ state, lastEventAt: 0 }), now, 4 * HOUR), false, state);
   }
   assert.equal(isIdle({ state: 'none' }, now, 4 * HOUR), false);
+  assert.equal(isIdle(act({ lastEventAt: now - 4 * HOUR }), now, 4 * HOUR), false, 'exactly at the limit');
+  assert.equal(isIdle(act({ lastEventAt: now - 4 * HOUR - 1 }), now, 4 * HOUR), true, 'one past it');
 });
 
 test('isActive: running, open, not couched, no PR', () => {
@@ -227,5 +230,34 @@ test('another session waiting on you or at work holds the room: never idle or qu
     const after = roomActivity('r1', env);
     assert.equal(after.othersBusy, undefined);
     assert.equal(isIdle(after, 4000 + 2 * HOUR, HOUR), true);
+  });
+});
+
+test('readEventsTail: the line the 256 KB limit cuts is dropped, even when what is left of it parses', () => {
+  withHome((env) => {
+    const dir = roomDir('r1', env);
+    mkdirSync(dir, { recursive: true });
+    // Padded so the last 256 KB start at the "{" inside the first line: that fragment is valid JSON.
+    const inside = JSON.stringify({ v: 1, room: 'r1', session: 's1', ...prompt(9000) });
+    const rest = JSON.stringify({ v: 1, room: 'r1', session: 's1', ...stop(1000) });
+    const pad = 256 * 1024 - Buffer.byteLength(`${inside}\n${rest}\n\n`);
+    appendFileSync(join(dir, 'events.jsonl'), `junk${inside}\n${rest}\n${' '.repeat(pad)}\n`);
+    assert.deepEqual(readEventsTail('r1', env).map((l) => l.ts), [1000]);
+  });
+});
+
+test('readEventsTail: a corrupt line in the middle is skipped, the lines after it still count', () => {
+  withHome((env) => {
+    write(env, 'r1', [start(1000)]);
+    appendFileSync(join(roomDir('r1', env), 'events.jsonl'), '{"v":1,"ts":\n');
+    write(env, 'r1', [stop(3000)]);
+    assert.deepEqual(readEventsTail('r1', env).map((l) => l.ts), [1000, 3000]);
+  });
+});
+
+test('a transcript only an older line gave is still the transcript', () => {
+  withHome((env) => {
+    write(env, 'r1', [start(1000, { transcript: '/t/a.jsonl' }), prompt(2000), stop(3000)]);
+    assert.equal(roomActivity('r1', env).transcript, '/t/a.jsonl');
   });
 });

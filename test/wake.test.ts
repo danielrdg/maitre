@@ -16,7 +16,7 @@ import { LiveRooms } from '../src/live-api.js';
 import type { HookLine } from '../src/events.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { roomActivity } from '../src/activity.js';
-import { parkedState, wakeRoom, wakeSession, type WakeDeps } from '../src/wake.js';
+import { parkedState, stillStarting, wakeRoom, wakeSession, type WakeDeps } from '../src/wake.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -477,6 +477,24 @@ test('a starting note that names no run (written before runs were named) still e
   assert.doesNotMatch((await lounge())[0]!, /starting/);
 });
 
+test('a starting note that names no run also ends on a line from another session', async () => {
+  await leftStarting();
+  const { run: _r, ...rec } = readRoom('a')!;
+  writeRoom({ ...rec, seat: { releasedAt: Date.now(), session: 's1' } });
+  append({ event: 'MaitreStatus', session: '', status: 'blocked', text: STARTING_TEXT, options: [], starting: true, resumes: 's1' });
+  assert.deepEqual(await lounge(), ['starting — check its tab']);
+  append({ event: 'SessionStart', session: 's9' });
+  assert.doesNotMatch((await lounge())[0]!, /starting/);
+});
+
+test("a tab of another herdr session is never taken for this one's still-starting tab, though its id and label match", async () => {
+  await leftStarting();
+  const rec = readRoom('a')!;
+  const listed = Object.entries(sb.state().workspaces).map(([id, w]) => ({ id, label: (w as { label: string }).label }));
+  assert.equal(stillStarting(rec, listed), true);
+  assert.equal(stillStarting({ ...rec, herdr: { ...rec.herdr!, session: 'elsewhere' } }, listed), false);
+});
+
 test('a starting note for another session than the one to wake (the seat names another) does not hold the room', async () => {
   await leftStarting();
   writeRoom({ ...readRoom('a')!, seat: { releasedAt: Date.now(), session: 's1' } });
@@ -658,6 +676,8 @@ test('a room of another herdr session with no seat is not woken: its Claude may 
   await assert.rejects(wakeRoom('a', process.env, QUICK), /a belongs to another herdr session \(elsewhere\)/);
   assert.equal(creates().length, 1);
   writeRoom({ ...readRoom('a')!, seat: { releasedAt: Date.now() - 1_000, session: 's1' } });
+  event('a', 'SessionEnd', { session: 's9' });
+  await assert.rejects(wakeRoom('a', process.env, QUICK), /a belongs to another herdr session/, "another session's SessionEnd says nothing");
   event('a', 'SessionEnd');
   assert.equal((await wakeRoom('a', process.env, QUICK)).resumed, true, 'a seat, and its Claude seen stopping after it');
 });

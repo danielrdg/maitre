@@ -240,3 +240,15 @@ test('with a seed, the demo building runs the same twice', async () => {
   };
   assert.equal(await run(), await run());
 });
+
+test('two rapid "new room" clicks never admit the same front room twice', async () => {
+  const { demo, world } = await demoWorld();
+  assert.ok(world.agents.filter(a => a.state === 'coffee').length < 2);
+  assert.ok(world.agents.some(a => a.state === 'queue' && !a.walking));
+  const timers = [];
+  const act = demoActions(world, { later: (fn, sec) => timers.push({ sec, fn }) });
+  act.newRoom(0); act.newRoom(0);
+  while (timers.length) timers.shift().fn();
+  const admits = world.agents.map(a => (a.info.steps || []).filter(s => s === demo.STEPS.admitted).length).filter(Boolean);
+  assert.ok(admits.length >= 1 && admits.every(n => n === 1), `${admits}`);
+});

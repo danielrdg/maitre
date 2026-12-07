@@ -127,6 +127,8 @@ export function demoActions(world, hooks = {}) {
       walkIn(world, nw, 'queue');
       if (front && agents.filter(a => a.state === 'coffee').length < 2) {
         later(() => {
+          // A second click before this one fired picked the same front room.
+          if (front.state !== 'queue' || agents.filter(a => a.state === 'coffee').length >= 2) return;
           front.look = { ...front.look, model: rng() < 0.5 ? 'sonnet' : 'opus' };
           front.info.steps = [...(front.info.steps || []), STEPS.admitted];
           go(world, front, 'coffee');

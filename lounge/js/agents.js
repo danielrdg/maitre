@@ -39,8 +39,9 @@ export const STACK_DX = 9;
 
 // Takes the first free spot. When every spot is taken it shares the least crowded one
 // (ties go to the last) and sets agent.overflow so the caller can tell. An agent with `stacks`
-// set stands agent.tier * STACK_DX px to the right on a shared spot, at least STACK_DX px from
-// every other agent in that state, so a later-drawn neighbour never covers its whole hitbox.
+// set takes the first place at least STACK_DX px from every other agent in that state, trying right of a
+// shared spot and then left of it, so a later-drawn neighbour never covers its whole hitbox. agent.tier
+// counts the places tried before it.
 export function takeSpot(agents, agent, state) {
   const list = spotsFor(agent.dest, state);
   agent.overflow = false;
@@ -59,10 +60,15 @@ export function takeSpot(agents, agent, state) {
   // Measured against where the others stand or are heading (tx), not a count: a place freed by a
   // leaver is reused, and a tier never lands on the next spot over.
   const taken = agent.overflow ? agents.filter(b => b !== agent && sameSeats(agent.dest, state, b)).map(b => b.tx ?? b.x) : [];
-  let k = 0;
-  while (taken.some(x => Math.abs(x0 + STACK_DX * k - x) < STACK_DX)) k++;
+  // The sprite (18 px wide) stays on the stage; the coffee line also stops short of the whisky.
+  const right = list === SPOTS.coffee ? Math.min(...SPOTS.whisky.map(([x]) => x)) - 18 : FLOOR.size[0] - 9;
+  const places = [];
+  for (let x = x0; x <= right; x += STACK_DX) places.push(x);
+  for (let x = x0 - STACK_DX; x >= 9; x -= STACK_DX) places.push(x);
+  // shortcut: a line with no free place left shares the spot, add a second row if rooms ever get that many.
+  const k = Math.max(0, places.findIndex(p => !taken.some(x => Math.abs(p - x) < STACK_DX)));
   agent.tier = k;
-  agent.tx = x0 + STACK_DX * k;
+  agent.tx = places[k] ?? x0;
   return [agent.tx, y0];
 }
 

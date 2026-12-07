@@ -381,3 +381,35 @@ test('the lobby\'s waiting seats are one pool, whatever state the waiting rooms 
   assert.deepEqual(seated.map(a => [a.x, a.y]), LOBBY.spots.wait, 'three rooms, three different seats');
   assert.ok(seated.every(a => !a.overflow));
 });
+
+// ---------- crowded spots stay on stage and apart ----------
+
+// The clickable rect of main.js hitAt over scene.js's 18x34 box.
+const hitRect = ([x, y]) => {
+  const x0 = Math.round(x - 9), y0 = Math.round(y - 31);
+  return { l: x0 + 2, r: x0 + 16, t: y0 + 1, b: y0 + 32 };
+};
+const overlaps = (p, q) => p.l <= q.r && q.l <= p.r && p.t <= q.b && q.t <= p.b;
+const crowd = (state, n) => {
+  const agents = [];
+  for (let i = 0; i < n; i++) {
+    const a = agent(state, { stacks: true });
+    [a.x, a.y] = takeSpot(agents, a, state);
+    agents.push(a);
+  }
+  return agents;
+};
+
+for (const [state, n] of [['smoke', 6], ['whisky', 20], ['coffee', 8]]) test(`${n} ${state} agents all stand inside the stage, apart from each other`, () => {
+  const xs = crowd(state, n).map(a => a.x).sort((p, q) => p - q);
+  assert.ok(xs.every(x => x - 9 >= 0 && x + 9 <= FLOOR.size[0]), `${xs}`);
+  assert.ok(xs.every((x, i) => !i || x - xs[i - 1] >= 9), `${xs}`);
+});
+
+test('a crowded coffee line never covers a whisky spot', () => {
+  for (const a of crowd('coffee', 8)) for (const w of SPOTS.whisky) assert.ok(!overlaps(hitRect([a.x, a.y]), hitRect(w)), `${a.x} vs ${w}`);
+});
+
+test('the second coffee spot leaves the ready stool clickable', () => {
+  assert.ok(!overlaps(hitRect(SPOTS.coffee[1]), hitRect(SPOTS.ready[0])));
+});

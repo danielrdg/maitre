@@ -137,6 +137,12 @@ body { margin: 0; overflow: hidden; display: grid; place-items: center; backgrou
 .panel.drawer .convo > .turns { flex: 1 1 0; min-height: max(90px, calc(120 * var(--px))); max-height: none; }
 .panel .follow-box .note { margin-top: calc(6 * var(--px)); color: #ffd45c; font-size: max(10px, calc(12 * var(--px))); }
 .panel .done { margin-top: calc(10 * var(--px)); padding: calc(8 * var(--px)) calc(10 * var(--px)); border: 2px solid #5fd39a; color: #c9f5dc; background: #10301f; }
+/* One rule for what is read in the agent panel and its conversation drawer: the system sans at the size and line height of the steps list.
+   The pixel and tag fonts stay on the title, the chips, the labels (.lbl, .turn b), the tabs and the buttons. The raw command and tool input
+   of a permission prompt (.cmd, .input) stay monospace. The music and help panels keep the pixel font. */
+.panel:not(.music):not(.help) :is(.val, .reply, li, .wait, .note, .woke, .termerr, .prnote, .done, .stuck, .stuck .opt, .stuck .opt small, .stuck .opt .rec,
+    .stuck .ro small, .stuck .reason, .turn .say, .turn.tool, .other input, .other textarea) {
+  font: 400 max(15px, calc(15 * var(--px)))/1.45 var(--font-read); }
 
 .panel.music { right: auto; top: auto; left: 20%; bottom: 30%; width: calc(340 * var(--px)); }
 .panel .quip { font-size: max(10px, calc(12 * var(--px))); opacity: .8; margin: 2px 0 calc(8 * var(--px)); }

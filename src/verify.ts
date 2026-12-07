@@ -9,6 +9,7 @@ import { readIndex, type Project } from './projects.js';
 import { BRIEF_HEADER } from './room-open.js';
 import { listRooms } from './rooms.js';
 import { fenceFor } from './router.js';
+import { safeLine } from './text.js';
 
 export type VerdictValue = 'PASS' | 'ISSUES' | 'BLOCKED';
 const VERDICTS: readonly string[] = ['PASS', 'ISSUES', 'BLOCKED'];
@@ -278,6 +279,16 @@ function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.Proce
 
 const firstLine = (s: string) => oneLine(s.split('\n')[0] ?? '', 200);
 
+// Why `claude` failed, from its JSON envelope (a usage limit, say); empty when stdout is not an error envelope.
+function claudeError(stdout: string): string {
+  try {
+    const e = extractObject(stdout);
+    return isObject(e) && e.is_error === true && str(e.result) ? safeLine(firstLine(e.result.trim())) : '';
+  } catch {
+    return '';
+  }
+}
+
 interface PullRequest {
   url: string;
   number: number;
@@ -495,11 +506,12 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
 
     const ran = await exec('claude', verifyArgs(prompt, { runDir }), { cwd: worktree, env: verifierEnv, timeout: minutes * 60_000 });
     if (ran.code === 'ENOENT') throw new Error('`claude` was not found on PATH; install Claude Code first');
+    const why = ran.code === 0 ? '' : claudeError(ran.stdout) || firstLine(ran.stderr);
     let verdict =
       ran.killed
         ? blocked(`the verifier timed out after ${minutes} minutes`, sha)
         : ran.code !== 0
-          ? blocked(`the verifier failed (exit ${String(ran.code)})${firstLine(ran.stderr) === '' ? '' : `: ${firstLine(ran.stderr)}`}`, sha)
+          ? blocked(`the verifier failed (exit ${String(ran.code)})${why === '' ? '' : `: ${why}`}`, sha)
           : parseVerdict(ran.stdout, { sha, runDir });
 
     // The verdict holds only for the SHA it was asked about, unchanged: untracked files are fine.
@@ -519,8 +531,10 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
       cpSync(e.path, to);
       return { ...e, path: to };
     });
-    saved = { ...verdict, evidence: copied };
-    writeJsonAtomic(join(evidenceDir, 'verdict.json'), saved);
+    const out = { ...verdict, evidence: copied };
+    writeJsonAtomic(join(evidenceDir, 'verdict.json'), out);
+    // Set only once written: a failed write must leave the run folder.
+    saved = out;
     kept = saved.verdict === 'BLOCKED';
     return kept ? { verdict: saved, evidenceDir, worktree, warnings } : { verdict: saved, evidenceDir, warnings };
   } finally {
@@ -528,6 +542,14 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
     const left = await stopMarked(runDir).catch(() => []);
     if (left.length > 0) warnings.push(`stopped ${left.length} process(es) the run left behind`);
     rmSync(pidFile, { force: true });
+    // Only once the evidence is copied, or on a cancel: after BLOCKED or an error it is where to look.
+    if (saved !== undefined ? !kept : signal?.aborted === true) {
+      try {
+        rmSync(runDir, { recursive: true, force: true });
+      } catch (err) {
+        warnings.push(`could not remove the run folder ${runDir}: ${(err as Error).message}`);
+      }
+    }
     if (!kept && existsSync(worktree)) {
       const why = await removeWorktree().catch((err: Error) => err.message);
       if (why !== undefined) {

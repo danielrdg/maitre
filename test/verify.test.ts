@@ -263,6 +263,7 @@ test('maitre pass verify on a PASS prints the verdict, keeps the evidence, remov
     assert.match(r.stdout, /done check: the table shows a total row/);
     assert.match(r.stdout, /npx playwright test total \(exit 0\)/);
     assert.ok(r.stdout.includes(evidence));
+    assert.ok(!existsSync(join(s.home, 'state', 'pass', 'runs', 'app', `7-${SHA7}`)), 'the run folder goes');
   } finally {
     s.cleanup();
   }
@@ -276,6 +277,7 @@ test('maitre pass verify on ISSUES prints the issues and exits 1; without a room
     assert.match(r.stdout, /^verdict: ISSUES$/m);
     assert.match(r.stdout, /no total row/);
     assert.match(r.claude[0][1], /derived from the PR's title and body/);
+    assert.ok(!existsSync(join(s.home, 'state', 'pass', 'runs', 'app', `7-${SHA7}`)), 'the run folder goes');
   } finally {
     s.cleanup();
   }
@@ -290,6 +292,7 @@ test('maitre pass verify on a rejected verdict says BLOCKED with the reason, kee
     assert.match(r.stdout, /reason: .*sha/);
     assert.ok(!r.git.some((a) => a[0] === 'worktree' && a[1] === 'remove'));
     assert.match(r.stdout, /worktree kept: /);
+    assert.ok(existsSync(join(s.home, 'state', 'pass', 'runs', 'app', `7-${SHA7}`, 'shot.png')), 'the run folder stays');
   } finally {
     s.cleanup();
   }
@@ -380,7 +383,7 @@ test('maitre pass verify stops before the model when the PR head lacks the verif
 });
 
 // runVerify in this process against fakes; `claudeBefore`/`gitAddBefore` run in the fakes ahead of their default.
-function inproc(opts: { claudeBefore?: string; gitAddExtra?: string; claudeOut?: unknown; pass?: Record<string, unknown>; noSkillFile?: boolean } = {}) {
+function inproc(opts: { claudeBefore?: string; gitAddExtra?: string; claudeOut?: unknown; pass?: Record<string, unknown>; noSkillFile?: boolean; claudeStdout?: string; claudeExit?: number } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'maitre-pass-'));
   const fb = fakeBin();
   const repo = join(home, 'code', 'app');
@@ -405,7 +408,7 @@ function inproc(opts: { claudeBefore?: string; gitAddExtra?: string; claudeOut?:
       'esac',
     ].join('\n'),
   });
-  fb.add('claude', { before: opts.claudeBefore ?? ':', stdout: envelope(opts.claudeOut ?? { verdict: 'ISSUES', sha: SHA, doneCheck: 'd', checks: [], evidence: [], issues: [{ what: 'w', where: 'x', repro: 'y' }] }) });
+  fb.add('claude', { before: opts.claudeBefore ?? ':', exit: opts.claudeExit, stdout: opts.claudeStdout ?? envelope(opts.claudeOut ?? { verdict: 'ISSUES', sha: SHA, doneCheck: 'd', checks: [], evidence: [], issues: [{ what: 'w', where: 'x', repro: 'y' }] }) });
   const env = { PATH: fb.bin, MAITRE_HOME: home, HOME: home };
   return {
     home, env, wt, runDir, pr, fb,
@@ -437,6 +440,7 @@ test('runVerify with an aborted signal kills the running verifier, throws "cance
     assert.ok(!existsSync(w.wt));
     assert.ok(!existsSync(join(w.home, 'state', 'pass', 'evidence', 'app', '7', SHA7, 'verdict.json')));
     assert.deepEqual(w.cleanups(), [`${w.wt} ${w.runDir} bar`]);
+    assert.ok(!existsSync(w.runDir), 'a cancelled run leaves no run folder');
   } finally {
     rmSync(started, { force: true });
     w.done();
@@ -549,6 +553,24 @@ test('runVerify refuses a worktree whose run is live, and recovers one whose run
   } finally {
     child.kill('SIGKILL');
     w.done();
+  }
+});
+
+test('runVerify on a failed claude says why from its error envelope, else the exit code', async () => {
+  const limit = JSON.stringify({ type: 'result', is_error: true, api_error_status: 429, result: "You've hit your weekly limit \u00b7 resets Dec 9, 3pm\u202e\nmore" });
+  for (const [stdout, reason] of [
+    [limit, "the verifier failed (exit 1): You've hit your weekly limit \u00b7 resets Dec 9, 3pm?"],
+    ['not JSON', 'the verifier failed (exit 1)'],
+  ]) {
+    const w = inproc({ claudeStdout: stdout, claudeExit: 1 });
+    try {
+      const r = await runVerify(w.pr.url, w.env);
+      assert.equal(r.verdict.verdict, 'BLOCKED');
+      assert.equal(r.verdict.reason, reason);
+      assert.ok(existsSync(w.runDir), 'a BLOCKED run keeps its folder');
+    } finally {
+      w.done();
+    }
   }
 });
 

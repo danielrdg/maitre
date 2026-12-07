@@ -1162,3 +1162,55 @@ test('a room reopened after leaving celebrates its next merge', () => {
   cast.room(pr(MERGED));
   assert.deepEqual(places, ['floor:api', 'floor:api']);
 });
+
+// Steps a world for `seconds` and counts the cards dealt, by the figure's x they left from.
+function cardsDealt(world, seconds = 2) {
+  const from = [];
+  const { parts } = world.particles;
+  parts.push = p => { if (p.k === 'card') from.push(p.x0); return Array.prototype.push.call(parts, p); };
+  let at = world.clock ?? 0;
+  for (let i = 0; i < seconds / STEP; i++) { at += STEP; stepWorld(world, STEP, at); }
+  world.clock = at;
+  return from;
+}
+
+test('a live room deals exactly one card per new tool call, five at most, and none on its own', () => {
+  const world = createWorld();
+  const cast = createLiveCast(world);
+  const subagents = [{ id: 'a', type: 'Explore', model: 'haiku' }];
+  const send = (tools, over = {}) => { cast.room(room({ tools, subagents, ...over })); };
+  cast.snapshot([room({ tools: 7, subagents })]);
+  const main = world.agents.find(a => a.id === 'r1');
+  assert.equal(cardsDealt(world, 5).length, 0, 'the first count is only the baseline, and a working room deals nothing by itself');
+  for (let i = 0; i < 300 && main.walking; i++) stepWorld(world, STEP, world.clock += STEP);
+  send(9);
+  assert.deepEqual(cardsDealt(world), [main.x, main.x], 'two new calls, both from the room, none from its subagent');
+  send(9);
+  assert.equal(cardsDealt(world).length, 0, 'the same count again');
+  cast.snapshot([room({ tools: 60, subagents })]);
+  assert.equal(cardsDealt(world).length, 5, 'a reconnect after a long gap');
+  send(100); send(200);
+  assert.equal(cardsDealt(world).length, 5, 'events piled up between two frames, as in a hidden tab');
+  send(2);
+  assert.equal(cardsDealt(world).length, 0, 'a new session starts the count over');
+  send(3);
+  assert.equal(cardsDealt(world).length, 1);
+  for (const unread of [undefined, '8', 2.5, null]) {
+    send(unread);
+    assert.equal(cardsDealt(world).length, 0, `unreadable: ${unread}`);
+    send(50);
+    assert.equal(cardsDealt(world).length, 0, `the count after ${unread} is a new baseline`);
+  }
+});
+
+test('a room off screen drops its cards instead of dealing them later', () => {
+  const world = createWorld({ floors: [{ project: 'scratch', floor: 1, theme: 'hall', locked: false }] });
+  const cast = createLiveCast(world);
+  cast.snapshot([room({ kind: 'scratch', tools: 1 })]);
+  cast.room(room({ kind: 'scratch', tools: 3 }));
+  assert.equal(cardsDealt(world).length, 0);
+  world.here = 'floor:scratch';
+  assert.equal(cardsDealt(world).length, 0);
+  cast.room(room({ kind: 'scratch', tools: 4 }));
+  assert.equal(cardsDealt(world).length, 1);
+});

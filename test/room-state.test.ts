@@ -758,7 +758,7 @@ test('pending correlation state stays off the wire', () => {
   const cmd = { command: 'touch w' };
   const s = fold([pre('j1', 'Bash', cmd), ask('Bash', cmd)], started());
   const wire = JSON.parse(JSON.stringify(s)) as Record<string, unknown>;
-  const allowed = new Set(['room', 'session', 'model', 'state', 'since', 'updatedAt', 'task', 'steps', 'block', 'subagents', 'prUrl', 'waitingOn']);
+  const allowed = new Set(['room', 'session', 'model', 'state', 'since', 'updatedAt', 'task', 'steps', 'tools', 'block', 'subagents', 'prUrl', 'waitingOn']);
   for (const k of Object.keys(wire)) assert.ok(allowed.has(k), `unexpected key on the wire: ${k}`);
   assert.equal(JSON.stringify(wire).includes('"pending'), false);
 });
@@ -1165,4 +1165,14 @@ test("only the latest run's MaitreExit closes a room two runs share", () => {
   assert.equal(ownState([...both, exit('rB')])!.state, 'exit');
   assert.equal(ownState([...both, exit()])!.state, 'exit', 'an exit that names no run closes, as before');
   assert.equal(ownState([ev('SessionStart'), exit('rA')])!.state, 'exit', 'no start line seen: closes');
+});
+
+test('tools counts every tool call, past the 5 steps kept, subagent calls included', () => {
+  assert.equal(started().tools, 0);
+  const s = fold(
+    [...[1, 2, 3, 4, 5, 6].map((n) => pre(`p${n}`, 'Bash', { command: `echo ${n}` })), pre('s1', 'Grep', { pattern: 'x' }, { agent_id: 'a1', agent_type: 'Explore' }), ev('StopFailure')],
+    started(),
+  );
+  assert.equal(s.steps.length, 5);
+  assert.equal(s.tools, 7, 'the error step is no tool call');
 });

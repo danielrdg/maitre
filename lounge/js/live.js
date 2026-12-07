@@ -1,6 +1,6 @@
 import { mulberry32 } from './rng.js';
 import { addAgent, hasFreeSpot, go, walkIn, seat, retarget, placeOf, SPOTS, calls } from './agents.js';
-import { HAIR_STYLES, OUTFITS } from './sim.js';
+import { HAIR_STYLES, OUTFITS, dealCards } from './sim.js';
 import { DingScheduler } from './timing.js';
 import { t } from './i18n.js';
 import { SCRATCH, viewOf } from './building.js';
@@ -90,7 +90,7 @@ export function roomToAgents(room) {
   let state = liveState(room.state);
   if (state === 'work' && count) { state = 'boss'; info.orchestrating = count; }
   return {
-    main: { id, label: outside?.label || id, model: colorKey(room.model), state, info },
+    main: { id, label: outside?.label || id, model: colorKey(room.model), state, info, tools: Number.isInteger(room.tools) ? room.tools : undefined },
     subagents: (room.subagents || []).map(s => {
       // A subagent seen only through its Agent tool result has no type yet.
       const type = s.type || 'subagent';
@@ -164,12 +164,17 @@ export function createLiveCast(world, { onMerged = () => {} } = {}) {
   function place(spec, arriving) {
     const a = addAgent(agents, { id: spec.id, label: spec.label, state: spec.state, look: lookFor(spec.id, spec.model), info: spec.info, stacks: true }, world.rng);
     a.liveId = spec.id;
+    // The first count seen is only where counting starts.
+    a.tools = spec.tools;
     if (arriving) walkIn(world, a, spec.state);
     else if (world.floors) seat(agents, a, world.floors);
     return a;
   }
 
   function update(a, spec) {
+    // No comparison holds for an unknown count, and a count that fell (a new session) deals nothing.
+    if (spec.tools > a.tools) dealCards(a, spec.tools - a.tools);
+    a.tools = spec.tools;
     a.label = spec.label;
     a.info = structuredClone(spec.info);
     if (a.look.model !== spec.model) a.look = { ...a.look, model: spec.model };

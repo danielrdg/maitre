@@ -318,3 +318,13 @@ test('a real merge sounds only with its floor in view, and makes no figure cheer
   assert.deepEqual(heard, ['fanfare']);
   assert.equal(world.cheerUntil, 0);
 });
+
+test('the demo deals cards on its timer', () => {
+  const { rng, fxRng } = makeRngs(42);
+  const world = createWorld({ demo: true, rng, fxRng });
+  let cards = 0;
+  const { parts } = world.particles;
+  parts.push = p => { if (p.k === 'card') cards++; return Array.prototype.push.call(parts, p); };
+  for (let i = 1; i <= 5 / STEP; i++) stepWorld(world, STEP, i * STEP);
+  assert.ok(cards >= 4, `${cards}`);
+});

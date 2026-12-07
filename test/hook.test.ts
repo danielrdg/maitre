@@ -1,13 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { HookLine } from '../src/events.js';
 import { roomDir } from '../src/paths.js';
 import { LiveRooms } from '../src/live-api.js';
+import { hookSettings } from '../src/hook-settings.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const HOOK = join(ROOT, 'hooks', 'maitre-hook.mjs');
@@ -210,6 +211,37 @@ test('stdout never leaks beyond the PR URL', () => {
   }));
   assert.deepEqual(withUrl.response, { stdout: 'https://github.com/acme/app/pull/34' });
   assert.ok(!JSON.stringify(withUrl).includes('sk-fake'));
+});
+
+test('PostToolUseFailure is stored with is_error true, whatever the tool_response says', () => {
+  const p = { hook_event_name: 'PostToolUseFailure', session_id: 's-0001', tool_name: 'Bash', tool_use_id: 'toolu_F1' };
+  assert.deepEqual(hookOne(JSON.stringify(p)).response, { is_error: true });
+  assert.deepEqual(hookOne(JSON.stringify({ ...p, tool_response: { is_error: false } })).response, { is_error: true });
+  assert.equal(hookOne(JSON.stringify({ ...p, hook_event_name: 'PostToolUse' })).response, undefined);
+});
+
+test('the hook command runs through sh -c from a directory with spaces and quotes in its path', () => {
+  const home = tmpHome();
+  try {
+    // hookSettings refuses `"` in the script path, so double quotes only go in the cwd and MAITRE_HOME.
+    const install = join(home, "it's an 'odd' dir");
+    const cwd = join(install, 'a "quoted" cwd');
+    mkdirSync(cwd, { recursive: true });
+    for (const rel of [join('hooks', 'maitre-hook.mjs'), join('plugin', 'hooks', 'trim.mjs')]) {
+      mkdirSync(dirname(join(install, rel)), { recursive: true });
+      copyFileSync(join(ROOT, rel), join(install, rel));
+    }
+    const s = hookSettings(join(install, 'hooks', 'maitre-hook.mjs')) as { hooks: { Stop: { hooks: { command: string }[] }[] } };
+    const r = spawnSync('sh', ['-c', s.hooks.Stop[0]!.hooks[0]!.command], {
+      cwd, input: JSON.stringify({ hook_event_name: 'Stop', session_id: 's-0001' }), encoding: 'utf8',
+      env: { PATH: process.env.PATH ?? '', MAITRE_ROOM: 't1', MAITRE_HOME: cwd },
+    });
+    assert.equal(r.status, 0);
+    assert.equal(r.stdout + r.stderr, '');
+    assert.deepEqual(readLines(eventsFile(cwd)).map((l) => l.event), ['Stop']);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('Stop counts running background tasks and keeps the last message', () => {

@@ -47,6 +47,21 @@ test('new room: worktree on maitre/<room> from origin/<base>, no upstream', () =
   });
 });
 
+test('the fetch advances origin/<base> to the remote head before branching', () => {
+  setup(({ project, env, root, remote }) => {
+    const other = join(root, 'other');
+    git(root, 'clone', '-q', remote, other);
+    git(other, 'commit', '-q', '--allow-empty', '-m', 'newer');
+    git(other, 'push', '-q', 'origin', 'main');
+    const head = git(other, 'rev-parse', 'HEAD');
+    assert.notEqual(git(project.path, 'rev-parse', 'origin/main'), head);
+    const wt = createWorktree(project, 'alpha', env);
+    assert.deepEqual(wt.warnings, []);
+    assert.equal(git(project.path, 'rev-parse', 'origin/main'), head);
+    assert.equal(git(wt.dir, 'rev-parse', 'HEAD'), head);
+  });
+});
+
 test('fetch failure falls back to local origin/<base> with a warning', () => {
   setup(({ project, env, remote }) => {
     rmSync(remote, { recursive: true, force: true });

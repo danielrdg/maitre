@@ -75,10 +75,10 @@ export interface ReceptionCommand {
   env: NodeJS.ProcessEnv;
 }
 
-export function buildReceptionCommand(env: NodeJS.ProcessEnv = process.env): ReceptionCommand {
+export function buildReceptionCommand(env: NodeJS.ProcessEnv = process.env, userHome?: string): ReceptionCommand {
   const home = maitreHome(env);
   const model = receptionModel(env);
-  const settings = writeReceptionSettings({ ...env, MAITRE_HOME: home });
+  const settings = writeReceptionSettings({ ...env, MAITRE_HOME: home }, userHome);
   receptionDir({ ...env, MAITRE_HOME: home });
   const out: NodeJS.ProcessEnv = { ...cleanEnv(env), MAITRE_HOME: home, MAITRE_RECEPTION: '1' };
   out.PATH = env.PATH ? `${BIN_DIR}${delimiter}${env.PATH}` : BIN_DIR;

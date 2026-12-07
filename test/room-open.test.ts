@@ -918,7 +918,13 @@ test('inputText: spaces are text: a box holding only spaces is a draft, only the
   assert.equal(inputText(boxed('❯\u00a0   \r')), '   ');
   assert.equal(inputText(boxed('❯\u00a0 ')), ' ');
   assert.equal(inputText(boxed('❯ ')), '');
-  assert.equal(inputText(boxed('❯\u00a0', '')), '\n', 'an empty second line is a newline typed');
+});
+
+test('inputText: an idle box as Claude Code 2.1.337 draws it (❯, then one empty line) is empty', () => {
+  // Read from a real idle room, between the rules: '❯\u00a0' and ''.
+  assert.equal(inputText(boxed('❯\u00a0', '')), '');
+  assert.equal(inputText(boxed('❯\u00a0', '', '')), '\n\n', 'two empty lines are typed newlines');
+  assert.equal(inputText(boxed('❯\u00a0 ', '')), ' \n', 'a space and an empty line are a draft');
 });
 
 test('inputText: a box all dim is the placeholder or a grey suggestion, empty; any plain character, or a pasted or image chip, is a draft', () => {

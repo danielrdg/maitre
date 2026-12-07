@@ -319,6 +319,27 @@ test('ensureLounge keeps waiting for the winner after its own serve exits 0', as
   }
 });
 
+test('ensureLounge probes no further once a probe ends past the deadline', async () => {
+  const { fb, home, env } = sandbox();
+  const unitDir = join(home, 'config', 'systemd', 'user');
+  mkdirSync(unitDir, { recursive: true });
+  writeFileSync(join(unitDir, 'maitre.service'), '# Managed by maitre setup\n');
+  fb.add('systemctl');
+  // Accepts and never answers: every probe takes its full 2 s.
+  const server = createServer(() => {});
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  writeFileSync(loungeFile(env), JSON.stringify({ port: (server.address() as AddressInfo).port, token: TOKEN, pid: process.pid }));
+  try {
+    const t0 = Date.now();
+    // The first probe ends at 2 s and the next one straddles the 3 s deadline: done at 4 s, not at 6.
+    await assert.rejects(ensureLounge(env, { timeoutMs: 3000, pollMs: 20 }), /the lounge did not start/);
+    assert.ok(Date.now() - t0 < 5200, `took ${Date.now() - t0} ms`);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
+});
+
 test('uiLang follows the config, else the locale, else English', () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-lang-'));
   try {

@@ -191,7 +191,7 @@ function startServe(env: NodeJS.ProcessEnv, log: string): ChildProcess {
 }
 
 export async function ensureLounge(env: NodeJS.ProcessEnv = process.env, opts: { timeoutMs?: number; pollMs?: number } = {}): Promise<LoungeInfo> {
-  // One budget for the first probe, systemctl and the poll; the last probe may overrun it by its own timeout.
+  // One budget for the first probe, systemctl and the poll; only the probe running when it ends may overrun it.
   const deadline = Date.now() + (opts.timeoutMs ?? START_MS);
   const running = await liveLounge(env);
   if (running !== undefined) return running;
@@ -213,7 +213,7 @@ export async function ensureLounge(env: NodeJS.ProcessEnv = process.env, opts: {
     const stop = exited || Date.now() >= deadline;
     const info = await liveLounge(env);
     if (info !== undefined) return info;
-    if (stop) throw new Error(`the lounge did not start; ${hint}`);
+    if (stop || Date.now() >= deadline) throw new Error(`the lounge did not start; ${hint}`);
   }
 }
 

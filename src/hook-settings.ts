@@ -32,7 +32,8 @@ function writeSettings(env: NodeJS.ProcessEnv, name: string, value: object): str
 }
 
 export function writeHookSettings(env: NodeJS.ProcessEnv = process.env): string {
-  return writeSettings(env, 'room-hooks.json', hookSettings(HOOK_SCRIPT));
+  // Outside auto mode, each `maitre status` the room prompt asks for would otherwise prompt for permission.
+  return writeSettings(env, 'room-hooks.json', { ...hookSettings(HOOK_SCRIPT), permissions: { allow: ['Bash(maitre status:*)'] } });
 }
 
 // `--setting-sources ""` drops the user's hooks, herdr's state hook with them; it is registered

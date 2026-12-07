@@ -257,8 +257,19 @@ test('parseArgs parses status with options', () => {
   assert.deepEqual(parseArgs(['status', 'working', '--demo']), { cmd: 'status', status: 'working', text: '--demo', options: [] });
 });
 
+test('maitre room run --help and status --help print their usage and exit 0', () => {
+  for (const [argv, line] of [[['room', 'run'], /^usage: maitre room run <name>[^\n]+\n$/], [['status'], /^usage: maitre status <[^\n]+\n$/]] as const) {
+    for (const flag of ['--help', '-h']) {
+      const r = spawnSync(process.execPath, [MAITRE, ...argv, flag], { encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      assert.match(r.stdout, line);
+      assert.equal(r.stderr, '');
+    }
+  }
+});
+
 test('parseArgs rejects malformed status commands', () => {
-  for (const argv of [['status'], ['status', 'sleeping', 'x'], ['status', 'waiting'], ['status', 'waiting', 'x', '--option'], ['status', 'waiting', 'x', 'y']]) {
+  for (const argv of [['status'], ['status', 'sleeping', 'x'], ['status', 'waiting'], ['status', 'waiting', 'x', '--option'], ['status', 'waiting', 'x', 'y'], ['status', 'waiting', ''], ['status', 'blocked', '  '], ['status', 'working', 'x', '--option', 'A'], ['status', 'waiting', 'x', '--option', 'A']]) {
     assert.equal(parseArgs(argv).cmd, 'usage', argv.join(' '));
   }
 });

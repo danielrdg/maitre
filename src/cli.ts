@@ -80,7 +80,8 @@ export type CliArgs =
   | { cmd: 'open' }
   | { cmd: 'prompt' }
   | { cmd: 'setup'; opts: SetupOptions }
-  | { cmd: 'usage'; error: string };
+  | { cmd: 'usage'; error: string }
+  | { cmd: 'usage-help'; text: string };
 
 const ROOM_RUN_USAGE = 'usage: maitre room run <name> [--run <id>] [--brief-file <path>] [-- <claude args>]';
 const RUN_ID = /^[A-Za-z0-9-]{1,64}$/;
@@ -101,6 +102,7 @@ const STATUS_USAGE = `usage: maitre status <${STATUSES.join('|')}> "<text>" [--o
 
 const DAY_MS = 86_400_000;
 const usage = (error: string): CliArgs => ({ cmd: 'usage', error });
+const isHelp = (s: string | undefined): boolean => s === '--help' || s === '-h';
 const isName = (s: string | undefined): s is string => s !== undefined && !s.startsWith('-');
 const isDir = (p: string): boolean => {
   try {
@@ -112,6 +114,7 @@ const isDir = (p: string): boolean => {
 
 function parseRoomRun(argv: string[]): CliArgs {
   const [name, ...rest] = argv;
+  if (isHelp(name)) return { cmd: 'usage-help', text: ROOM_RUN_USAGE };
   if (!isName(name)) return usage(ROOM_RUN_USAGE);
   let briefFile: string | undefined;
   let run: string | undefined;
@@ -178,12 +181,14 @@ function parseRoom(argv: string[]): CliArgs {
 
 function parseStatus(argv: string[]): CliArgs {
   const [status, text, ...rest] = argv;
-  if (!STATUSES.includes(status as RoomStatus) || text === undefined) return { cmd: 'usage', error: STATUS_USAGE };
+  if (isHelp(status)) return { cmd: 'usage-help', text: STATUS_USAGE };
+  if (!STATUSES.includes(status as RoomStatus) || text === undefined || text.trim() === '') return usage(STATUS_USAGE);
   const options: string[] = [];
   for (let i = 0; i < rest.length; i += 2) {
     if (rest[i] !== '--option' || rest[i + 1] === undefined) return { cmd: 'usage', error: STATUS_USAGE };
     options.push(rest[i + 1]);
   }
+  if (status !== 'blocked' && options.length > 0) return usage(`--option is only for blocked; ${STATUS_USAGE}`);
   return { cmd: 'status', status: status as RoomStatus, text, options };
 }
 
@@ -530,6 +535,10 @@ export async function main(argv: string[]): Promise<void> {
   }
   if (args.cmd === 'help') {
     console.log(HELP);
+    return;
+  }
+  if (args.cmd === 'usage-help') {
+    console.log(args.text);
     return;
   }
   if (args.cmd === 'usage') {

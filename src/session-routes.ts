@@ -1,5 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { conversationTurns } from './conversation.js';
 import { HOOK_EVENTS, type HookLine } from './events.js';
 import { warnOnce } from './floors.js';
@@ -15,6 +17,13 @@ import { sessionKey, type LiveSessions } from './sessions.js';
 import { isSessionId } from './text.js';
 import { transcriptStamp } from './minutes.js';
 import { claudeProjectsDir } from './transcripts.js';
+
+// The plugin's own helpers, loaded from where it lives: it is plain ESM that tsc never copies to dist/.
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const { str, isObject } = (await import(pathToFileURL(join(ROOT, 'plugin', 'hooks', 'trim.mjs')).href)) as {
+  str: (v: unknown, cap: Cap) => string | undefined;
+  isObject: (v: unknown) => v is Record<string, unknown>;
+};
 
 export { HOOK_PROTOCOL };
 export const HOOK_BODY_MAX = 32 * 1024;
@@ -50,33 +59,12 @@ export interface SessionRouteDeps {
 }
 
 const PR_URL = /https:\/\/github\.com\/[A-Za-z0-9._-]{1,100}\/[A-Za-z0-9._-]{1,100}\/pull\/\d{1,10}(?!\d)/;
-const ELLIPSIS = '…';
 const MAX_COUNT = 100_000;
 const ASKED = new Set(['PreToolUse', 'PermissionRequest']);
 const MAX_TRANSCRIPTS = 256;
 const SESSION_PATH = /^\/api\/sessions\/([^/]+)\/(answer|open|message|conversation)$/;
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const size = (v: unknown): number => Buffer.byteLength(JSON.stringify(v));
-
-function head(s: string, max: number): string {
-  if (s.length <= max) return s;
-  let t = s.slice(0, max - 1);
-  const last = t.charCodeAt(t.length - 1);
-  if (last >= 0xd800 && last <= 0xdbff) t = t.slice(0, -1);
-  return t + ELLIPSIS;
-}
-
-function clip(s: string, cap: Cap): string {
-  let t = head(s, cap.chars);
-  while (size(t) > cap.bytes) {
-    const n = Math.min(t.length - 1, Math.floor((t.length * cap.bytes) / size(t)));
-    t = head(s, Math.max(n, 1));
-  }
-  return t;
-}
-
-const str = (v: unknown, cap: Cap): string | undefined => (typeof v === 'string' ? clip(v, cap) : undefined);
 
 // The plugin shrinks an input to fit before it sends it; one still over its cap is a client that did not, and its
 // shape cannot be trusted: it is dropped and marked truncated.

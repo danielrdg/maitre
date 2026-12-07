@@ -1,9 +1,10 @@
 import { W, H, SLOT_X } from './scene-static.js';
-import { buildSprite } from './sprites.js';
+import { buildSprite, buildCat, SKIN } from './sprites.js';
 import { poseFor, npcPose, calls } from './agents.js';
 import { FLOOR } from './places.js';
 import { THEMES, CASINO_SLOT_X, lantern, drawCeiling, drawWallFx, drawSignature, signatureY, themeGlows } from './themes.js';
-import { emitSmoke, drawParticles, drawHaze, drawFireworks } from './particles.js';
+import { emitSmoke, emitCurl, drawParticles, drawHaze, drawFireworks } from './particles.js';
+import { shade, neonGlow } from './ambient.js';
 import { onScreen } from './sim.js';
 
 // Dynamic layer, redrawn every simulation step on top of the static background.
@@ -178,7 +179,31 @@ function npcItem(n, t, world, hitboxes) {
       else if (k !== n.noteAt) note();
       n.noteAt = k;
     }
-    if (n.kind === 'barman') { const gx = o[0] + 8 + Math.round(Math.sin(t * 4) * 2); R(gx, o[1] + 17, 3, 4, '#dfe8ee'); R(gx, o[1] + 17, 3, 1, '#ffffff'); }
+  } };
+}
+
+// The bartender's hands, drawn over the counter, which hides him below the chin.
+function barWork(n, t, calm) {
+  if (!n.act || n.act === 'idle') return;
+  const x = Math.round(n.x) + 8, skin = SKIN[n.look.skin][0];
+  if (n.act === 'polish') {
+    R(x, 171, 5, 6, '#dfe8ee'); R(x, 171, 5, 1, '#ffffff');
+    const w = Math.round(Math.sin(t * (calm ? 3 : 6)) * 1.4);
+    R(x + 1 + w, 172, 3, 3, '#c0262a'); R(x + 2 + w, 175, 3, 2, skin); R(x - 2, 175, 2, 2, skin);
+    return;
+  }
+  R(x + 5, 172, 4, 6, '#dfe8ee'); R(x + 6, 175, 2, 2, '#d8902a');
+  R(x, 163, 4, 5, '#3f8a4a'); R(x + 3, 166, 3, 3, '#3f8a4a'); R(x + 5, 168, 2, 1, '#d9a441'); R(x - 1, 164, 2, 2, skin);
+  R(x + 6, 169, 1, 6, '#f4d58a');
+}
+
+function catItem(cat, t, th, calm) {
+  const pose = cat.state === 'walk' ? (Math.floor(t * (calm ? 3 : 6)) % 2 ? 'walk2' : 'walk1') : cat.state;
+  // On the sofa it lies over the front cushion, so it sorts after the sofa's front.
+  return { y: cat.onSofa ? 199.6 : cat.y, draw() {
+    const spr = buildCat(pose, th.trim, cat.dir < 0);
+    if (!cat.onSofa) R(cat.x - 5, cat.y, 10, 1, 'rgba(0,0,0,.3)');
+    g.drawImage(spr, Math.round(cat.x - spr.width / 2), Math.round(cat.y - spr.height + 1));
   } };
 }
 
@@ -207,7 +232,7 @@ export const doorOpen = since => { const k = since / 1.6; return k < 0 || k > 1 
 // The hall's floor in the building has a gong where the single-room lounge has the reception desk.
 const HALL_GONG_Y = 304;
 
-// Draws one frame and refreshes world.hitboxes and world.emitters. Returns whether the neon is lit.
+// Draws one frame and refreshes world.hitboxes and world.emitters.
 // `floor` makes it a floor of the building: only those agents and staff, the lift landing on the left
 // (doors open `floor.open`, 0..1) instead of the street, and the theme's signature piece instead of the desk.
 export function renderFrame(ctx, bg, world, t, th = THEMES.hall, floor = null) {
@@ -220,18 +245,22 @@ export function renderFrame(ctx, bg, world, t, th = THEMES.hall, floor = null) {
   drawParticles(g, ps);
   drawFireworks(g, ps);
   R(550, 21, 2, 147, th.frame);
-  danceFloor(t, th); drawWallFx(g, th, t); drawSlots(t, slots, th);
+  danceFloor(t, th); drawWallFx(g, th, t, world.calm); drawSlots(t, slots, th);
   if (th === THEMES.casino) drawSlots(t, decorSlots(t), th);
   if (floor) {
     liftDoors(g, 22, 128, 44, 78, floor.open, th.trim);
     R(36, 120, 16, 6, '#140b08'); R(38, 121, 3, 4, floor.open > 0 ? '#ffd45c' : '#5a4a2a'); R(47, 121, 3, 4, '#5a4a2a');
   }
-  const neonOn = !(Math.sin(t * 3.1) > .97 || (t % 7 > 6.85));
 
   // drawables sorted by depth (feet y)
   const items = [];
   for (const a of agents) items.push(agentItem(a, t, world, hitboxes));
   for (const n of npcs) items.push(npcItem(n, t, world, hitboxes));
+  const barman = npcs.find(n => n.kind === 'barman');
+  if (barman) items.push({ y: 213.5, draw: () => barWork(barman, t, world.calm) });
+  items.push(catItem(world.ambient.cat, t, th, world.calm));
+  // The standing ashtray by the terrace window.
+  world.emitters.push(frame => emitCurl(ps, frame, 552, 211, world.calm));
   const sigY = signatureY(th) ?? (floor ? HALL_GONG_Y : null), sig = sigY !== null;
   for (const [kind, y] of [['sofa', 199.5], ['table', 240], ['counter', 213], ['armchair', 196], ['desk', 303], ['rope', 306]]) {
     if (kind === 'desk' && sig) continue;
@@ -245,15 +274,16 @@ export function renderFrame(ctx, bg, world, t, th = THEMES.hall, floor = null) {
   drawCeiling(g, th, t);
   drawHaze(g, ps); drawParticles(g, ps);
 
+  shade(g, world.light, W, H);
   // light
   g.globalCompositeOperation = 'lighter';
   const glow = glowAt;
-  LANTERNS.forEach(([x, y], i) => { const f = .9 + Math.sin(t * 6 + i * 2.3) * .05 + fxRng() * .04;
+  LANTERNS.forEach(([x, y], i) => { const f = world.calm ? .94 : .9 + Math.sin(t * 6 + i * 2.3) * .05 + fxRng() * .04;
     if (th !== THEMES.garden) glow(x + 5, y + 9, 72, `rgba(${th.light},${.3 * f})`); });
   if (th === THEMES.garden) for (let i = 0; i < 6; i++) glow(110 + i * 85, 22, 50, `rgba(${th.light},.12)`);
   glow(183, 145, 34, 'rgba(255,220,150,.25)');
   if (floor) glow(44, 170, 40, `rgba(${th.light},.14)`);
-  else { glow(97, 200, 40, 'rgba(255,170,80,.25)'); if (neonOn) glow(FLOOR.neon[0], FLOOR.neon[1], 46, 'rgba(255,60,150,.22)'); }
+  else { glow(97, 200, 40, 'rgba(255,170,80,.25)'); if (world.ambient.neon.on) glow(FLOOR.neon[0], FLOOR.neon[1], 46, neonGlow(world.light, .22)); }
   SLOT_X.forEach((x, i) => glow(x + 14, 165, 26, slots[i].flash > t ? 'rgba(255,220,90,.45)' : 'rgba(255,90,70,.16)'));
   if (!sig) glow(246, 266, 38, 'rgba(255,200,110,.18)');
   if (floor && th === THEMES.hall) glow(246, 280, 30, 'rgba(255,200,110,.16)');
@@ -266,7 +296,6 @@ export function renderFrame(ctx, bg, world, t, th = THEMES.hall, floor = null) {
   if (fireworksUntil > t && onScreen(world, world.fireworksAt)) glow(551, 70, 50, 'rgba(255,200,140,.12)');
   g.globalCompositeOperation = 'source-over';
   vignette(W, H);
-  return neonOn;
 }
 
 export function vignette(w = W, h = H, edge = .62, ctx = g) {

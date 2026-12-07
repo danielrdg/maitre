@@ -3,6 +3,7 @@ import { SLOT_X } from './scene-static.js';
 import { createCast, addAgent, stepAgents, go, walkIn, seat, calls } from './agents.js';
 import { createSlot, stepSlot, maybeAutoSpin, isSpinning } from './slots.js';
 import { createParticles, stepParticles, emitFirework } from './particles.js';
+import { createAmbient, stepNeon, stepCat, stepBar, stepWaiter } from './ambient.js';
 import { DingScheduler } from './timing.js';
 import { BLOCKS, NEW_ROOMS, NEW_ROOM_INFO, createNpcs } from './demo.js';
 import { t } from './i18n.js';
@@ -27,7 +28,7 @@ export function makeRngs(seed) {
 export function createWorld({ demo = false, rng = Math.random, fxRng = Math.random, floors, lang } = {}) {
   const agents = demo ? createCast({ rng, lang }) : [];
   if (floors) for (const a of agents) seat(agents, a, floors);
-  return {
+  const world = {
     agents, ...(floors ? { floors, here: null, slotsAt: null } : {}),
     npcs: createNpcs(),
     slots: SLOT_X.map((x, i) => createSlot(x, i)),
@@ -36,7 +37,13 @@ export function createWorld({ demo = false, rng = Math.random, fxRng = Math.rand
     ding: new DingScheduler(22),
     cheerUntil: 0, ringUntil: 0, fireworksUntil: 0, fireworksAt: null, lastCard: 0,
     drinkAt: -9, handAt: -9,
+    // `calm` is the reader's reduced-motion setting, `light` the hour's (null: full light); the page sets both.
+    calm: false, light: null,
   };
+  // The ambient life gets a stream of its own, seeded from fxRng once: frames drawn never shift it.
+  world.ambientRng = mulberry32(fxRng() * 4294967296);
+  world.ambient = createAmbient(world.ambientRng);
+  return world;
 }
 
 // Whether something that happens at a place is in view. The single room shows everything; in the building
@@ -59,8 +66,12 @@ export function stepWorld(world, dt, tNow, hooks = {}) {
   const here = a => !world.floors || a.place === world.here;
   world.frame++;
   for (const a of stepAgents(agents, dt, tNow)) hooks.onGone?.(a);
-  const w = world.npcs.find(n => n.kind === 'waiter');
-  w.x += w.dir * 22 * dt; if (w.x > 520) w.dir = -1; if (w.x < 120) w.dir = 1;
+  const { ambient, ambientRng, calm } = world;
+  const npc = kind => world.npcs.find(n => n.kind === kind);
+  stepWaiter(ambient.waiter, npc('waiter'), agents.filter(here), dt, ambientRng, calm);
+  stepBar(ambient.bar, npc('barman'), dt, ambientRng);
+  stepCat(ambient.cat, dt, ambientRng, calm);
+  stepNeon(ambient.neon, dt, ambientRng, calm);
   if (tNow - world.lastCard > 0.9) {
     world.lastCard = tNow;
     const ws = agents.filter(a => a.state === 'work' && !a.walking && here(a));

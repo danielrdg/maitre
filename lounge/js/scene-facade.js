@@ -5,6 +5,7 @@ import { poseFor, npcPose, calls } from './agents.js';
 import { spriteOn, drawBadge, anc, liftDoors, isDim } from './scene.js';
 import { facadeLayout } from './building.js';
 import { emitSmoke, drawParticles } from './particles.js';
+import { shade, neonGlow } from './ambient.js';
 import { mulberry32 } from './rng.js';
 
 // The building seen from the street: one band of windows per open floor, the lobby behind glass, the roof
@@ -331,10 +332,11 @@ export function drawFacade(ctx, bg, s) {
       sub: rowH >= 30 ? tr(`theme.${th.id}`) : null });
   });
 
+  shade(ctx, s.light, W, H);
   // light
   g.globalCompositeOperation = 'lighter';
   for (const L of levels) if (L.kind === 'floor') { const th = THEMES[L.theme] ?? THEMES.hall; for (let k = 0; k < 5; k++) glow(winX(k) + 22, L.y + 20, 30, `rgba(${th.light},.09)`); }
-  glow(298, lobby.y + 10, 50, 'rgba(255,60,150,.2)'); glow(298, lobby.y + 36, 60, 'rgba(255,186,90,.12)'); glow(64, 30, 30, 'rgba(160,180,255,.14)');
+  if (s.neonOn ?? true) glow(298, lobby.y + 10, 50, neonGlow(s.light, .2)); glow(298, lobby.y + 36, 60, 'rgba(255,186,90,.12)'); glow(64, 30, 30, 'rgba(160,180,255,.14)');
   for (const lx of [24, 470, 552]) glow(lx + 1, 240 + scroll, 26, 'rgba(255,220,150,.18)');
   glow(FX.shaft + 15, cy + 14, 22, 'rgba(255,200,110,.2)');
   if (blinkOn) {

@@ -168,16 +168,17 @@ export function drawCeiling(ctx, th, t) {
 // ---------- wall effects, every frame ----------
 function neonSign(x, y, rows, c) { rows.forEach((r, yy) => [...r].forEach((ch, xx) => { if (ch === '#') R(x + xx * 2, y + yy * 2, 2, 2, c); })); }
 
-export function drawWallFx(ctx, th, t) {
+// `calm` (reduced motion) keeps the signs steadily lit.
+export function drawWallFx(ctx, th, t, calm = false) {
   g = ctx;
   const id = th.id, cols = th.dotFill;
   if (id !== 'deco' && id !== 'garden') for (let i = 0; i < 18; i++) { const an = t * .35 + i * 2.1, x = 400 + Math.cos(an) * (90 + (i % 5) * 26), y = 74 + Math.sin(an * 1.3) * (30 + (i % 3) * 20) + 30;
     if (x > 104 && x < 524 && y > 4 && y < 196) R(x, y, 2, 2, cols[i % 4]); }
-  if (id === 'casino') { const on = Math.floor(t * 2) % 6 !== 0;
+  if (id === 'casino') { const on = calm || Math.floor(t * 2) % 6 !== 0;
     neonSign(150, 70, ['.##.##.', '#######', '#######', '.#####.', '..###..', '...#...'], on ? '#ff5fa2' : '#5a2040');
     neonSign(232, 64, ['#####', '....#', '...#.', '..#..', '.#...', '.#...'], on ? '#ffd45c' : '#5a4a20');
-    neonSign(262, 76, ['..#..', '.###.', '#####', '#####', '..#..', '.###.'], (Math.floor(t * 2) + 3) % 6 ? '#5ae0ff' : '#1a4050'); }
-  if (id === 'karaoke') { g.globalAlpha = Math.floor(t * 3) % 7 ? 1 : .3; R(96, 52, 260, 2, '#ff5fa2'); R(96, 140, 160, 2, '#5b9cf5'); R(250, 120, 90, 2, '#ff5fa2'); g.globalAlpha = 1; }
+    neonSign(262, 76, ['..#..', '.###.', '#####', '#####', '..#..', '.###.'], calm || (Math.floor(t * 2) + 3) % 6 ? '#5ae0ff' : '#1a4050'); }
+  if (id === 'karaoke') { g.globalAlpha = calm || Math.floor(t * 3) % 7 ? 1 : .3; R(96, 52, 260, 2, '#ff5fa2'); R(96, 140, 160, 2, '#5b9cf5'); R(250, 120, 90, 2, '#ff5fa2'); g.globalAlpha = 1; }
   if (id === 'tiki') for (const tx of [110, 300]) torch(tx, 120, t);
   if (id === 'garden') for (let i = 0; i < 12; i++) { const x = 100 + ((i * 97 + t * 6 * (i % 3 + 1)) % 460), y = 120 + Math.sin(t * 1.3 + i) * 20 + (i % 4) * 14;
     if ((t * 2 + i) % 3 < 2) R(x, y, 1, 1, '#d8ff8a'); }

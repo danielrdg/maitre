@@ -22,6 +22,7 @@ import { receptionSession, openTerminal, openSession, wakeRoom, sendAnswer, send
 import { conversationFeed } from './conversation.js';
 import { saveFloorTheme, themeSwitch, withSavedTheme } from './floors-api.js';
 import { answerStates } from './answer-state.js';
+import { lightAt, working } from './ambient.js';
 
 // ?capture=1 is for README art: no overlays, no sound, and a clock that counts
 // simulation steps instead of wall time. A script that sets window.__maitreManualClock
@@ -68,6 +69,14 @@ export function boot(doc = document) {
   const world = createWorld({ demo, rng, fxRng, lang, ...(building ? { floors: demo ? demoFloors() : [] } : {}) });
   const { agents } = world;
   let floors = world.floors ?? [];
+  // README captures look the same at any hour and on any machine: full light, full motion.
+  const motion = capture ? null : win.matchMedia?.('(prefers-reduced-motion: reduce)');
+  // The machine's clock lights the lounge; with no room working it is dimmer still.
+  function setLight() {
+    if (capture) return;
+    const now = new Date();
+    world.light = lightAt(now.getHours() * 60 + now.getMinutes(), !agents.some(working));
+  }
 
   // Backgrounds, painted once each: the single room, a floor per theme, the lobby, the facade per floor count.
   const paint = (fn) => { const c = makeCanvas(); c.width = W; c.height = H; fn(c.getContext('2d')); return c; };
@@ -318,9 +327,10 @@ export function boot(doc = document) {
   const hide = el => { el.style.display = 'none'; };
 
   function draw(tNow) {
-    let neonOn = true;
+    setLight();
+    const neonOn = world.ambient.neon.on;
     if (nav.view.view === 'classic') {
-      neonOn = renderFrame(ctx, classicBg(), world, tNow, theme);
+      renderFrame(ctx, classicBg(), world, tNow, theme);
       placeTags();
     } else if (nav.view.view === 'floor') {
       const f = floorOf(nav, nav.view.project), th = themeOf(f?.theme), place = `floor:${nav.view.project}`;
@@ -340,7 +350,7 @@ export function boot(doc = document) {
     } else {
       const r = drawFacade(ctx, facadeBg(floors.length), { t: tNow, floors, scroll: nav.scroll, lift: nav.lift, agents, tr, makeCanvas,
         npcs: { maitre: desk, bouncer: world.npcs.find(n => n.kind === 'bouncer') }, ringUntil: world.ringUntil, focus: nav.focus,
-        particles: world.particles, carOpen: doorOpen(tNow - carOpenAt) });
+        particles: world.particles, carOpen: doorOpen(tNow - carOpenAt), light: world.light, neonOn });
       world.hitboxes = r.hitboxes;
       world.emitters = r.emitters;
       placeTags([]);
@@ -352,8 +362,10 @@ export function boot(doc = document) {
     else if (nav.view.view === 'lobby') at(neon, LOBBY.neon);
     else if (nav.view.view === 'floor') hide(neon);
     if (nav.view.view !== 'lobby') hide(neon2);
-    const buzzing = tNow - buzzAt < 1.2 && Math.floor(tNow * 8) % 2 === 0;
+    // A clicked sign buzzes; with reduced motion it holds steady.
+    const buzzing = !world.calm && tNow - buzzAt < 1.2 && Math.floor(tNow * 8) % 2 === 0;
     neon.style.opacity = neonOn && !buzzing ? 1 : 0.25;
+    neon.style.filter = neon2.style.filter = world.light?.neon > 1 ? `brightness(${world.light.neon})` : '';
     if (building) { flushLabels(); updateChip(tNow); }
     // Tells a headless capture the first frame is on screen (scripts/verify-capture.mjs waits for it).
     doc.documentElement.dataset.ready = '1';
@@ -371,6 +383,7 @@ export function boot(doc = document) {
     }
     last = tNow;
     world.beat = music.beatPos();
+    world.calm = motion?.matches === true;
     for (let i = 0; i < ticks; i++) {
       stepWorld(world, STEP, tNow, hooks);
       if (building) { const r = stepNav(nav, STEP); if (r.arrived) arrived(r.ride, tNow); }

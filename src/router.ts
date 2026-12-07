@@ -238,7 +238,8 @@ export function parseRoute(raw: string, projects: Project[], openRooms: string[]
   };
 }
 
-function callClaude(prompt: string, env: NodeJS.ProcessEnv, timeoutMs: number, args: string[] = routerArgs(prompt)): Promise<string> {
+// `label` names the caller in its errors ("the router timed out").
+export function callClaude(prompt: string, env: NodeJS.ProcessEnv, timeoutMs: number, args: string[] = routerArgs(prompt), label = 'the router'): Promise<string> {
   const childEnv = { ...cleanEnv(env), MAITRE_ROUTER: '1' };
   return new Promise((done, fail) => {
     const child = execFile(
@@ -249,12 +250,12 @@ function callClaude(prompt: string, env: NodeJS.ProcessEnv, timeoutMs: number, a
         if (err === null) return done(stdout);
         const e = err as NodeJS.ErrnoException & { killed?: boolean; code?: number | string };
         if (e.code === 'ENOENT') return fail(new RouterError('`claude` was not found on PATH; install Claude Code first'));
-        if (e.killed === true) return fail(new RouterError(`the router timed out after ${Math.round(timeoutMs / 1000)}s`));
+        if (e.killed === true) return fail(new RouterError(`${label} timed out after ${Math.round(timeoutMs / 1000)}s`));
         if (typeof e.code === 'number') {
           const why = [claudeReason(stdout), shownText(oneLine(stderr.split('\n')[0] ?? '', 120), 120)].filter((w) => w !== '');
-          return fail(new RouterError(`the router failed (exit ${e.code})${why.length === 0 ? '' : `: ${why.join('; ')}`}`));
+          return fail(new RouterError(`${label} failed (exit ${e.code})${why.length === 0 ? '' : `: ${why.join('; ')}`}`));
         }
-        return fail(new RouterError(`the router could not run: ${oneLine(e.message, 120)}`));
+        return fail(new RouterError(`${label} could not run: ${oneLine(e.message, 120)}`));
       },
     );
     child.stdin?.end();

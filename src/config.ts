@@ -29,6 +29,8 @@ export interface ProjectOverride {
   branchPrefix?: string;
   theme?: string;
   pass?: PassConfig;
+  // `maitre correct`: skipBots drops review comments from logins ending in [bot].
+  correct?: { skipBots?: boolean };
 }
 
 export type UiLang = 'en' | 'pt-BR';
@@ -208,4 +210,15 @@ export function passSettings(cfg: MaitreConfig, project: string): { pass: PassSe
     },
     warnings,
   };
+}
+
+// projects.<name>.correct, validated like passSettings.
+export function correctSettings(cfg: MaitreConfig, project: string): { skipBots: boolean; warnings: string[] } {
+  const o = Object.hasOwn(cfg.projects, project) ? (cfg.projects[project] as unknown) : undefined;
+  const raw: unknown = typeof o === 'object' && o !== null && !Array.isArray(o) ? (o as ProjectOverride).correct : undefined;
+  if (raw === undefined) return { skipBots: false, warnings: [] };
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return { skipBots: false, warnings: [`config: projects.${project}.correct must be an object; using the defaults`] };
+  const v = (raw as Record<string, unknown>).skipBots;
+  if (v === undefined || typeof v === 'boolean') return { skipBots: v === true, warnings: [] };
+  return { skipBots: false, warnings: [`config: projects.${project}.correct.skipBots must be true or false; using false`] };
 }

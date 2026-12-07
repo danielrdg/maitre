@@ -160,7 +160,7 @@ export function describeOpen(r: OpenedRoom): string {
 }
 
 export async function openRoom(
-  opts: { name: string; project?: string; model: string; taskType: string; brief: string; fromQueue?: number; via?: 'route' | 'hand'; tableModel?: string | null; typeGuessed?: boolean },
+  opts: { name: string; project?: string; model: string; taskType: string; brief: string; fromQueue?: number; via?: 'route' | 'hand'; tableModel?: string | null; typeGuessed?: boolean; origin?: 'correct' },
   env: NodeJS.ProcessEnv = process.env,
   timing: { trustTimeoutMs?: number; pollMs?: number } = {},
 ): Promise<OpenedRoom> {
@@ -224,6 +224,7 @@ export async function openRoom(
       ...(opts.via !== undefined ? { via: opts.via } : {}),
       ...(opts.tableModel !== undefined ? { tableModel: opts.tableModel } : {}),
       ...(opts.typeGuessed === true ? { typeGuessed: true as const } : {}),
+      ...(opts.origin !== undefined ? { origin: opts.origin } : {}),
       resumable: true,
       run,
     };

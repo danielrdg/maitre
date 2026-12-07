@@ -1056,3 +1056,11 @@ test('the two PASTED patterns (room-open and the hook copy) stay identical', () 
   assert.ok(src);
   assert.equal(pattern('../../hooks/requests.mjs'), src);
 });
+
+test('openRoom records origin correct when asked, and nothing otherwise', async () => {
+  const marked = await openRoom({ name: 'c', model: 'sonnet', taskType: 'change', brief: 'b', origin: 'correct' }, process.env, FAST);
+  assert.equal(marked.origin, 'correct');
+  assert.equal(readRoom('c')?.origin, 'correct');
+  await openScratch('plain');
+  assert.ok(!('origin' in readRoom('plain')!));
+});

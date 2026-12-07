@@ -1,5 +1,6 @@
 // Demo data. Rooms, tasks and steps are agent-sourced text (rendered with textContent);
-// inside block reasons, `backticks` mark the bold part. The projects are made up.
+// inside block reasons, `backticks` mark the bold part.
+// A step that is an i18n key (step.*) is shown in the window's language. The projects are made up.
 
 import { FLOOR } from './places.js';
 
@@ -64,7 +65,7 @@ export const DEMO_CAST = [
   ['fable', 'boss', L('fable', 0, 3, 'short', 'jacket', { beard: true, accent: '#efe6d6', tie: '#7a1c16' }),
     I('Advisor: any room consults it before a big decision', 'all rooms', ['Answered 6 consultations today', 'Now with explore-bi'], 0, '—', { project: 'webshop' })],
   ['docs-site', 'dance', L('sonnet', 4, 4, 'long', 'dress'),
-    I('New documentation site', 'docs · feat/site', ['PR merged 2 min ago', 'Leaving soon (nothing pending)'], 120, '330k', { project: 'docs', pass: { state: 'merged', round: 0, sha: '1d8e6b2' } })],
+    I('New documentation site', 'docs · feat/site', ['step.mergedAgo', 'step.leaving'], 120, '330k', { project: 'docs', pass: { state: 'merged', round: 0, sha: '1d8e6b2' } })],
 ];
 
 export const BLOCKS = [
@@ -97,13 +98,6 @@ export const BLOCKS = [
 // New rooms and their projects, in the order the demo's "new room" sends them.
 export const NEW_ROOMS = [['slow-search', 'webshop'], ['upload-bug', 'api'], ['dark-theme', 'mobile'], ['redis-cache', 'api'], ['welcome-email', 'scratch'], ['csv-export', 'docs']];
 export const NEW_ROOM_INFO = project => I('New request that came in through reception', project, ['Just arrived'], 0, '0', { project });
-
-export const STEPS = {
-  blocked: 'Got blocked and took the lift down to ring the bell',
-  merged: 'PR merged!',
-  admitted: 'Doorman let it in: went up for coffee',
-  answered: text => `You answered: ${text}`,
-};
 
 export const NPCS = [
   { ...FLOOR.npcs.maitre, kind: 'maitre', look: { tux: true, skin: 1, hair: 3, hs: 'short', outfit: 'jacket' } },

@@ -302,6 +302,7 @@ export function bootPrompt(doc = document) {
   const input = doc.getElementById('ask');
   const say = doc.getElementById('say');
   input.placeholder = tr('reception.placeholder');
+  input.setAttribute('aria-label', tr('prompt.title'));
   const session = receptionSession({ lang });
   const show = (text, cls = '') => { say.textContent = text; say.className = cls ? `say ${cls}` : 'say'; };
 

@@ -4,7 +4,8 @@ import { createCast, addAgent, stepAgents, go, walkIn, seat, calls } from './age
 import { createSlot, stepSlot, maybeAutoSpin, isSpinning } from './slots.js';
 import { createParticles, stepParticles, emitFirework } from './particles.js';
 import { DingScheduler } from './timing.js';
-import { BLOCKS, NEW_ROOMS, NEW_ROOM_INFO, STEPS, createNpcs } from './demo.js';
+import { BLOCKS, NEW_ROOMS, NEW_ROOM_INFO, createNpcs } from './demo.js';
+import { t } from './i18n.js';
 
 export const STEP = 1 / 30;
 export const HAIR_STYLES = ['short', 'bob', 'long', 'spiky', 'bun'];
@@ -23,8 +24,8 @@ export function makeRngs(seed) {
 // `floors` makes it the building (the live lounge and the demo): agents get places and lift rides.
 // Without it, the single-room lounge the README capture draws. `here` is the place on screen: only its
 // agents play the slots and deal cards.
-export function createWorld({ demo = false, rng = Math.random, fxRng = Math.random, floors } = {}) {
-  const agents = demo ? createCast({ rng }) : [];
+export function createWorld({ demo = false, rng = Math.random, fxRng = Math.random, floors, lang } = {}) {
+  const agents = demo ? createCast({ rng, lang }) : [];
   if (floors) for (const a of agents) seat(agents, a, floors);
   return {
     agents, ...(floors ? { floors, here: null, slotsAt: null } : {}),
@@ -92,7 +93,7 @@ export function stepWorld(world, dt, tNow, hooks = {}) {
   for (const emit of world.emitters) emit(world.frame, tNow);
 }
 
-// The demo menu. hooks: { sfx, popup, later(fn, seconds) }.
+// The demo menu. hooks: { sfx, popup, later(fn, seconds), lang }.
 export function demoActions(world, hooks = {}) {
   const { agents, rng } = world;
   const sfx = hooks.sfx || QUIET;
@@ -105,7 +106,7 @@ export function demoActions(world, hooks = {}) {
       if (!ws.length || agents.filter(a => a.state === 'blocked').length >= 2) { hooks.popup?.(246, 240, 'pop.receptionFull', true, world.view ?? 'lobby'); return; }
       const a = ws[rng() * ws.length | 0];
       a.info.block = structuredClone(BLOCKS[blockIndex++ % BLOCKS.length]);
-      a.info.steps = [...(a.info.steps || []), STEPS.blocked];
+      a.info.steps = [...(a.info.steps || []), t('step.blocked', hooks.lang)];
       go(world, a, 'blocked', (ag, tArrive) => ringNow(world, tArrive, sfx));
     },
     // The celebration is the merged room's, on its floor; with no room waiting at the whisky, the floor on screen's.
@@ -115,7 +116,7 @@ export function demoActions(world, hooks = {}) {
       world.fireworksUntil = tNow + 6; world.fireworksAt = place; world.cheerUntil = tNow + 2.5;
       sfx.fanfare(); hooks.popup?.(400, 120, 'pop.merge', false, place);
       if (w) {
-        w.info.steps = [...(w.info.steps || []), STEPS.merged];
+        w.info.steps = [...(w.info.steps || []), t('step.merged', hooks.lang)];
         if (w.info.pass) w.info.pass = { ...w.info.pass, state: 'merged' };
         go(world, w, 'dance', ag => later(() => go(world, ag, 'exit'), 9));
       }
@@ -133,7 +134,7 @@ export function demoActions(world, hooks = {}) {
           // A second click before this one fired picked the same front room.
           if (front.state !== 'queue' || agents.filter(a => a.state === 'coffee').length >= 2) return;
           front.look = { ...front.look, model: rng() < 0.5 ? 'sonnet' : 'opus' };
-          front.info.steps = [...(front.info.steps || []), STEPS.admitted];
+          front.info.steps = [...(front.info.steps || []), t('step.admitted', hooks.lang)];
           go(world, front, 'coffee');
           later(() => agents.filter(a => a.state === 'queue' && !a.walking).forEach(a => go(world, a, 'queue')), 0.6);
         }, 1.2);

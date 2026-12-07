@@ -3,16 +3,19 @@
 // scripts/capture-assets.mjs (headless Chrome through puppeteer-core, frames encoded by ffmpeg).
 //
 //   node scripts/verify-capture.mjs --url <local url> --out <dir> [--name <n>] [--wait-for <css>]
-//     [--seconds <n>] [--fps <n>] [--width <px>] [--height <px>]
+//     [--seconds <n>] [--fps <n>] [--width <px>] [--height <px>] [--timeout <s>] [--allow-errors]
 //
 // Writes <out>/<name>.png, <out>/<name>.mp4 (unless --seconds 0) and <out>/<name>.json.
+// Any request to another origin is blocked. Exits 1 when the page threw, logged a console error
+// or asked for another origin, unless --allow-errors; the JSON says which.
 // Needs Chrome or Chromium (CHROME_PATH overrides the lookup) and ffmpeg with libx264.
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const USAGE = 'usage: node scripts/verify-capture.mjs --url <local url> --out <dir> [--name <n>] [--wait-for <css>] [--seconds <n>] [--fps <n>] [--width <px>] [--height <px>]';
+const USAGE = 'usage: node scripts/verify-capture.mjs --url <local url> --out <dir> [--name <n>] [--wait-for <css>] [--seconds <n>] [--fps <n>] [--width <px>] [--height <px>] [--timeout <s>] [--allow-errors]';
 
 function fail(msg, code = 2) {
   console.error(`verify-capture: ${msg}`);
@@ -20,9 +23,13 @@ function fail(msg, code = 2) {
 }
 
 function parse(argv) {
-  const o = { name: 'capture', waitFor: '', seconds: 5, fps: 10, width: 1280, height: 720 };
+  const o = { name: 'capture', waitFor: '', seconds: 5, fps: 10, width: 1280, height: 720, timeout: 30, allowErrors: false };
   const num = (v, k) => (Number.isFinite(Number(v)) && Number(v) >= 0 ? Number(v) : fail(`bad ${k}: ${v}`));
   for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--allow-errors') {
+      o.allowErrors = true;
+      continue;
+    }
     const [k, v] = [argv[i], argv[i + 1]];
     if (v === undefined) fail(USAGE);
     i++;
@@ -34,6 +41,7 @@ function parse(argv) {
     else if (k === '--fps') o.fps = Math.max(1, num(v, k));
     else if (k === '--width') o.width = num(v, k);
     else if (k === '--height') o.height = num(v, k);
+    else if (k === '--timeout') o.timeout = Math.max(1, num(v, k));
     else fail(USAGE);
   }
   if (!o.url || !o.out) fail(USAGE);
@@ -62,21 +70,30 @@ async function main() {
   const origin = new URL(o.url).origin;
   const log = { url: o.url.replace(/([?&](key|ticket)=)[^&]+/g, '$1…'), pageErrors: [], consoleErrors: [], strayRequests: [] };
   const frames = mkdtempSync(join(o.out, `.${o.name}-frames-`));
-  // The profile lives under --out, so the owner's Chrome profile is never read or written.
-  const profile = join(o.out, '.chrome-profile');
+  // A fresh profile per capture, so the owner's Chrome profile is never read or written.
+  const profile = mkdtempSync(join(tmpdir(), 'maitre-capture-profile-'));
   let browser;
   try {
     browser = await puppeteer.launch({ executablePath: chrome, headless: true, userDataDir: profile, args: ['--mute-audio', '--no-first-run'] });
     const page = await browser.newPage();
     page.on('pageerror', (e) => log.pageErrors.push(e.message));
     page.on('console', (m) => m.type() === 'error' && log.consoleErrors.push(m.text()));
+    await page.setRequestInterception(true);
     page.on('request', (r) => {
       const u = r.url();
-      if (!u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:')) log.strayRequests.push(u);
+      let local = u.startsWith('data:') || u.startsWith('blob:');
+      try {
+        local ||= new URL(u).origin === origin;
+      } catch {
+        // an unparsable URL is not local
+      }
+      if (local) return void r.continue();
+      log.strayRequests.push(u);
+      void r.abort('blockedbyclient');
     });
     await page.setViewport({ width: o.width, height: o.height, deviceScaleFactor: 1 });
-    await page.goto(o.url, { waitUntil: 'load', timeout: 30000 });
-    if (o.waitFor) await page.waitForSelector(o.waitFor, { visible: true, timeout: 30000 });
+    await page.goto(o.url, { waitUntil: 'load', timeout: o.timeout * 1000 });
+    if (o.waitFor) await page.waitForSelector(o.waitFor, { timeout: o.timeout * 1000 });
     await page.evaluate(() => document.fonts.ready);
     await sleep(1000);
     const png = join(o.out, `${o.name}.png`);
@@ -95,17 +112,27 @@ async function main() {
       const rate = (n / ((Date.now() - start) / 1000)).toFixed(2);
       const mp4 = join(o.out, `${o.name}.mp4`);
       const r = spawnSync('ffmpeg', ['-v', 'error', '-y', '-framerate', rate, '-i', join(frames, 'f%04d.png'), '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', mp4], { encoding: 'utf8' });
-      if (r.status !== 0) fail(`ffmpeg failed: ${r.stderr || r.error}`, 1);
+      if (r.status !== 0) throw new Error(`ffmpeg failed: ${r.stderr || r.error}`);
       log.video = { frames: n, fps: Number(rate), seconds: o.seconds };
       console.log(mp4);
     }
+  } catch (err) {
+    log.error = String(err.message || err).split('\n')[0];
   } finally {
     await browser?.close().catch(() => {});
     rmSync(frames, { recursive: true, force: true });
+    rmSync(profile, { recursive: true, force: true });
   }
   writeFileSync(join(o.out, `${o.name}.json`), `${JSON.stringify(log, null, 2)}\n`);
   console.log(join(o.out, `${o.name}.json`));
-  if (log.pageErrors.length) console.error(`verify-capture: page errors: ${log.pageErrors.join('; ')}`);
+  const problems = [
+    ...(log.error !== undefined ? [`capture failed: ${log.error}`] : []),
+    ...log.pageErrors.map((e) => `page error: ${e}`),
+    ...log.consoleErrors.map((e) => `console error: ${e}`),
+    ...log.strayRequests.map((u) => `request to another origin (blocked): ${u}`),
+  ];
+  for (const p of problems) console.error(`verify-capture: ${p}`);
+  if (log.error !== undefined || (problems.length > 0 && !o.allowErrors)) process.exitCode = 1;
 }
 
 main().catch((err) => fail(err.stack || String(err), 1));

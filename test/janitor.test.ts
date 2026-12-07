@@ -1400,7 +1400,8 @@ test('a dry run never fetches: the remote-tracking ref of a branch pushed elsewh
   const p = project();
   const rec = await open('a', 'proj');
   unpushed(rec);
-  git(rec.dir, 'push', '-q', join(sb.dir, 'remote.git'), 'HEAD:refs/heads/maitre/a');
+  // The remote fetches it, as a push from another machine; a push from here would write the remote-tracking ref.
+  git(join(sb.dir, 'remote.git'), 'fetch', '-q', rec.dir, '+HEAD:refs/heads/maitre/a');
   age('a', 5 * HOURS);
   const [d] = await janitorTick(process.env, { dryRun: true });
   assert.deepEqual(d, { room: 'a', decision: 'couch', reasons: ['1 commit(s) not pushed'] });

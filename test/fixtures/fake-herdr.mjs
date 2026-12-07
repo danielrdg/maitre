@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Test double for the herdr CLI. Appends one JSON line of argv to $FAKE_HERDR_LOG.
+// FAKE_HERDR_AGENT_STATUS: the agent_status that `agent get` and `agent prompt` report (without FAKE_HERDR_STATE).
 // Per-subcommand overrides: FAKE_HERDR_REPLY_<cmd>_<sub> (the output), FAKE_HERDR_EXIT_<cmd>_<sub> (exit code).
 // Like herdr 0.8.2, a failure prints on stderr (FAKE_HERDR_ERRORS_ON_STDOUT=1 puts it on stdout).
 // `server` records its env to $FAKE_HERDR_LOG.serverenv and flips status to running (state file $FAKE_HERDR_LOG.running).
@@ -18,7 +19,7 @@ const key = rest.slice(0, 2).join('_').replace(/-/g, '_');
 
 const ws = { active_tab_id: 'w1:t1', agent_status: 'unknown', focused: true, label: 'probe', number: 1, pane_count: 1, tab_count: 1, workspace_id: 'w1' };
 const pane = { agent_status: 'unknown', cwd: '/tmp', focused: true, pane_id: 'w1:p1', tab_id: 'w1:t1', terminal_id: 'term_1', workspace_id: 'w1' };
-const agent = { agent: 'claude', agent_status: 'idle', pane_id: 'w1:p1', workspace_id: 'w1', tab_id: 'w1:t1', terminal_id: 'term_1', focused: true, revision: 0 };
+const agent = { agent: 'claude', agent_status: process.env.FAKE_HERDR_AGENT_STATUS ?? 'idle', pane_id: 'w1:p1', workspace_id: 'w1', tab_id: 'w1:t1', terminal_id: 'term_1', focused: true, revision: 0 };
 // Claude Code's input box with nothing typed, as `pane read` shows it: ❯ and a no-break space between two rules.
 const RULE = '─'.repeat(40);
 const EMPTY_INPUT = `${RULE}\n❯\u00a0\n${RULE}\n  ⏵⏵ auto mode on (shift+tab to cycle)\n`;

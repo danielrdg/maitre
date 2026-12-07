@@ -16,6 +16,7 @@ import {
   focusPaneTab,
   herdrSession,
   listWorkspaces,
+  paneProcess,
   prompt,
   readPane,
   runInPane,
@@ -135,7 +136,27 @@ test('a bare shell pane (agent_not_found, pane exists) is unknown without an age
   process.env.FAKE_HERDR_REPLY_agent_get = JSON.stringify({ error: { code: 'agent_not_found', message: 'nf' } });
   process.env.FAKE_HERDR_EXIT_agent_get = '1';
   assert.deepEqual(await agentInfo('w1:p1'), { status: 'unknown' });
+  assert.deepEqual(calls(), [
+    ['--session', 'maitre', 'agent', 'get', 'w1:p1'],
+    ['--session', 'maitre', 'pane', 'get', 'w1:p1'],
+  ]);
   assert.equal(await agentStatus('w1:p1'), 'unknown');
+});
+
+test('the done agent state is idle, both from agent get and from a prompt wait', async () => {
+  process.env.FAKE_HERDR_AGENT_STATUS = 'done';
+  assert.deepEqual(await agentInfo('w1:p1'), { status: 'idle', agent: 'claude' });
+  assert.equal(await prompt('w1:p1', 'go'), 'idle');
+});
+
+test('a reply without what the call needs is bad_response', async () => {
+  const bad = { code: 'bad_response' };
+  process.env.FAKE_HERDR_REPLY_workspace_create = JSON.stringify({ id: 'x', result: { type: 'workspace_created' } });
+  await assert.rejects(createWorkspace({ cwd: '/work/x', label: 'x', env: {} }), bad);
+  process.env.FAKE_HERDR_REPLY_pane_process_info = JSON.stringify({ id: 'x', result: { process_info: {} } });
+  await assert.rejects(paneProcess('w1:p1', process.env), bad);
+  process.env.FAKE_HERDR_AGENT_STATUS = 'unknown';
+  await assert.rejects(prompt('w1:p1', 'go'), bad);
 });
 
 test('agentStatus is gone when herdr reports the pane missing', async () => {
@@ -197,6 +218,17 @@ test('ensureServer starts the server without session markers, keeping auth and t
   assert.equal(seen.SSH_AUTH_SOCK, '/run/ssh');
   assert.equal(seen.DISPLAY, ':0');
   assert.equal(seen.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/bus');
+});
+
+test('ensureServer gives up with server_timeout when the server never becomes ready', async (t) => {
+  process.env.FAKE_HERDR_REPLY_status_server = JSON.stringify({ status: 'stopped', running: false });
+  // Each look at the clock is 4 s later, so the 10 s deadline passes after two polls.
+  let now = 0;
+  t.mock.method(Date, 'now', () => (now += 4_000));
+  await assert.rejects(ensureServer(), { code: 'server_timeout', message: 'herdr server did not start within 10s' });
+  const argvs = calls().map((c) => c.join(' '));
+  assert.equal(argvs.filter((a) => a === '--session maitre status server --json').length, 3);
+  assert.ok(argvs.includes('--session maitre server'));
 });
 
 test('a herdr call that cannot start names the subcommand only, never its arguments', async () => {

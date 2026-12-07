@@ -18,6 +18,8 @@ import { RoomSessions, isStartingNote, newRun, modelKey, shownBlock, startingOnl
 import { isSessionId, offersWake, unfinishedClose } from './wake.js';
 
 const PING_MS = 15_000;
+// Unsent bytes a stream may hold: past it the client is dropped, and EventSource reconnects to a fresh snapshot.
+const SSE_BACKLOG = 1024 * 1024;
 const WATCH_MS = 1_000;
 const NOTICE_MAX = 200;
 const DANCES_OVER = new Set(['ready', 'coffee', 'whisky', 'couch', 'parked']);
@@ -583,16 +585,27 @@ export function liveRoutes(rooms: LiveRooms, opts: { pingMs?: number; tickets?: 
         connection: 'keep-alive',
         'x-content-type-options': 'nosniff',
       });
-      const send = (event: string, data: unknown) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      const frame = (event: string, data: unknown) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+      let limit = SSE_BACKLOG;
+      // Checked before writing, so one large frame alone never drops a client.
+      const write = (chunk: string) => {
+        if (res.destroyed) return;
+        if (res.writableLength > limit) res.destroy();
+        else res.write(chunk);
+      };
+      const send = (event: string, data: unknown) => write(frame(event, data));
       // Snapshot and subscription in one synchronous block, so no change can fall between them.
-      send('snapshot', { rooms: rooms.snapshot(), floors: rooms.floors() });
+      const snapshot = frame('snapshot', { rooms: rooms.snapshot(), floors: rooms.floors() });
+      // A snapshot over the cap must not count against it, or the client would reconnect forever.
+      limit += Buffer.byteLength(snapshot);
+      write(snapshot);
       const offRooms = rooms.on((room) => send('room', room));
       const offFloors = rooms.onFloors((floors) => send('floors', floors));
       const off = () => {
         offRooms();
         offFloors();
       };
-      const ping = setInterval(() => res.write(': ping\n\n'), pingMs);
+      const ping = setInterval(() => write(': ping\n\n'), pingMs);
       ping.unref();
       const cleanup = () => {
         off();

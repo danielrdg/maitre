@@ -1,5 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
@@ -126,9 +127,11 @@ async function fakeLounge(pid = process.pid): Promise<{ info: LoungeInfo; seen: 
   const seen: IncomingMessage[] = [];
   const server = createServer((req, res) => {
     seen.push(req);
-    if (req.url === '/api/ping') {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (url.pathname === '/api/ping') {
+      const proof = createHmac('sha256', TOKEN).update(`${req.socket.localPort}:${url.searchParams.get('nonce')}`).digest('hex');
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ app: 'maitre', pid }));
+      res.end(JSON.stringify({ app: 'maitre', pid, proof }));
     } else if (req.url === '/api/ticket' && req.method === 'POST' && req.headers['x-maitre-token'] === TOKEN) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ticket: TICKET }));
@@ -154,7 +157,7 @@ test('ticketUrl pings first, then asks for a ticket with the token header only',
   try {
     assert.equal(await ticketUrl(s.info, '/prompt.html'), `http://127.0.0.1:${s.info.port}/prompt.html?ticket=${TICKET}`);
     assert.equal(await ticketUrl(s.info, '/'), `http://127.0.0.1:${s.info.port}/?ticket=${TICKET}`);
-    assert.deepEqual(s.seen.map((r) => `${r.method} ${r.url}`), ['GET /api/ping', 'POST /api/ticket', 'GET /api/ping', 'POST /api/ticket']);
+    assert.deepEqual(s.seen.map((r) => `${r.method} ${r.url?.replace(/\?nonce=[0-9a-f]{32}$/, '')}`), ['GET /api/ping', 'POST /api/ticket', 'GET /api/ping', 'POST /api/ticket']);
     const post = s.seen[1]!;
     assert.equal(post.headers.origin, undefined);
     assert.equal(post.headers.cookie, undefined);
@@ -168,8 +171,19 @@ test('ticketUrl sends no token to a port that fails the ping', async () => {
   const s = await fakeLounge(process.ppid);
   try {
     await assert.rejects(ticketUrl({ ...s.info, pid: process.pid }, '/'), /the lounge is not running/);
-    assert.deepEqual(s.seen.map((r) => r.url), ['/api/ping']);
+    assert.deepEqual(s.seen.map((r) => r.url?.split('?')[0]), ['/api/ping']);
     for (const v of Object.values(s.seen[0]!.headers)) assert.ok(!String(v).includes(TOKEN));
+  } finally {
+    await s.close();
+  }
+});
+
+test('ticketUrl sends no token to a port that answers the ping but cannot prove it holds the token', async () => {
+  const s = await fakeLounge();
+  try {
+    await assert.rejects(ticketUrl({ ...s.info, token: 'ef'.repeat(32) }, '/'), /the lounge is not running/);
+    assert.equal(s.seen.length, 1);
+    assert.equal(s.seen[0]!.headers['x-maitre-token'], undefined);
   } finally {
     await s.close();
   }
@@ -209,14 +223,14 @@ test('ensureLounge returns a live lounge as is and starts nothing', async () => 
   }
 });
 
-test('ensureLounge without a unit starts serve detached over a stale file and keeps its token', async () => {
+test('ensureLounge without a unit starts serve detached over a stale file from another port and rotates its token', async () => {
   const { fb, home, env } = sandbox();
   fb.add('systemctl');
   const dead = Number(spawnSync(process.execPath, ['-e', 'process.stdout.write(String(process.pid))'], { encoding: 'utf8' }).stdout);
   writeFileSync(loungeFile(env), JSON.stringify({ port: 1, token: TOKEN, pid: dead }));
   try {
     const info = await ensureLounge(env);
-    assert.equal(info.token, TOKEN);
+    assert.notEqual(info.token, TOKEN);
     assert.notEqual(info.pid, dead);
     assert.deepEqual(readLoungeInfo(env), info);
     const ping = (await (await fetch(`http://127.0.0.1:${info.port}/api/ping`)).json()) as { pid: number };

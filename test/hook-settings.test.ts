@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -109,4 +109,34 @@ test('roomSlug lowercases, keeps [a-z0-9-], caps at 40 and rejects empty names',
   assert.throws(() => roomSlug(''), /invalid room name/);
   assert.throws(() => roomSlug('!!!'), /invalid room name/);
   assert.throws(() => roomSlug('Ação'.replace(/[a-z]/gi, '')), /invalid room name/);
+});
+
+// The hook cannot import from dist/ and does not export its slug(), so compare the room directory it creates.
+test('the hook slug() agrees with roomSlug() on tricky names', () => {
+  const hook = join(ROOT, 'hooks', 'maitre-hook.mjs');
+  const names = [
+    'Ação Já', 'İstanbul', '\u212Aelvin', '🚀 deploy', 'ção', '日本', '  spaced   out  ', 'tab\tand\nnewline',
+    'v1.2.3', '.hidden', '..', '../../etc/passwd', '--fix', '-', '---a---', '!!!',
+    'a'.repeat(39) + '-bcdef', '-'.repeat(50) + 'x', 'é'.repeat(50) + 'x', 'x'.repeat(200),
+  ];
+  for (const name of names) {
+    const home = mkdtempSync(join(tmpdir(), 'maitre-slug-'));
+    try {
+      const r = spawnSync(process.execPath, [hook], {
+        input: JSON.stringify({ hook_event_name: 'Stop' }), encoding: 'utf8',
+        env: { PATH: process.env.PATH ?? '', MAITRE_ROOM: name, MAITRE_HOME: home },
+      });
+      assert.equal(r.status, 0);
+      const rooms = join(home, 'state', 'rooms');
+      let expected: string[] = [];
+      try {
+        expected = [roomSlug(name)];
+      } catch {
+        // roomSlug rejects the name: the hook must write nothing.
+      }
+      assert.deepEqual(existsSync(rooms) ? readdirSync(rooms) : [], expected, JSON.stringify(name));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
 });

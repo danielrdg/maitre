@@ -11,7 +11,7 @@ import { createSfx } from './sfx.js';
 import { panelModel, renderPanel, musicMenuModel, renderMusicMenu, appendMarked, stateText } from './panel.js';
 import { MusicController } from './music.js';
 import { hudModel, renderHud, renderHelp, viewsModel, renderViews, chipModel, chipText, themeButtonModel, tagRise } from './hud.js';
-import { STEPS, demoFloors } from './demo.js';
+import { demoFloors } from './demo.js';
 import { layoutTags, tagName } from './labels.js';
 import { FLOOR, LOBBY } from './places.js';
 import { defaultView, viewOf } from './building.js';
@@ -65,7 +65,7 @@ export function boot(doc = document) {
   // The demo is a building of made-up projects with floors of its own; the live lounge gets its floors from the server.
   // A live lounge whose server is older than the building falls back to the single room (see startLive).
   let building = !capture;
-  const world = createWorld({ demo, rng, fxRng, ...(building ? { floors: demo ? demoFloors() : [] } : {}) });
+  const world = createWorld({ demo, rng, fxRng, lang, ...(building ? { floors: demo ? demoFloors() : [] } : {}) });
   const { agents } = world;
   let floors = world.floors ?? [];
 
@@ -180,7 +180,7 @@ export function boot(doc = document) {
 
   // ---------- simulation ----------
   const hooks = {
-    sfx, later,
+    sfx, later, lang,
     popup: (x, y, key, small, place) => { if (onScreen(world, place)) popup(x, y, tr(key), small); },
     onGone: a => { tags.get(a.uid)?.remove(); tags.delete(a.uid); if (panelFor === a) closePanel(); },
   };
@@ -617,7 +617,7 @@ export function boot(doc = document) {
   function answer(a, text) {
     sfx.send();
     delete a.info.block;
-    a.info.steps = [...(a.info.steps || []), STEPS.answered(text)];
+    a.info.steps = [...(a.info.steps || []), tr('step.answered', { text })];
     go(world, a, stateAfterAnswer(agents, a, world.floors));
   }
   panel.addEventListener('click', e => e.stopPropagation());
@@ -643,7 +643,7 @@ export function boot(doc = document) {
     appendMarked(doc, empty, tr('live.empty'));
     stage.appendChild(empty);
     const offline = doc.createElement('div'); offline.className = 'notice'; offline.style.display = 'none';
-    offline.textContent = tr('live.disconnected');
+    appendMarked(doc, offline, tr('live.disconnected'));
     stage.appendChild(offline);
     const oldNote = doc.createElement('div'); oldNote.className = 'oldserver'; oldNote.style.display = 'none';
     oldNote.textContent = tr('live.oldServer');

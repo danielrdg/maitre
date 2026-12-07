@@ -430,7 +430,7 @@ test(
     sess(b, { id: 'sess-copy-2', prompt: PROMPT('resume'), uuid: RESUMED, last: T, branch: 'feat/resume', urls: [url(1), url(2), url(3)] });
     const again = stubs({ now: T + DAY });
     const r2 = await importHistory(YES, b.env, again.deps);
-    assert.deepEqual(again.out.slice(0, 2), ['found 4 transcripts changed in the last 90 days; 0 skipped', '0 sessions to classify (one Haiku call each), 4 already imported']);
+    assert.deepEqual(again.out.slice(0, 2), ['found 4 transcripts changed in the last 90 days; 0 skipped', '0 sessions to classify (one Haiku call each), 2 already imported']);
     assert.deepEqual([again.classified, r2.imported, readHistory(b.env).sessions.length], [[], 0, 2], 'a later copy of an imported conversation adds no line');
     assert.equal(r.skipped.resumed, 1);
   }),
@@ -477,13 +477,71 @@ test(
     const r = await importHistory(YES, b.env, s.deps);
     assert.deepEqual(s.out, [
       'found 3 transcripts changed in the last 90 days; 0 skipped',
-      '0 sessions to classify (one Haiku call each), 3 already imported',
+      '0 sessions to classify (one Haiku call each), 1 already imported',
       '1 open PRs to check again (gh only)',
       'imported 0 sessions; 0 left for the next run; 1 PR updates',
     ]);
     assert.deepEqual(s.gh.map((a) => a[2]).sort(), [url(1), url(5)]);
     assert.deepEqual([r.toFollow, r.updates], [1, 1]);
     assert.deepEqual(lines(b).at(-1), { v: 1, update: 'pr', session: sessionHash(SALT, RESUMED), pr: 'MERGED', prSeenAt: T });
+  }),
+);
+
+const OPEN_CODE: Partial<HistorySession> = { session: sessionHash(SALT, RESUMED), kind: 'code', project: 'shop', pr: 'OPEN', lastEventAt: T - 3 * DAY };
+
+test(
+  'an imported conversation that grew past the size cap keeps its follow-up',
+  withBox(async (b) => {
+    const url = 'https://github.com/o/r/pull/1';
+    sess(b, { id: 'sess-big-1', prompt: `${PROMPT('big')} ${'x'.repeat(2000)}`, uuid: RESUMED, last: T - DAY, branch: 'feat/big', urls: [url] });
+    seed(b, [OPEN_CODE]);
+    const s = stubs({ maxFileBytes: 1024, gh: async () => view('feat/big', 1, 'MERGED') });
+    const r = await importHistory(YES, b.env, s.deps);
+    assert.deepEqual([r.skipped, s.warns, r.already, r.updates], [{}, [], 1, 1]);
+  }),
+);
+
+test(
+  'a copy that stops reading does not hold back the follow-up; with none left it waits',
+  withBox(async (b) => {
+    const url = 'https://github.com/o/r/pull/1';
+    const copy = (id: string): string => sess(b, { id, prompt: PROMPT('resume'), uuid: RESUMED, last: T - DAY, branch: 'feat/resume', urls: [url] });
+    const paths = [copy('sess-orig-1'), copy('sess-copy-1')];
+    seed(b, [OPEN_CODE]);
+    // Removes copies between the scan and the follow-up.
+    const removing = (gone: string[]): Stubs => {
+      const s = stubs({ gh: async () => view('feat/resume', 1, 'MERGED') });
+      s.deps.out = (l) => {
+        if (l.includes('open PRs to check again')) for (const p of gone) rmSync(p);
+      };
+      return s;
+    };
+    const none = removing(paths);
+    assert.equal((await importHistory(YES, b.env, none.deps)).updates, 0);
+    assert.deepEqual(none.warns, ['an open PR was left for the next run: transcript unreadable']);
+
+    const both = [copy('sess-orig-1'), copy('sess-copy-1')];
+    for (const gone of both) {
+      seed(b, [OPEN_CODE]);
+      const one = removing([gone]);
+      assert.equal((await importHistory(YES, b.env, one.deps)).updates, 1);
+      assert.deepEqual(one.warns, []);
+      copy('sess-orig-1');
+      copy('sess-copy-1');
+    }
+  }),
+);
+
+test(
+  "the follow-up matches a PR on any branch the conversation's copies used, never on a base branch",
+  withBox(async (b) => {
+    const url = (n: number): string => `https://github.com/o/r/pull/${n}`;
+    sess(b, { id: 'sess-orig-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - 3 * DAY, branch: 'feat/first', urls: [url(1)] });
+    sess(b, { id: 'sess-copy-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - DAY, branch: 'main', urls: [url(1), url(9)] });
+    seed(b, [OPEN_CODE]);
+    const s = stubs({ gh: async (a) => (a[2] === url(9) ? view('main', 9, 'CLOSED') : view('feat/first', 1, 'MERGED')) });
+    await importHistory(YES, b.env, s.deps);
+    assert.equal(readHistory(b.env).sessions[0]!.pr, 'MERGED');
   }),
 );
 
@@ -507,7 +565,7 @@ test(
     for (const bad of ['abc', `${SALT}\n`, 'Z'.repeat(64)]) {
       seed(b, [], bad);
       const s = stubs();
-      await assert.rejects(importHistory(YES, b.env, s.deps), /history\.salt/, JSON.stringify(bad));
+      await assert.rejects(importHistory(YES, b.env, s.deps), /history\.salt.*delete history\.salt, history\.jsonl and history\.jsonl\.1/, JSON.stringify(bad));
       assert.deepEqual(s.classified, []);
     }
     rmSync(saltFile(b.env));

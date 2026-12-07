@@ -182,7 +182,7 @@ export const STRINGS = {
     'pass.merged': 'Merged',
     'pass.held': 'Held: {reason}',
     'live.empty': 'No rooms yet — click the maître at the desk, or run `maitre` in a terminal',
-    'live.disconnected': 'Disconnected — reopen the lounge from the terminal',
+    'live.disconnected': 'Disconnected — open the lounge again with the maître icon or `maitre open`',
     'live.oldServer': 'this lounge server is older than the building; restart maître',
 
     'npc.maitre': 'maître',
@@ -215,6 +215,13 @@ export const STRINGS = {
     'reception.badReply': 'The lounge sent an unexpected answer (HTTP {status}).',
     'prompt.title': 'maître · reception',
     'prompt.done': 'Sent. You can close this window.',
+
+    'step.blocked': 'Got blocked and took the lift down to ring the bell',
+    'step.merged': 'PR merged!',
+    'step.mergedAgo': 'PR merged 2 min ago',
+    'step.leaving': 'Leaving soon (nothing pending)',
+    'step.admitted': 'Doorman let it in: went up for coffee',
+    'step.answered': 'You answered: {text}',
 
     'view.facade': 'building',
     'view.floor': 'floor',
@@ -433,7 +440,7 @@ export const STRINGS = {
     'pass.merged': 'Mergeado',
     'pass.held': 'Retido: {reason}',
     'live.empty': 'Nenhuma sala ainda — clique no maître no balcão, ou rode `maitre` num terminal',
-    'live.disconnected': 'Desconectado — abra o lounge de novo pelo terminal',
+    'live.disconnected': 'Desconectado — abra o lounge de novo pelo ícone do maître ou com `maitre open`',
     'live.oldServer': 'este servidor do lounge é anterior ao prédio; reinicie o maître',
 
     'npc.maitre': 'maître',
@@ -466,6 +473,13 @@ export const STRINGS = {
     'reception.badReply': 'O lounge mandou uma resposta inesperada (HTTP {status}).',
     'prompt.title': 'maître · recepção',
     'prompt.done': 'Enviado. Pode fechar esta janela.',
+
+    'step.blocked': 'Travou e desceu de elevador pra tocar a campainha',
+    'step.merged': 'PR mergeado!',
+    'step.mergedAgo': 'PR mergeado há 2 min',
+    'step.leaving': 'Já vai embora (sem pendências)',
+    'step.admitted': 'O porteiro liberou: subiu pro café',
+    'step.answered': 'Você respondeu: {text}',
 
     'view.facade': 'prédio',
     'view.floor': 'andar',

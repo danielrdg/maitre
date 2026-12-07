@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { request, type ClientRequest, type IncomingMessage } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -1731,4 +1732,40 @@ test('LiveRooms: a rewritten pass job is sent on the next refresh: max rounds on
   assert.doesNotMatch(sent[1]!.reason!, /[‮\u0007]/);
   assert.match(sent[1]!.reason!, /^the gate.* said no/);
   assert.equal(sent[2], undefined);
+});
+
+test('/api/events destroys a client that stops reading, not one still receiving a large snapshot', async () => {
+  const d = await startDaemon(tmp('maitre-live-home-'));
+  const big = (n: number): RoomState => ({ ...fold(FIXTURE_LINES.slice(0, -2)), room: '@big', task: 'x'.repeat(n) });
+  let held = [big(8 * 1024 * 1024)];
+  let push!: (s: RoomState) => void;
+  d.rooms.attach({
+    states: () => held,
+    on: (fn) => {
+      push = fn;
+      return () => {};
+    },
+  });
+  // A raw socket with no 'data' listener never reads.
+  const socket = connect(d.server.port, '127.0.0.1');
+  socket.on('error', () => {});
+  try {
+    socket.write(`GET /api/events HTTP/1.1\r\nhost: 127.0.0.1:${d.server.port}\r\ncookie: maitre_key_${d.server.port}=${TOKEN}\r\n\r\n`);
+    await waitFor(() => d.rooms.listenerCount() === 1);
+    held = [];
+    push(big(1));
+    push(big(2));
+    // 'close' of a destroyed response arrives a few turns later.
+    await new Promise((r) => setTimeout(r, 50));
+    assert.equal(d.rooms.listenerCount(), 1, 'the snapshot itself does not count against the cap');
+    // The kernel buffers soak up some megabytes first, so push until the server gives up.
+    for (let i = 0; i < 1000 && d.rooms.listenerCount() > 0; i++) {
+      push(big(64 * 1024 + (i % 2)));
+      await new Promise((r) => setImmediate(r));
+    }
+    await waitFor(() => d.rooms.listenerCount() === 0);
+  } finally {
+    socket.destroy();
+    await d.stop();
+  }
 });

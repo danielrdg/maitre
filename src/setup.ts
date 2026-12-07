@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
-import { delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, writeJsonAtomic } from './config.js';
 import { findBinary, unitFile } from './open-app.js';
@@ -49,6 +49,7 @@ export type Action =
   | { kind: 'run'; argv: string[]; optional?: string }
   | { kind: 'gset'; schema: string; path?: string; key: string; value: string; previous?: string }
   | { kind: 'remove'; path: string }
+  | { kind: 'rmdir'; path: string }
   | { kind: 'note'; text: string };
 
 export interface Probe {
@@ -59,6 +60,8 @@ export interface Probe {
   claudePlugins(): string | undefined;
   // Owner and mode, following links as the hook does; undefined when there is no file.
   stat?(path: string): { uid: number; mode: number } | undefined;
+  // Target of a symlink; undefined for anything else.
+  link?(path: string): string | undefined;
 }
 
 interface FileEntry {
@@ -331,7 +334,7 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
     actions.push({ kind: 'run', argv: [process.execPath, MAITRE_BIN, 'index', ...opts.roots.flatMap((r) => ['--root', r])] });
   }
   // A home chosen at setup reaches the app entry and the shortcut too, which run without the caller's env.
-  const home = env.MAITRE_HOME ? [`export MAITRE_HOME="\${MAITRE_HOME:-${p.mh.replace(/[\\"$`]/g, (c) => `\\${c}`)}}"`] : [];
+  const home = env.MAITRE_HOME ? [`[ -n "\${MAITRE_HOME:-}" ] || MAITRE_HOME=${shQuote(p.mh)}; export MAITRE_HOME`] : [];
   const node = shQuote(process.execPath), bin = shQuote(MAITRE_BIN);
   // Under systemd, Restart=on-failure would repeat a desktop notification every RestartSec.
   const wrapper = [
@@ -347,9 +350,12 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
     '',
   ].join('\n');
   actions.push({ kind: 'write', path: p.wrapper, mode: 0o755, content: wrapper });
-  if (!ours(p.local)) actions.push(left(p.local, `the app and the service use ${p.wrapper}`));
+  // A link to the wrapper already does the job; writing would replace it with a copy.
+  const target = probe.link?.(p.local);
+  const linked = target !== undefined && resolve(dirname(p.local), target) === p.wrapper;
+  if (!linked && !ours(p.local)) actions.push(left(p.local, `the app and the service use ${p.wrapper}`));
   else {
-    actions.push({ kind: 'write', path: p.local, mode: 0o755, content: wrapper });
+    if (!linked) actions.push({ kind: 'write', path: p.local, mode: 0o755, content: wrapper });
     if (!onPath(dirname(p.local), env.PATH)) actions.push({ kind: 'note', text: `${dirname(p.local)} is not on your PATH; add it to run maitre from a terminal` });
   }
 
@@ -432,7 +438,9 @@ export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe:
   const p = setupPaths(env);
   const actions: Action[] = [];
   const systemctl = probe.which('systemctl') !== undefined;
-  const files = [...manifest.files].sort((a, b) => Number(b.path === p.unit) - Number(a.path === p.unit));
+  // By name: XDG_CONFIG_HOME or HOME may differ from what they were at install.
+  const isUnit = (path: string): boolean => basename(path) === basename(p.unit);
+  const files = [...manifest.files].sort((a, b) => Number(isUnit(b.path)) - Number(isUnit(a.path)));
   for (const f of files) {
     let state: 'gone' | 'ours' | 'changed';
     if (f.sha256 !== undefined) {
@@ -447,12 +455,15 @@ export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe:
       actions.push({ kind: 'note', text: `left ${f.path}: it changed since setup` });
       continue;
     }
-    const unit = f.path === p.unit;
+    const unit = isUnit(f.path);
     if (unit && systemctl) actions.push({ kind: 'run', argv: ['systemctl', '--user', 'disable', '--now', 'maitre'] });
     else if (unit) actions.push({ kind: 'note', text: 'systemctl not found: stop the lounge service by hand' });
     actions.push({ kind: 'remove', path: f.path });
     if (unit && systemctl) actions.push({ kind: 'run', argv: ['systemctl', '--user', 'daemon-reload'] });
   }
+  // Only the directories that are maître's alone or per icon size; rmdir leaves any that still holds something.
+  const icons = manifest.files.filter((f) => basename(f.path) === 'maitre.png');
+  for (const path of [...icons.flatMap((f) => [dirname(f.path), dirname(dirname(f.path))]), dirname(p.wrapper)]) actions.push({ kind: 'rmdir', path });
 
   const isKeybinding = (s: SettingEntry) => (s.schema === MEDIA_KEYS && s.key === 'custom-keybindings') || (s.schema === CUSTOM && s.path === KEYBINDING_PATH);
   const isTray = (s: SettingEntry) => s.schema === TRAY_SCHEMA && s.key === TRAY_KEY && s.previous !== undefined;
@@ -480,8 +491,11 @@ export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe:
     if (current === undefined) {
       keepTray = true;
       pending.push(`${TRAY_KEY} (${gsettings ? 'cannot read it' : 'gsettings not found'}; it was ${tray.previous})`);
-    } else if (!current.some((v) => sameAccel(v, RELEASABLE))) actions.push({ kind: 'gset', schema: TRAY_SCHEMA, key: TRAY_KEY, value: tray.previous });
-    else actions.push({ kind: 'note', text: `left ${TRAY_KEY} as it is: <Super>m is already back in it` });
+    } else if (!current.some((v) => sameAccel(v, RELEASABLE))) {
+      // Added to the list as it is now: writing the old value would undo what the user changed since setup.
+      const accel = parseStrings(tray.previous)?.find((v) => sameAccel(v, RELEASABLE)) ?? '<Super>m';
+      actions.push({ kind: 'gset', schema: TRAY_SCHEMA, key: TRAY_KEY, value: gvList([...current, accel]) });
+    } else actions.push({ kind: 'note', text: `left ${TRAY_KEY} as it is: <Super>m is already back in it` });
   }
   if (plugin !== 'no' && pluginInstalled(probe)) actions.push({ kind: 'note', text: `kept maître's Claude Code plugin; remove it with: claude plugin uninstall ${PLUGIN_ID}` });
   actions.push({ kind: 'note', text: `kept ${p.mh} (config, project index, rooms and requests); delete it by hand if you want it gone` });
@@ -503,6 +517,7 @@ export function describe(a: Action): string {
   if (a.kind === 'run') return `run ${a.argv.join(' ')}`;
   if (a.kind === 'gset') return `gset ${a.schema}${a.path !== undefined ? `:${a.path}` : ''} ${a.key} ${a.value}`;
   if (a.kind === 'remove') return `remove ${a.path}`;
+  if (a.kind === 'rmdir') return `remove ${a.path} if empty`;
   return a.text;
 }
 
@@ -532,6 +547,14 @@ export function systemProbe(env: NodeJS.ProcessEnv): Probe {
         return { uid: st.uid, mode: st.mode };
       } catch (err) {
         if (errCode(err) === 'ENOENT' || errCode(err) === 'ENOTDIR') return undefined;
+        throw err;
+      }
+    },
+    link: (path) => {
+      try {
+        return readlinkSync(path);
+      } catch (err) {
+        if (['EINVAL', 'ENOENT', 'ENOTDIR'].includes(errCode(err) ?? '')) return undefined;
         throw err;
       }
     },
@@ -608,6 +631,12 @@ function apply(actions: Action[], env: NodeJS.ProcessEnv, record: boolean, log: 
       }
     } else if (a.kind === 'remove') {
       rmSync(a.path, { force: true });
+    } else if (a.kind === 'rmdir') {
+      try {
+        rmdirSync(a.path);
+      } catch (err) {
+        if (!['ENOTEMPTY', 'ENOENT', 'ENOTDIR'].includes(errCode(err) ?? '')) throw err;
+      }
     }
   }
 }
@@ -643,9 +672,11 @@ async function chooseRoots(opts: SetupOptions, env: NodeJS.ProcessEnv): Promise<
     }
   }
   const chosen = (roots ?? fallback).map((r) => resolve(r === '~' ? home : r.startsWith('~/') ? join(home, r.slice(2)) : r));
-  const missing = chosen.find((r) => !isDir(r));
-  if (missing !== undefined) throw new Error(`root not found: ${missing}`);
-  return chosen;
+  const missing = chosen.filter((r) => !isDir(r));
+  // A root the user just gave is a typo worth stopping for; a configured one that is gone is not.
+  if (roots !== undefined && missing.length > 0) throw new Error(`root not found: ${missing[0]}`);
+  for (const r of missing) console.error(`maitre: skipping a configured root that does not exist: ${r}`);
+  return chosen.filter((r) => !missing.includes(r));
 }
 
 async function askPlugin(opts: SetupOptions, probe: Probe): Promise<boolean | undefined> {

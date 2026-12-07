@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { t } from '../../lounge/js/i18n.js';
 import { createWorld, stepWorld, demoActions, makeRngs, STEP, onScreen } from '../../lounge/js/sim.js';
 import { renderFrame } from '../../lounge/js/scene.js';
 
@@ -249,7 +250,7 @@ test('two rapid "new room" clicks never admit the same front room twice', async 
   const act = demoActions(world, { later: (fn, sec) => timers.push({ sec, fn }) });
   act.newRoom(0); act.newRoom(0);
   while (timers.length) timers.shift().fn();
-  const admits = world.agents.map(a => (a.info.steps || []).filter(s => s === demo.STEPS.admitted).length).filter(Boolean);
+  const admits = world.agents.map(a => (a.info.steps || []).filter(s => s === t('step.admitted')).length).filter(Boolean);
   assert.ok(admits.length >= 1 && admits.every(n => n === 1), `${admits}`);
 });
 
@@ -284,3 +285,23 @@ test('resuming long after a hidden tab plays one reel stop and one outcome, not 
   stepWorld(world, STEP, 60 + STEP, { sfx });
   assert.deepEqual(heard, ['thunk', 'lose']);
 });
+
+const STEP_TEXT = {
+  en: ['Got blocked and took the lift down to ring the bell', 'PR merged!', 'Doorman let it in: went up for coffee', 'PR merged 2 min ago', 'Leaving soon (nothing pending)', 'You answered: $& {n}'],
+  'pt-BR': ['Travou e desceu de elevador pra tocar a campainha', 'PR mergeado!', 'O porteiro liberou: subiu pro café', 'PR mergeado há 2 min', 'Já vai embora (sem pendências)', 'Você respondeu: $& {n}'],
+};
+
+for (const [lang, [blocked, merged, admitted, mergedAgo, leaving, answered]] of Object.entries(STEP_TEXT)) {
+  test(`the demo panel steps are in ${lang}`, () => {
+    const { rng, fxRng } = makeRngs(42);
+    const world = createWorld({ demo: true, rng, fxRng, lang });
+    assert.deepEqual(world.agents.find(a => a.id === 'docs-site').info.steps, [mergedAgo, leaving]);
+    const timers = [];
+    const act = demoActions(world, { lang, later: fn => timers.push(fn) });
+    act.block(0); act.merge(0); act.newRoom(0);
+    while (timers.length) timers.shift()();
+    const steps = world.agents.flatMap(a => a.info.steps || []);
+    for (const s of [blocked, merged, admitted]) assert.ok(steps.includes(s), s);
+    assert.equal(t('step.answered', lang, { text: '$& {n}' }), answered);
+  });
+}

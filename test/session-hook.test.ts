@@ -32,6 +32,7 @@ after(() => {
 });
 
 interface Req {
+  port: number;
   method: string;
   path: string;
   query: URLSearchParams;
@@ -58,7 +59,7 @@ interface Lounge {
   at(path: string): Req[];
 }
 
-const proofFor = (token: string, nonce: string): string => createHmac('sha256', token).update(nonce).digest('hex');
+const proofFor = (token: string, port: unknown, nonce: string): string => createHmac('sha256', token).update(`${port}:${nonce}`).digest('hex');
 
 async function fakeLounge(h: Handlers = {}): Promise<Lounge> {
   const requests: Req[] = [];
@@ -68,10 +69,10 @@ async function fakeLounge(h: Handlers = {}): Promise<Lounge> {
     req.on('data', (c: Buffer) => chunks.push(c));
     req.on('end', () => {
       const url = new URL(req.url ?? '/', 'http://x');
-      const rec: Req = { method: req.method ?? '', path: url.pathname, query: url.searchParams, headers: req.headers, body: Buffer.concat(chunks).toString('utf8') };
+      const rec: Req = { method: req.method ?? '', path: url.pathname, query: url.searchParams, headers: req.headers, port: req.socket.localPort!, body: Buffer.concat(chunks).toString('utf8') };
       requests.push(rec);
       let reply: Reply;
-      if (rec.path === '/api/ping') reply = h.ping?.(rec) ?? { body: { app: 'maitre', pid: process.pid, proof: proofFor(TOKEN, rec.query.get('nonce') ?? '') } };
+      if (rec.path === '/api/ping') reply = h.ping?.(rec) ?? { body: { app: 'maitre', pid: process.pid, proof: proofFor(TOKEN, rec.port, rec.query.get('nonce') ?? '') } };
       else if (rec.path === '/api/hook') reply = h.hook?.(rec) ?? { body: { kind: 'ok' } };
       else if (rec.path === '/api/hook/decision') reply = h.decision?.(rec, polls++) ?? { body: { kind: 'wait' } };
       else reply = { status: 404, body: {} };
@@ -233,8 +234,9 @@ test('a port held by another program: ping fails and the token is never sent', a
 test('a port held by a program that does not know the token: no POST, no token, no output', async () => {
   const replies: [string, (r: Req) => Reply][] = [
     ['no proof', () => ({ body: { app: 'maitre', pid: process.pid } })],
-    ['proof from another token', (r) => ({ body: { app: 'maitre', pid: process.pid, proof: proofFor('cd'.repeat(32), r.query.get('nonce') ?? '') } })],
-    ['proof for another nonce', () => ({ body: { app: 'maitre', pid: process.pid, proof: proofFor(TOKEN, '0'.repeat(32)) } })],
+    ['proof from another token', (r) => ({ body: { app: 'maitre', pid: process.pid, proof: proofFor('cd'.repeat(32), r.port, r.query.get('nonce') ?? '') } })],
+    ['proof for another nonce', (r) => ({ body: { app: 'maitre', pid: process.pid, proof: proofFor(TOKEN, r.port, '0'.repeat(32)) } })],
+    ['proof for another port', (r) => ({ body: { app: 'maitre', pid: process.pid, proof: proofFor(TOKEN, r.port + 1, r.query.get('nonce') ?? '') } })],
     ['short proof', () => ({ body: { app: 'maitre', pid: process.pid, proof: 'ab' } })],
     ['proof not a string', () => ({ body: { app: 'maitre', pid: process.pid, proof: 1 } })],
   ];

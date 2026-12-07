@@ -30,7 +30,7 @@ import { NO_MATCH, type Answer, type AnswerResult } from '../src/answer.js';
 import { appendRoomLine } from '../src/status.js';
 import { readRoom, writeRoom } from '../src/rooms.js';
 import { openFloors } from '../src/floors.js';
-import { claimLounge } from '../src/lounge-file.js';
+import { claimLounge, loungeFile } from '../src/lounge-file.js';
 import { QUEUE_HINT } from '../src/router.js';
 import { LOUNGE_DELIVERY_WORST_MS, WORST_DELIVERY_MS } from '../src/room-open.js';
 import { ROUTER_TIMEOUT_MS } from '../src/router.js';
@@ -56,6 +56,8 @@ beforeEach(() => {
   claudeLog = join(sb.dir, 'claude.log');
   writeFileSync(join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
   chmodSync(join(sb.bin, 'claude'), 0o755);
+  // A close by hand may ask `gh` about a PR: never the machine's own.
+  writeFileSync(join(sb.bin, 'gh'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
   Object.assign(process.env, { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_EXIT: '0', FAKE_CLAUDE_SLEEP_MS: '0' });
 });
 
@@ -324,6 +326,8 @@ test('reception: past capacity the new room is queued; with the lounge live ther
     needsYou: false,
     queued: true,
   });
+  // The server of this test holds TOKEN; port 0 means never bound, so the claim keeps it.
+  writeFileSync(loungeFile(), JSON.stringify({ port: 0, token: TOKEN, pid: 0 }));
   claimLounge(port);
   const again = await post(port, { text: 'and functors?' });
   assert.deepEqual(again.json, { kind: 'dispatched', id: '2', room: 'monads', lines: ['queued: monads waits for a seat (position 1)'], needsYou: false, queued: true });

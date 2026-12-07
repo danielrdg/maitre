@@ -306,8 +306,8 @@ test('the window title counts blocked rooms in both languages', () => {
   assert.equal(titleFor(2, 'pt-BR'), '(2) precisam de você · maître');
   assert.equal(titleFor(2, 'en', { disconnected: true }), 'disconnected · maître');
   assert.equal(titleFor(0, 'pt-BR', { disconnected: true }), 'desconectado · maître');
-  assert.match(t('live.disconnected', 'en'), /^Disconnected — reopen the lounge from the terminal$/);
-  assert.notEqual(t('live.disconnected', 'pt-BR'), t('live.disconnected', 'en'));
+  assert.equal(t('live.disconnected', 'en'), 'Disconnected — open the lounge again with the maître icon or `maitre open`');
+  assert.equal(t('live.disconnected', 'pt-BR'), 'Desconectado — abra o lounge de novo pelo ícone do maître ou com `maitre open`');
 });
 
 test('exit walks the room and its subagents out; a reopened room walks in fresh', () => {

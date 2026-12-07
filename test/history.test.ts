@@ -116,6 +116,20 @@ test("a conversation's key is the uuid of its first real prompt line, and the ch
   assert.equal(firstPromptUuid(encode([place(), meta('a caveat')])), null);
 });
 
+test('firstPromptUuid stops at the entrypoint line of a transcript that is not interactive', () => {
+  function* lines(): Generator<string> {
+    yield JSON.stringify({ type: 'attachment', entrypoint: 'sdk-cli' });
+    throw new Error('read past the entrypoint line');
+  }
+  assert.equal(firstPromptUuid(lines()), null);
+});
+
+test('summarizeSession keeps every branch used, base branches left out', () => {
+  const on = (gitBranch: string) => ({ type: 'system', gitBranch });
+  const s = session([place({ gitBranch: 'feat/a' }), user('add a cart'), on('main'), on('feat/b'), on('feat/a'), on('HEAD')]);
+  assert.deepEqual(s.branches, ['feat/a', 'feat/b']);
+});
+
 test('firstPromptUuid stops reading at the first prompt line', () => {
   function* lines(): Generator<string> {
     yield JSON.stringify(place());
@@ -263,8 +277,8 @@ test('pickPr picks the highest-numbered PR on the session\'s branch, ignoring ot
     { headRefName: 'feat', number: 7, state: 'MERGED' },
     { headRefName: 'other', number: 9, state: 'CLOSED' },
   ];
-  assert.equal(pickPr('feat', views), 'MERGED');
-  assert.equal(pickPr('none', views), null);
+  assert.equal(pickPr(['feat'], views), 'MERGED');
+  assert.equal(pickPr(['none'], views), null);
 });
 
 test('parsePrView accepts only state, headRefName and a number', () => {
@@ -288,7 +302,7 @@ test('resolvePr makes at most 10 gh calls, in the summary\'s order', async () =>
     calls.push(args);
     return view('feat', 1, 'OPEN');
   };
-  assert.equal(await resolvePr({ branch: 'feat', prUrls: urls(12) }, gh), 'OPEN');
+  assert.equal(await resolvePr({ branches: ['feat'], prUrls: urls(12) }, gh), 'OPEN');
   assert.equal(calls.length, 10);
   assert.deepEqual(calls.map((c) => c[2]), urls(12).slice(0, 10));
   assert.deepEqual(calls[0]!.slice(0, 2), ['pr', 'view']);
@@ -302,8 +316,8 @@ test('resolvePr drops a URL gh cannot resolve, and rejects on any other failure'
     if (why !== '') throw new CheckError(why);
     return view('feat', 5, 'CLOSED');
   };
-  assert.equal(await resolvePr({ branch: 'feat', prUrls: [a, b, c] }, gone('')), 'CLOSED');
-  await assert.rejects(resolvePr({ branch: 'feat', prUrls: [a, b, c] }, gone('gh pr: HTTP 502')), /HTTP 502/);
+  assert.equal(await resolvePr({ branches: ['feat'], prUrls: [a, b, c] }, gone('')), 'CLOSED');
+  await assert.rejects(resolvePr({ branches: ['feat'], prUrls: [a, b, c] }, gone('gh pr: HTTP 502')), /HTTP 502/);
 });
 
 test('resolvePr with no branch or no URLs makes no call and gives null', async () => {
@@ -312,8 +326,8 @@ test('resolvePr with no branch or no URLs makes no call and gives null', async (
     n++;
     return '';
   };
-  assert.equal(await resolvePr({ branch: null, prUrls: urls(2) }, gh), null);
-  assert.equal(await resolvePr({ branch: 'feat', prUrls: [] }, gh), null);
+  assert.equal(await resolvePr({ branches: [], prUrls: urls(2) }, gh), null);
+  assert.equal(await resolvePr({ branches: ['feat'], prUrls: [] }, gh), null);
   assert.equal(n, 0);
 });
 

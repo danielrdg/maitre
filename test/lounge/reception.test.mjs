@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { sendRequest, sendAnswer, sendMessage, sendSessionAnswer, openSession, sendSessionMessage, fetchConversation, fetchSessionConversation, answerTimeout, MESSAGE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, SERVER_TEXT, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
+import { sendRequest, sendAnswer, sendMessage, sendSessionAnswer, openSession, sendSessionMessage, fetchConversation, fetchSessionConversation, answerTimeout, MESSAGE_TIMEOUT_MS, ANSWER_TIMEOUT_MS, replyView, openTerminal, wakeRoom, oneWakeAtATime, receptionSession, promptPlacement, bootPrompt, SERVER_TEXT, loungePlacement, CLOSE_AFTER_MS } from '../../lounge/js/reception.js';
 import { t } from '../../lounge/js/i18n.js';
 
 const json = (status, body) => ({ ok: status >= 200 && status < 300, status, json: async () => body });
@@ -501,4 +501,18 @@ test('a session follow-up and open say the server\'s lines in the page\'s langua
     assert.deepEqual(await openSession('s', fakeFetch(json(409, { kind: 'error', message: text })), 'pt-BR'), { ok: false, message: t(key, 'pt-BR') }, text);
   }
   assert.deepEqual(await openSession('s', fakeFetch(json(409, { kind: 'error', message: 'room x is not running' })), 'pt-BR'), { ok: false, message: 'room x is not running' });
+});
+
+test('the quick prompt names its input in the window language', () => {
+  for (const [lang, label] of [['en', 'maître · reception'], ['pt-BR', 'maître · recepção']]) {
+    const attrs = {};
+    const input = { setAttribute: (k, v) => { attrs[k] = v; }, addEventListener() {}, focus() {} };
+    bootPrompt({
+      defaultView: { location: { search: `?lang=${lang}` }, screen: {}, resizeTo() {}, moveTo() {} },
+      documentElement: {},
+      getElementById: id => (id === 'ask' ? input : {}),
+      addEventListener() {},
+    });
+    assert.equal(attrs['aria-label'], label, lang);
+  }
 });

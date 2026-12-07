@@ -55,6 +55,8 @@ export interface HookLine {
   last_message?: string;
   background_running?: number;
   model?: string;
+  // SessionStart only: startup, resume, clear or compact.
+  source?: string;
   prompt?: string;
   transcript?: string;
   synthetic?: boolean;

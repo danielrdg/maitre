@@ -396,6 +396,22 @@ test("room run writes its start line, with its run id, before claude starts: a n
     const r = spawnSync(process.execPath, [MAITRE, 'room', 'run', 't1', '--run', 'r-0003'], { env: sb.env, encoding: 'utf8' });
     assert.equal(r.status, 0, r.stderr);
     assert.deepEqual(allLines(sb.home, 't1').map((l) => [l.event, l.run, l.session]), [['MaitreStart', 'r-0003', ''], ['MaitreExit', 'r-0003', '']]);
+    const start = allLines(sb.home, 't1')[0]!;
+    assert.ok(Number.isInteger(start.pid) && start.pid! > 0);
+    assert.equal(typeof start.boot_id, 'string');
+  } finally {
+    sb.cleanup();
+  }
+});
+
+test('a run given no --run names itself, so its exit line is told apart from another run of the room', () => {
+  const sb = sandbox('exit 0');
+  try {
+    for (const _ of [1, 2]) assert.equal(spawnSync(process.execPath, [MAITRE, 'room', 'run', 't1'], { env: sb.env }).status, 0);
+    const [a, aExit, b, bExit] = allLines(sb.home, 't1').map((l) => l.run);
+    assert.equal(a, aExit);
+    assert.equal(b, bExit);
+    assert.ok(a && b && a !== b);
   } finally {
     sb.cleanup();
   }

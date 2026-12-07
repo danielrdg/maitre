@@ -685,10 +685,18 @@ export class RoomSessions {
   private readonly active = new Set<string>();
   // The PR another session opened last, kept after it leaves.
   otherPr: string | undefined;
+  // The MaitreStart of the latest run with no exit line yet.
+  start: HookLine | undefined;
 
   // The other session a line went to; undefined when it was the room's own.
   add(ev: HookLine): string | undefined {
     if (ev.outside !== true) {
+      if (ev.event === START_EVENT) this.start = ev;
+      else if (ev.event === 'MaitreExit') {
+        // Two runs can share a room: an earlier one ending leaves the latest's room open.
+        if (typeof ev.run === 'string' && typeof this.start?.run === 'string' && ev.run !== this.start.run) return undefined;
+        this.start = undefined;
+      } else if (isStartingNote(ev) && ev.run !== this.start?.run) this.start = undefined; // it can beat its run's start line
       this.own = reduce(this.own, ev);
       // The room's run ended, or a new one starts: what other sessions left behind is no longer shown, until
       // they work again (one that died never sends its SessionEnd).

@@ -1,11 +1,11 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isClosing } from './closing.js';
-import { countsAsActivity, type HookLine } from './events.js';
+import { bootId, countsAsActivity, type HookLine } from './events.js';
 import { DEFAULTS, loadConfig, passSettings } from './config.js';
 import { SCRATCH, openFloors, warnOnce, type Floor, type Warn } from './floors.js';
 import { herdrSession } from './herdr.js';
 import type { LoungeAuth, TicketStore } from './lounge-server.js';
-import { statSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { roomDir } from './paths.js';
 import { jobFile, readJob, type Job } from './pass.js';
@@ -30,6 +30,16 @@ const START_GRACE_MS = 10_000;
 const PR_LINK = /^https:\/\/github\.com\/[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\/pull\/\d+$/;
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+// EPERM: the pid exists, as another user's.
+function pidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
 
 // A queued room has no events: what the lounge shows comes from its queue entry alone.
 function queuedState(e: QueueEntry, position: number): RoomState {
@@ -80,11 +90,17 @@ export class LiveRooms {
   // When each room's current opening sent its first line: where its start grace runs from.
   private readonly firstSeen = new Map<string, number>();
   private readonly now: () => number;
+  private readonly alive: (pid: number) => boolean;
+  private readonly bootId: string;
+  // Rooms whose directory was seen: one that goes away after that takes its room with it.
+  private readonly onDisk = new Set<string>();
 
   constructor(
     private readonly env: NodeJS.ProcessEnv = process.env,
-    opts: { now?: () => number; warn?: Warn } = {},
+    opts: { now?: () => number; warn?: Warn; alive?: (pid: number) => boolean; bootId?: string } = {},
   ) {
+    this.alive = opts.alive ?? pidAlive;
+    this.bootId = opts.bootId ?? bootId();
     this.now = opts.now ?? Date.now;
     this.warn = opts.warn ?? warnOnce;
   }
@@ -465,8 +481,49 @@ export class LiveRooms {
     return false;
   }
 
-  // What changed without a hook line: the queue, and the registry (a couch set or cleared by the janitor).
+  // A run from another boot, or whose process is gone. A line that says neither is taken as alive.
+  // shortcut: a pid reused within one boot reads as alive; compare process start times if that is ever seen.
+  private runDead({ pid, boot_id }: HookLine): boolean {
+    if (typeof boot_id === 'string' && boot_id !== '' && this.bootId !== '' && boot_id !== this.bootId) return true;
+    // 0 and negatives would signal process groups.
+    return typeof pid === 'number' && Number.isInteger(pid) && pid > 0 && !this.alive(pid);
+  }
+
+  // A wrapper killed with its Claude (kill -9, a reboot) wrote no exit line: it is applied here, never to the file.
+  private endDeadRuns(): void {
+    for (const [room, { start, own }] of this.sessions) {
+      if (start === undefined || own === undefined || own.state === 'exit' || !this.runDead(start)) continue;
+      this.apply({ v: 1, ts: own.updatedAt, room, session: '', event: 'MaitreExit', ...(start.run !== undefined ? { run: start.run } : {}) });
+    }
+  }
+
+  private forgetRemoved(): void {
+    for (const room of this.sessions.keys()) {
+      let there: boolean;
+      try {
+        there = existsSync(roomDir(room, this.env));
+      } catch {
+        continue; // a line whose room is no room name has no directory
+      }
+      if (there) this.onDisk.add(room);
+      else if (this.onDisk.delete(room)) this.forget(room);
+    }
+  }
+
+  private forget(room: string): void {
+    for (const map of [this.rooms, this.sessions, this.lastEvent, this.lastPrompt, this.firstSeen, this.registry, this.prs, this.handoff]) map.delete(room);
+    // A room still queued is the queue's: refresh() shows it from there.
+    const was = this.shown.get(room);
+    if (was === undefined || this.queue.rooms.has(room)) return;
+    if (was.state === 'exit') this.shown.delete(room);
+    else this.emit({ ...(JSON.parse(was.json) as RoomState), state: 'exit' });
+  }
+
+  // What changed without a hook line: the queue, the registry (a couch set or cleared by the janitor), runs
+  // that died and room directories removed.
   refresh(): void {
+    this.endDeadRuns();
+    this.forgetRemoved();
     const before = this.queue.rooms;
     const queued = this.readQueued();
     for (const room of new Set([...this.rooms.keys(), ...before.keys(), ...queued.keys(), ...this.handoff.keys()])) {

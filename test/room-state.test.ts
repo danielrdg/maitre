@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { countsAsActivity, type HookLine } from '../src/events.js';
 import { roomDir } from '../src/paths.js';
-import { dropBlock, modelKey, reduce, type LiveState, type RoomState } from '../src/room-state.js';
+import { dropBlock, modelKey, reduce, ownState, type LiveState, type RoomState } from '../src/room-state.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const HOOK = join(ROOT, 'hooks', 'maitre-hook.mjs');
@@ -1155,4 +1155,14 @@ test('a synthetic prompt clears a main hook block', () => {
   const s = reduce(blocked, ev('UserPromptSubmit', { prompt: '<task-notification>x</task-notification>', synthetic: true }));
   assert.equal(s.block, undefined);
   assert.equal(s.state, 'work');
+});
+
+test("only the latest run's MaitreExit closes a room two runs share", () => {
+  const start = (run: string) => ev('MaitreStart', { session: '', run });
+  const exit = (run?: string) => ev('MaitreExit', { session: '', ...(run !== undefined ? { run } : {}) });
+  const both = [start('rA'), ev('SessionStart'), start('rB')];
+  assert.equal(ownState([...both, exit('rA')])!.state, 'coffee');
+  assert.equal(ownState([...both, exit('rB')])!.state, 'exit');
+  assert.equal(ownState([...both, exit()])!.state, 'exit', 'an exit that names no run closes, as before');
+  assert.equal(ownState([ev('SessionStart'), exit('rA')])!.state, 'exit', 'no start line seen: closes');
 });

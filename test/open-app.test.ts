@@ -194,7 +194,7 @@ test('ticketUrl sends no token to a port that answers the ping but cannot prove 
 function servePreload(home: string): { preload: string; stop: () => Promise<void> } {
   const preload = join(home, 'serve-preload.cjs');
   const pidFile = join(home, 'serve.pid');
-  writeFileSync(preload, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.argv.push('--port', '0');\n`);
+  writeFileSync(preload, `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nprocess.argv.push('--port', '0');\ndelete process.env.NODE_OPTIONS;\n`);
   return { preload, stop: () => (existsSync(pidFile) ? stopPid(Number(readFileSync(pidFile, 'utf8'))) : Promise.resolve()) };
 }
 
@@ -240,6 +240,7 @@ test('ensureLounge without a unit starts serve detached over a stale file from a
     const info = await ensureLounge({ ...env, NODE_OPTIONS: `--require ${serve.preload}` });
     assert.notEqual(info.token, TOKEN);
     assert.notEqual(info.pid, dead);
+    assert.equal(readFileSync(join(home, 'serve.pid'), 'utf8'), String(info.pid), 'the preload reached serve: free port, killable');
     assert.deepEqual(readLoungeInfo(env), info);
     const ping = (await (await fetch(`http://127.0.0.1:${info.port}/api/ping`)).json()) as { pid: number };
     assert.equal(ping.pid, info.pid);

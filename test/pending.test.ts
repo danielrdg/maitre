@@ -618,8 +618,8 @@ test('changes hidden from git status (assume-unchanged, skip-worktree) are pendi
 test('a push made elsewhere is fetched before the commits are counted', async () => {
   await withRoom(async ({ root, rec, env, dir, commit }) => {
     commit('a.txt');
-    // Pushed by URL, as from another machine: origin's remote refs here do not know it.
-    git(dir, 'push', '-q', join(root, 'remote.git'), `HEAD:refs/heads/${rec.branch!}`);
+    // Fetched by the remote, as a push from another machine: a push from here, even by URL, updates origin's remote refs on newer git (2.56).
+    git(join(root, 'remote.git'), 'fetch', '-q', dir, `+HEAD:refs/heads/${rec.branch!}`);
     assert.deepEqual((await checkPending(rec, READY, env)).reasons, []);
   });
 });
@@ -687,12 +687,12 @@ test('the branch fetch runs without gc, at most once per room per 30 minutes; in
   await withRoom(async ({ root, rec, env, dir, commit }) => {
     const fetches = logGit(root);
     commit('a.txt');
-    git(dir, 'push', '-q', join(root, 'remote.git'), `HEAD:refs/heads/${rec.branch!}`);
+    git(join(root, 'remote.git'), 'fetch', '-q', dir, `+HEAD:refs/heads/${rec.branch!}`);
     assert.deepEqual((await checkPending(rec, READY, env)).reasons, []);
     assert.equal(fetches().length, 1);
     assert.ok(fetches()[0]!.startsWith('-c gc.auto=0 -c maintenance.auto=false fetch'), fetches()[0]);
     commit('b.txt');
-    git(dir, 'push', '-q', join(root, 'remote.git'), `HEAD:refs/heads/${rec.branch!}`);
+    git(join(root, 'remote.git'), 'fetch', '-q', dir, `+HEAD:refs/heads/${rec.branch!}`);
     assert.deepEqual((await checkPending(rec, READY, env)).reasons, ['1 commit(s) not pushed'], 'the last fetch stands');
     assert.equal(fetches().length, 1);
     const stamp = join(env.MAITRE_HOME!, 'state', 'rooms', 'alpha', 'fetched.json');
@@ -706,7 +706,7 @@ test('without fetch (a dry run) nothing is fetched and nothing is written', asyn
   await withRoom(async ({ root, clone, rec, env, dir, commit }) => {
     const fetches = logGit(root);
     commit('a.txt');
-    git(dir, 'push', '-q', join(root, 'remote.git'), `HEAD:refs/heads/${rec.branch!}`);
+    git(join(root, 'remote.git'), 'fetch', '-q', dir, `+HEAD:refs/heads/${rec.branch!}`);
     assert.deepEqual((await checkPending(rec, READY, env, { fetch: false })).reasons, ['1 commit(s) not pushed']);
     assert.deepEqual(fetches(), []);
     assert.equal(existsSync(join(env.MAITRE_HOME!, 'state', 'rooms', 'alpha', 'fetched.json')), false);

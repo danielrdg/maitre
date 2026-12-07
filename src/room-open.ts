@@ -189,6 +189,8 @@ export async function openRoom(
     if (prev.seat !== undefined && prev.closedBy === undefined) {
       throw new Error(`room ${room} is parked — wake it with: maitre room wake ${room} (or close it first with: maitre room close ${room})`);
     }
+    const lost = await lostClaude(prev, env, workspaces);
+    if (lost !== undefined) throw new Error(`room ${room} was not opened: ${lost} — check that tab (or exit it there), then open it again`);
   }
   // A tab under the room's label that its record does not name: an open that died before writing the record
   // (herdr's restored copies are bare shells). One whose Claude runs got the brief already: never closed,

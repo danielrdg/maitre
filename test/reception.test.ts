@@ -554,3 +554,15 @@ test('maitre: a second run keeps only the lounge tab whose recorded lounge pid o
   assert.equal(ws.w9, undefined, 'a restored bare shell is closed');
   assert.deepEqual(opened, [ticketUrl]);
 });
+
+test("maitre: a room whose own tab still shows Claude's box (herdr lost it) keeps its tab and is not stamped", async () => {
+  writeRoom({
+    room: 'lost', kind: 'scratch', dir: join(sb.home, 'scratch', 'lost'), model: 'sonnet', taskType: 'simple',
+    herdr: { session: 'maitre-test', workspaceId: 'w3', paneId: 'w3:p1' }, createdAt: 1,
+  });
+  sb.setState({ next: 4, workspaces: { w3: { label: 'scratch / lost' } }, panes: { 'w3:p1': { ws: 'w3', agent: 'shell', screen: `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n` } } });
+  const r = await startMaitre(process.env, { ...FAST, open: () => {} });
+  assert.deepEqual(r.closedRooms, []);
+  assert.equal(sb.state().workspaces.w3?.label, 'scratch / lost');
+  assert.equal(readRoom('lost')!.closedAt, undefined);
+});

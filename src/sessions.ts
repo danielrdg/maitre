@@ -389,6 +389,8 @@ export class LiveSessions {
       plugin: r !== undefined,
       label: shownText(f?.name ?? ((cwd !== undefined ? basename(cwd) : '') || e.session.slice(0, 8)), LABEL_MAX),
       folder: cwd === undefined ? '' : shownText(this.tilde(cwd), FOLDER_MAX),
+      ...(f?.name !== undefined ? { titled: true as const } : {}),
+      ...(f?.startedAt !== undefined ? { startedAt: f.startedAt } : {}),
       ...(acts.open !== undefined ? { open: acts.open } : {}),
       ...(acts.message === true ? { message: true as const } : {}),
       ...(e.outdated ? { outdated: true as const } : {}),

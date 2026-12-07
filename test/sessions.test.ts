@@ -625,6 +625,14 @@ test("an empty task is filled with the registry's name, for plugin sessions too"
   assert.equal(r.store.view('s-a')?.task, 'a real prompt', 'a task the reducer has stays');
 });
 
+test('outside: a registry name marks the label as a title, and the start time is carried', () => {
+  const r = rig();
+  r.store.scanned(scan([fact('s-a', { name: 'Fix the bug', startedAt: 7 }), fact('s-b')]));
+  assert.deepEqual([r.store.view('s-a')?.outside?.titled, r.store.view('s-a')?.outside?.startedAt], [true, 7]);
+  assert.equal('titled' in r.store.view('s-b')!.outside!, false);
+  assert.equal('startedAt' in r.store.view('s-b')!.outside!, false);
+});
+
 test('outside: host, actions and the plugin flag', () => {
   const r = rig({ actions: (f) => (f.host === 'herdr' ? { open: 'herdr', message: true } : {}) });
   r.feed('s-a', 'SessionStart', { permission_mode: 'bypassPermissions' });

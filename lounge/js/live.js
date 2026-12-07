@@ -42,6 +42,8 @@ function outsideOf(o) {
     ...(o.plugin === true ? { plugin: true } : {}),
     label: typeof o.label === 'string' ? o.label : '',
     folder: typeof o.folder === 'string' ? o.folder : '',
+    ...(o.titled === true ? { titled: true } : {}),
+    ...(Number.isFinite(o.startedAt) ? { startedAt: o.startedAt } : {}),
     ...(o.open === 'herdr' || o.open === 'tmux' ? { open: o.open } : {}),
     ...(o.message === true ? { message: true } : {}),
     ...(o.outdated === true ? { outdated: true } : {}),

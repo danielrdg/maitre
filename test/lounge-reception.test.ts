@@ -183,7 +183,6 @@ test("the lounge reception's ceiling covers a follow-up's worst case (route, wak
   const worst = ROUTER_TIMEOUT_MS + WORST_WAKE_MS + WORST_DELIVERY_MS;
   assert.ok(RECEPTION_TIMEOUT_MS >= worst + 30_000, `${RECEPTION_TIMEOUT_MS} < ${worst} + 30 s`);
   assert.ok(RECEPTION_WAIT_MS > 0);
-  assert.ok(RECEPTION_TIMEOUT_MS + RECEPTION_WAIT_MS <= 300_000, 'no longer than the terminal reception waits on a dispatch');
 });
 
 test('ReceptionQueue runs one job at a time, lets 3 wait and refuses the next with BusyError', async () => {

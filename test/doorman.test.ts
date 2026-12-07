@@ -526,8 +526,8 @@ test('maitre room list degrades on a corrupt queue: one warning line, the rooms 
   assert.equal(r.stderr.split('\n').length, 2, 'one warning line');
 });
 
-test('a running code room whose pr.json says OPEN frees its seat; once MERGED it holds one again', async () => {
-  capacity(1);
+// A project 'proj' with a remote, as a code room needs.
+function projectRepo(): void {
   const git = (cwd: string, ...args: string[]) => {
     const r = spawnSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
     assert.equal(r.status, 0, r.stderr);
@@ -539,6 +539,11 @@ test('a running code room whose pr.json says OPEN frees its seat; once MERGED it
   git(clone, 'commit', '-q', '--allow-empty', '-m', 'init');
   git(clone, 'push', '-q', 'origin', 'main');
   writeIndex([{ name: 'proj', path: clone, base: 'main', branchPrefix: 'maitre/' }]);
+}
+
+test('a running code room whose pr.json says OPEN frees its seat; once MERGED it holds one again', async () => {
+  capacity(1);
+  projectRepo();
   const a = await openRoom({ name: 'a', project: 'proj', model: 'sonnet', taskType: 'change', brief: 'work on a' }, process.env, FAST);
   assert.equal(await activeCount(), 1);
   const pr = { url: 'https://github.com/o/r/pull/7', number: 7, headRefName: a.branch!, seenAt: Date.now(), failing: [] };
@@ -561,6 +566,21 @@ test('a queued room that continues a closed one opens with the minutes, and a ne
   const brief = readFileSync(join(roomDir('again'), 'brief.md'), 'utf8');
   assert.ok(Buffer.byteLength(brief) <= 100_000 + 100);
   assert.match(brief, /# Minutes of old \(closed 2026-11-01\)/);
+});
+
+test("a queued code room that continues a closed one gets the minutes of its own project's room", async () => {
+  projectRepo();
+  const dir = join(sb.home, 'memory', 'minutes');
+  mkdirSync(dir, { recursive: true });
+  const put = (file: string, project: string, asked: string) =>
+    writeFileSync(join(dir, file), `---\nroom: "old"\n${project}closed: 2026-11-01T10:00:00.000Z\n---\n\n## What was asked\n\n${asked}\n`);
+  put('2026-11-01-old.md', 'project: "proj"\n', 'the project one');
+  put('2026-11-01-old-2.md', '', 'the scratch one');
+  request(1, 'carry on');
+  await openQueued({ ...entry('again', ['1'], 1), route: { ...route('again', 'proj'), continues: 'old' } }, process.env);
+  const brief = readFileSync(join(roomDir('again'), 'brief.md'), 'utf8');
+  assert.match(brief, /the project one/);
+  assert.doesNotMatch(brief, /the scratch one/);
 });
 
 // #42: queue edge cases.

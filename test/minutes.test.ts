@@ -122,13 +122,15 @@ test('excerpt reads only a regular <session>.jsonl inside the projects folder (C
   });
 });
 
-test('minutes: file name, front matter, links and the exact haiku call', async () => {
+test('minutes: file name, front matter, links and the exact haiku call', async (t0) => {
+  // The last minute of a year, local time: the file name takes the local day, whatever the UTC one is.
+  t0.mock.timers.enable({ apis: ['Date'], now: new Date(2026, 11, 31, 23, 59, 30).getTime() });
   await withCtx(async (c) => {
+    Object.assign(c.env, { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli' });
     c.env.FAKE_CLAUDE_STDOUT = envelope('## What was asked\nfix\n\n## What was done\nfixed\n\n## Links\nnone\n\n## Loose ends\nnone');
     const t = c.transcript([user('fix the bug'), assistant([{ type: 'text', text: 'fixed ``` it' }])]);
     const path = await writeMinutes({ rec: c.rec(), activity: { ...ACT, transcript: t, session: sessionOf(t) }, closedBy: 'janitor', looseEnds: ['unpushed commits'], ignoredGone: ['.env'] }, c.env);
-    const day = new Date().toISOString().slice(0, 4);
-    assert.match(path, new RegExp(`/memory/minutes/${day}-\\d\\d-\\d\\d-alpha\\.md$`));
+    assert.match(path, /\/memory\/minutes\/2026-12-31-alpha\.md$/);
     const text = readFileSync(path, 'utf8');
     assert.match(text, /^---\nroom: "alpha"\nproject: "proj"\nbranch: "maitre\/alpha"\nmodel: "opus"\nopened: 2026-11-01T09:00:00.000Z\nclosed: \S+\nclosedBy: janitor\n---/);
     assert.ok(text.includes('[[proj]]') && text.includes('[[alpha]]'));
@@ -142,6 +144,7 @@ test('minutes: file name, front matter, links and the exact haiku call', async (
     assert.ok(a[1]!.includes('User: fix the bug'));
     assert.ok(a[1]!.includes('````'), 'the data fence is longer than any backtick run inside');
     assert.equal(call!.env.MAITRE_ROUTER, '1', "marks the minutes' claude as maître's own");
+    assert.deepEqual([call!.env.CLAUDECODE, call!.env.CLAUDE_CODE_ENTRYPOINT], [undefined, undefined], "the closing session's markers are not handed on");
   });
 });
 
@@ -261,6 +264,24 @@ test('scratch files move byte for byte and the folder goes away', async () => {
     assert.equal(readFileSync(join(dest, '.hidden'), 'utf8'), 'h');
     assert.equal(readFileSync(join(dest, 'sub', 'x.txt'), 'utf8'), 'x');
     assert.ok(!existsSync(dir));
+  });
+});
+
+test('a file written into the scratch folder while it moves is never deleted with the folder', async () => {
+  await withCtx((c) => {
+    const dir = join(c.home, 'scratch', 'notes');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'a.txt'), 'a');
+    const ops: MoveOps = {
+      rename: (from, to) => {
+        noClobberRename(from, to);
+        writeFileSync(join(dir, 'late.txt'), 'late');
+      },
+      copy: () => assert.fail('same device'),
+      remove: () => assert.fail('same device'),
+    };
+    assert.throws(() => moveScratch(c.rec({ room: 'notes', kind: 'scratch', dir }), c.env, ops), /ENOTEMPTY/);
+    assert.equal(readFileSync(join(dir, 'late.txt'), 'utf8'), 'late');
   });
 });
 
@@ -579,6 +600,33 @@ test('the same-day order of minutes counts suffixes as numbers (-10 after -2)', 
     utimesSync(join(dir, '2026-11-01-r-2.md'), same, same);
     utimesSync(join(dir, '2026-11-01-r-10.md'), same, same);
     assert.equal(recentMinutes(c.env)[0]!.asked, 'tenth');
+  });
+});
+
+test('minutes of the same day are ordered by when they were written, before their suffix', async () => {
+  await withCtx((c) => {
+    const dir = join(c.vault, 'minutes');
+    mkdirSync(dir, { recursive: true });
+    const put = (file: string, asked: string, at: string) => {
+      writeFileSync(join(dir, file), `---\nroom: "r"\nclosed: 2026-11-01T10:00:00.000Z\n---\n\n## What was asked\n\n${asked}\n`);
+      utimesSync(join(dir, file), new Date(at), new Date(at));
+    };
+    put('2026-11-01-r-2.md', 'written last', '2026-11-01T13:00:00Z');
+    put('2026-11-01-r-3.md', 'written first', '2026-11-01T11:00:00Z');
+    assert.deepEqual(recentMinutes(c.env).map((m) => m.asked), ['written last', 'written first']);
+  });
+});
+
+test('a symlink named like minutes is skipped, never read through', async () => {
+  await withCtx((c) => {
+    const dir = join(c.vault, 'minutes');
+    mkdirSync(dir, { recursive: true });
+    const outside = join(c.root, 'outside.md');
+    writeFileSync(outside, '---\nroom: "linked"\nclosed: 2026-11-01T10:00:00.000Z\n---\n');
+    symlinkSync(outside, join(dir, '2026-11-02-linked.md'));
+    writeFileSync(join(dir, '2026-11-01-r.md'), '---\nroom: "r"\nclosed: 2026-11-01T10:00:00.000Z\n---\n');
+    assert.equal(recentMinutes(c.env).map((m) => m.room).join(), 'r');
+    assert.equal(hasMinutes('linked', null, c.env), false);
   });
 });
 

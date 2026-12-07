@@ -316,11 +316,15 @@ test('settings: each invalid value falls back to its default with one warning', 
       const s = settings(env);
       assert.equal(s.warnings.length, 1, `${key}=${JSON.stringify(value)}`);
       assert.match(s.warnings[0]!, new RegExp(key.replace('.', '\\.')));
-      assert.deepEqual({ ...s, warnings: [] }, { ...settings({ MAITRE_HOME: env.MAITRE_HOME + '-none' }), warnings: [], vault: s.vault });
+      assert.deepEqual({ ...s, warnings: [] }, { ...settings({ MAITRE_HOME: env.MAITRE_HOME + '-none' }), warnings: [], vault: join(env.MAITRE_HOME!, 'memory') });
     });
   }
   for (const section of ['janitor', 'seat', 'pr', 'pass']) {
-    withConfig({ roots: [], projects: {}, [section]: 'x' }, (env) => assert.equal(settings(env).warnings.length, 1, section));
+    for (const value of ['x', 5, [], null]) {
+      withConfig({ roots: [], projects: {}, [section]: value }, (env) =>
+        assert.deepEqual(settings(env).warnings, [`config: ${section} must be an object; using the defaults`], `${section}=${JSON.stringify(value)}`),
+      );
+    }
   }
 });
 

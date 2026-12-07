@@ -531,8 +531,10 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
       cpSync(e.path, to);
       return { ...e, path: to };
     });
-    saved = { ...verdict, evidence: copied };
-    writeJsonAtomic(join(evidenceDir, 'verdict.json'), saved);
+    const out = { ...verdict, evidence: copied };
+    writeJsonAtomic(join(evidenceDir, 'verdict.json'), out);
+    // Set only once written: a failed write must leave the run folder.
+    saved = out;
     kept = saved.verdict === 'BLOCKED';
     return kept ? { verdict: saved, evidenceDir, worktree, warnings } : { verdict: saved, evidenceDir, warnings };
   } finally {

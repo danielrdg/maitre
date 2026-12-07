@@ -388,7 +388,7 @@ Commands:
   prompt        Open the small prompt window, starting the lounge first if needed
   setup         Install the command, the login service, the app icon and the GNOME shortcut, and offer the Claude Code plugin (--uninstall undoes it)
   room open     Open a room in its own herdr tab (a git worktree with --project, else a scratch dir)
-  room send     Send a message to a running room without waiting for its turn
+  room send     Send a message to a running room without waiting for its turn (exit 3 not confirmed, may sit typed in its input; 4 busy room took it, not confirmed)
   room list     List rooms with their herdr status and lounge state
   room close    Write a room's minutes, exit it and close its tab (its directory is kept)
   room wake     Bring back a parked room (or one whose Claude died) by resuming its session in a new tab
@@ -496,6 +496,7 @@ async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-sen
     console.log(describeDelivery(room, sent));
     // A script (or a room sending to another) must not take a request that may sit unsent for delivered.
     if (sent.result === 'unsent') process.exitCode = 3;
+    if (sent.result === 'unconfirmed') process.exitCode = 4;
   } else if (args.cmd === 'room-wake') {
     for (const line of (await wakeRoom(args.room)).lines) console.log(line);
   } else if (args.cmd === 'room-list') {

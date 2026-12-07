@@ -11,7 +11,9 @@ import type { HookLine } from '../src/events.js';
 import { HELP, parseArgs, runHistoryImport } from '../src/cli.js';
 import { loungeFile } from '../src/lounge-file.js';
 import { roomDir } from '../src/paths.js';
+import { openRoom } from '../src/room-open.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
+import { herdrSandbox } from './herdr-sandbox.js';
 import { CLAUDE_EXE, writeEntry } from './outside-fixtures.js';
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
@@ -881,5 +883,23 @@ test('maitre pass status: a broken config.json is reported without a stack trace
     assert.doesNotMatch(r.stdout, /\nfake/);
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('room send to a busy room that ends unconfirmed exits 4, and the help says so', async () => {
+  const sb = herdrSandbox();
+  try {
+    await openRoom({ name: 'x', model: 'sonnet', taskType: 'change', brief: 'x' }, process.env, { trustTimeoutMs: 120_000, pollMs: 10 });
+    const s = sb.state();
+    s.panes['w1:p1']!.agent = 'working';
+    sb.setState(s);
+    const r = spawnSync(process.execPath, [MAITRE, 'room', 'send', 'x', 'later'], {
+      env: { ...sb.env, FAKE_HERDR_PROMPT_HOOK: '0', MAITRE_SEND_CONFIRM_MS: '300' },
+      encoding: 'utf8',
+    });
+    assert.equal(r.status, 4, r.stderr);
+    assert.match(HELP, /room send .*exit 3 .*4 /);
+  } finally {
+    sb.restore();
   }
 });

@@ -292,6 +292,7 @@ const LOOKAHEAD = 0.1;
 const LEAD_IN = 0.06;
 const STALE = 0.02;
 const OFF = 0.0001;
+const STORE_KEY = 'maitre.music';
 const mtof = m => 440 * 2 ** ((m - 69) / 12);
 // Bus level per style, so changing floors doesn't jump in loudness: levelled on an offline render.
 const GAIN = { lounge: 1.6, house: 0.57, jazz: 1.65, exotica: 1.8, citypop: 0.75, bossa: 1.35 };
@@ -315,10 +316,11 @@ const defaultTimers = {
 };
 
 export class MusicController {
-  constructor(makeCtx, { rng = Math.random, timers = defaultTimers } = {}) {
+  constructor(makeCtx, { rng = Math.random, timers = defaultTimers, storage = null } = {}) {
     this.makeCtx = makeCtx;
     this.rng = rng;
     this.timers = timers;
+    this.storage = storage;
     this.ac = null;
     this.master = null;
     this.noiseBuf = null;
@@ -332,6 +334,19 @@ export class MusicController {
     this._hidden = false;
     // Where a style stood when the page was hidden: { style, song, bar, beats }.
     this._paused = null;
+    this._restore();
+  }
+
+  _restore() {
+    let saved;
+    try { saved = JSON.parse(this.storage?.getItem(STORE_KEY)); } catch { return; }
+    const { style, volume, picked } = saved ?? {};
+    if (known(style)) { this._style = style; this._picked = picked === true; }
+    if (typeof volume === 'number' && volume >= 0 && volume <= 1) this._volume = volume;
+  }
+
+  _save() {
+    try { this.storage?.setItem(STORE_KEY, JSON.stringify({ style: this._style, volume: this._volume, picked: this._picked })); } catch { /* full or blocked: the choice lasts this visit */ }
   }
 
   get style() { return this._style; }
@@ -366,7 +381,7 @@ export class MusicController {
   }
 
   _startTimer() {
-    if (this.timer !== null || this._hidden) return;
+    if (this.timer !== null || this._hidden || this.ac?.state !== 'running') return;
     this.timer = this.timers.setInterval(() => this.tick(), TICK_MS);
     this.timer?.unref?.();
   }
@@ -388,11 +403,13 @@ export class MusicController {
     const next = known(style) ? style : 'off';
     this._picked = next !== 'off' && next !== this._default;
     this.setStyle(next);
+    this._save();
   }
 
   setVolume(v) {
     this._volume = Math.max(0, Math.min(1, Number(v) || 0));
     if (this.master) this.master.gain.setTargetAtTime(this._volume, this.ac.currentTime, 0.05);
+    this._save();
   }
 
   // Call from every user gesture: creates or resumes the context.
@@ -403,10 +420,19 @@ export class MusicController {
       this.master = this.ac.createGain();
       this.master.gain.value = this._volume;
       this.master.connect(this.ac.destination);
+      // addEventListener, not onstatechange: the context is shared with the sound effects.
+      this.ac.addEventListener?.('statechange', () => this._syncTimer());
     }
     if (this.ac.state !== 'running') {
       try { Promise.resolve(this.ac.resume()).catch(() => {}); } catch { /* stays suspended */ }
     }
+    this._syncTimer();
+  }
+
+  // The scheduler runs only while there is music to play on a running context.
+  _syncTimer() {
+    if (this._style !== 'off' && this.ac.state === 'running') this._startTimer();
+    else this._stopTimer();
   }
 
   // Beats since the current style started, on the audio clock; null when silent. Each song keeps its own tempo.

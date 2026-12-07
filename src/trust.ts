@@ -83,7 +83,8 @@ export async function handleTrust(
         sent = true;
       }
     }
-    if (Date.now() >= deadline && (!sent || checkedAfterSend)) return sent || hasAgent ? 'unresolved' : 'no-agent';
+    // One missed poll at the deadline gets one more look, so the debounce above can decide.
+    if (Date.now() >= deadline && (sent ? checkedAfterSend : missing !== 1)) return sent || hasAgent ? 'unresolved' : 'no-agent';
     await new Promise((r) => setTimeout(r, pollMs));
   }
 }

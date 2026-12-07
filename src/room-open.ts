@@ -174,6 +174,8 @@ export async function openRoom(
   }
   if (!MODEL.test(opts.model)) throw new Error(`invalid model ${JSON.stringify(opts.model)}`);
   if (Buffer.byteLength(opts.brief) > MAX_BRIEF_BYTES) throw new Error(`the brief is too long (at most ${MAX_BRIEF_BYTES} bytes)`);
+  // It could never reach Claude as an argument, and the open would only fail after the trust wait.
+  if (opts.brief.includes('\0')) throw new Error('the brief contains a NUL byte');
   const project = opts.project === undefined ? undefined : findProject(opts.project, env);
 
   if (isClosing(room, env)) throw new Error(`${room} is closing`);

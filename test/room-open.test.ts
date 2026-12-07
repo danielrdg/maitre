@@ -1165,3 +1165,10 @@ test('a close that dies after its tab closed leaves a pid-0 marker, and the next
   assert.equal(readRoom('x')!.closedBy, 'user');
   assert.equal(existsSync(closingFile('x')), false);
 });
+
+test('a brief with a NUL byte is refused before anything is created', async () => {
+  await assert.rejects(openScratch('x', 'do\0it'), /the brief contains a NUL byte/);
+  assert.deepEqual(sb.calls(), []);
+  assert.equal(existsSync(join(sb.home, 'scratch')), false);
+  assert.equal(readRoom('x'), undefined);
+});

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { cleanEnv } from '../src/env.js';
 import type { HookLine } from '../src/events.js';
 import { LiveRooms, liveRoutes } from '../src/live-api.js';
-import { claimLounge, loungeFile, loungeToken, readLoungeInfo } from '../src/lounge-file.js';
+import { claimLounge, loungeFile, readLoungeInfo } from '../src/lounge-file.js';
 import { startLoungeServer, type LoungeServer } from '../src/lounge-server.js';
 import { defaultScanDeps, procReader, scanOutside, type ScanDeps } from '../src/outside.js';
 import type { RoomState } from '../src/room-state.js';
@@ -175,18 +175,17 @@ async function startRig(): Promise<Rig> {
     writeFileSync(join(index, 'index.html'), '<!doctype html><title>x</title>');
     const hits: string[] = [];
     // The hook reads the token from lounge.json, so the server must hold that one.
-    const token = loungeToken(env);
     server = await startLoungeServer({
       root: index,
       port: 0,
-      token,
+      token: (port) => claimLounge(port, env),
       routes: (req, res, url, auth) => {
         if (url.pathname === '/api/hook') hits.push(`${req.method} ${url.pathname}`);
         return hook(req, res, url, auth) || live(req, res, url, auth);
       },
     });
-    claimLounge(server.port, env);
     // The pointer and lounge.json must be the temp ones, never the owner's.
+    const token = readLoungeInfo(env)!.token;
     assert.ok(loungeFile(env).startsWith(`${root}/`), 'lounge.json is under the temp MAITRE_HOME');
     assert.equal(readLoungeInfo(env)?.port, server.port);
     assert.ok(runtimeFile(env).startsWith(`${root}/`), 'runtime.json is under the temp XDG_CONFIG_HOME');

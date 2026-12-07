@@ -1,6 +1,7 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -10,7 +11,6 @@ import {
   claimLounge,
   liveLounge,
   loungeFile,
-  loungeToken,
   probeLounge,
   readLoungeInfo,
   releaseLounge,
@@ -55,6 +55,14 @@ async function fakeServer(handler: (req: IncomingMessage, res: ServerResponse) =
   };
 }
 
+// Answers the ping as the lounge does: with a proof when the request carries a nonce.
+function ping(req: IncomingMessage, res: ServerResponse, pid = PID): void {
+  const nonce = new URL(req.url ?? '/', 'http://x').searchParams.get('nonce');
+  const proof = createHmac('sha256', TOKEN).update(`${req.socket.localPort}:${nonce}`).digest('hex');
+  res.writeHead(200, { 'content-type': 'application/json' });
+  res.end(JSON.stringify({ app: 'maitre', pid, proof }));
+}
+
 function assertNoToken(seen: IncomingMessage[]): void {
   assert.ok(seen.length > 0, 'the probe reached the server');
   for (const req of seen) {
@@ -62,16 +70,6 @@ function assertNoToken(seen: IncomingMessage[]): void {
     for (const v of Object.values(req.headers)) assert.ok(!String(v).includes(TOKEN), 'token in a header');
   }
 }
-
-test('loungeToken persists one token in a 0600 file and returns it again', () => {
-  const env = home();
-  const first = loungeToken(env);
-  assert.match(first, /^[0-9a-f]{64}$/);
-  assert.equal(loungeToken(env), first);
-  assert.equal(statSync(loungeFile(env)).mode & 0o777, 0o600);
-  assert.deepEqual(JSON.parse(readFileSync(loungeFile(env), 'utf8')), { port: 0, token: first, pid: process.pid });
-  assert.equal(loungeFile(env), join(env.MAITRE_HOME!, 'lounge.json'));
-});
 
 test('readLoungeInfo is undefined for a missing, corrupt or malformed file', () => {
   const env = home();
@@ -92,27 +90,41 @@ test('readLoungeInfo is undefined for a missing, corrupt or malformed file', () 
   assert.deepEqual(readLoungeInfo(env), { port: 8737, token: TOKEN, pid: 42 });
 });
 
-test('loungeToken replaces a corrupt file with a new token', () => {
+test('claimLounge makes one token in a 0600 file, and replaces a corrupt file', () => {
   const env = home();
+  const first = claimLounge(8737, env);
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.deepEqual(readLoungeInfo(env), { port: 8737, token: first, pid: process.pid });
+  assert.equal(statSync(loungeFile(env)).mode & 0o777, 0o600);
+  assert.equal(loungeFile(env), join(env.MAITRE_HOME!, 'lounge.json'));
   writeFileSync(loungeFile(env), '{ not json');
-  const t = loungeToken(env);
-  assert.match(t, /^[0-9a-f]{64}$/);
-  assert.equal(readLoungeInfo(env)?.token, t);
+  const second = claimLounge(8737, env);
+  assert.notEqual(second, first);
+  assert.equal(readLoungeInfo(env)?.token, second);
 });
 
-test('claimLounge keeps the token, records the port and our pid; releaseLounge keeps the token with pid 0', async () => {
+test('claimLounge keeps the token on the same port; releaseLounge keeps the token with pid 0', async () => {
   const env = home();
-  writeFileSync(loungeFile(env), JSON.stringify({ port: 9999, token: TOKEN, pid: deadPid() }));
-  claimLounge(8740, env);
+  writeFileSync(loungeFile(env), JSON.stringify({ port: 8740, token: TOKEN, pid: deadPid() }));
+  assert.equal(claimLounge(8740, env), TOKEN);
   assert.deepEqual(readLoungeInfo(env), { port: 8740, token: TOKEN, pid: process.pid });
-  assert.equal(statSync(loungeFile(env)).mode & 0o777, 0o600);
   releaseLounge(env);
   assert.deepEqual(readLoungeInfo(env), { port: 8740, token: TOKEN, pid: 0 });
   assert.equal(statSync(loungeFile(env)).mode & 0o777, 0o600);
   assert.equal(await liveLounge(env), undefined);
-  assert.equal(loungeToken(env), TOKEN);
   releaseLounge(env);
   assert.deepEqual(readLoungeInfo(env), { port: 8740, token: TOKEN, pid: 0 });
+});
+
+test('claimLounge rotates the token when the recorded port changes, and keeps one never bound to a port', () => {
+  const env = home();
+  writeFileSync(loungeFile(env), JSON.stringify({ port: 8737, token: TOKEN, pid: 0 }));
+  const rotated = claimLounge(8738, env);
+  assert.match(rotated, /^[0-9a-f]{64}$/);
+  assert.notEqual(rotated, TOKEN);
+  assert.deepEqual(readLoungeInfo(env), { port: 8738, token: rotated, pid: process.pid });
+  writeFileSync(loungeFile(env), JSON.stringify({ port: 0, token: TOKEN, pid: 0 }));
+  assert.equal(claimLounge(8738, env), TOKEN);
 });
 
 test('releaseLounge keeps a file whose pid is not ours', () => {
@@ -123,14 +135,11 @@ test('releaseLounge keeps a file whose pid is not ours', () => {
   assert.deepEqual(readLoungeInfo(env), other);
 });
 
-test('probeLounge is true for a maitre ping with the recorded pid', async () => {
-  const s = await fakeServer((_req, res) => {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ app: 'maitre', pid: PID }));
-  });
+test('probeLounge is true for a maitre ping with the recorded pid and a proof for its port', async () => {
+  const s = await fakeServer((req, res) => ping(req, res));
   try {
     assert.equal(await probeLounge({ port: s.port, token: TOKEN, pid: PID }), true);
-    assert.equal(s.seen[0]?.url, '/api/ping');
+    assert.match(s.seen[0]?.url ?? '', /^\/api\/ping\?nonce=[0-9a-f]{32}$/);
     assert.equal(s.seen[0]?.headers.host, `127.0.0.1:${s.port}`);
     assertNoToken(s.seen);
   } finally {
@@ -172,6 +181,31 @@ test('probeLounge is false for a non-JSON or foreign answer', async () => {
     });
     try {
       assert.equal(await probeLounge({ port: s.port, token: TOKEN, pid: PID }), false, body);
+    } finally {
+      await s.close();
+    }
+  }
+});
+
+test('probeLounge is false for the right app and pid without a proof for this nonce and port, and sends no token', async () => {
+  const hmac = (token: string, input: string) => createHmac('sha256', token).update(input).digest('hex');
+  const proofs: [string, (port: number, nonce: string) => unknown][] = [
+    ['none', () => undefined],
+    ['not a string', () => 1],
+    ['short', () => 'ab'],
+    ['another token', (port, n) => hmac('cd'.repeat(32), `${port}:${n}`)],
+    ['another nonce', (port) => hmac(TOKEN, `${port}:${'0'.repeat(32)}`)],
+    ['another port', (port, n) => hmac(TOKEN, `${port + 1}:${n}`)],
+  ];
+  for (const [name, proof] of proofs) {
+    const s = await fakeServer((req, res) => {
+      const nonce = new URL(req.url ?? '/', 'http://x').searchParams.get('nonce') ?? '';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ app: 'maitre', pid: PID, proof: proof(req.socket.localPort!, nonce) }));
+    });
+    try {
+      assert.equal(await probeLounge({ port: s.port, token: TOKEN, pid: PID }), false, name);
+      assertNoToken(s.seen);
     } finally {
       await s.close();
     }
@@ -250,10 +284,7 @@ test('probeLounge never contacts the port of a dead pid or of another user\'s pr
 test('liveLounge returns the file only when its lounge answers the ping', async () => {
   const env = home();
   assert.equal(await liveLounge(env), undefined);
-  const s = await fakeServer((_req, res) => {
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ app: 'maitre', pid: PID }));
-  });
+  const s = await fakeServer((req, res) => ping(req, res));
   try {
     const info: LoungeInfo = { port: s.port, token: TOKEN, pid: PID };
     writeFileSync(loungeFile(env), JSON.stringify(info));

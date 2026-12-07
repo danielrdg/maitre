@@ -253,12 +253,12 @@ test('GET /api/ping answers without a token, still behind the Host check', async
   }
 });
 
-test('GET /api/ping with a nonce answers HMAC-SHA256(token, nonce); a malformed nonce gets no proof', async () => {
+test('GET /api/ping with a nonce answers HMAC-SHA256(token, port:nonce); a malformed nonce gets no proof', async () => {
   const s = await startLoungeServer({ root: await fixture(), port: 0, token: TOKEN });
   try {
     const nonce = '0123456789abcdef'.repeat(2);
     const ok = JSON.parse((await send(s.port, `/api/ping?nonce=${nonce}`)).body);
-    assert.deepEqual(ok, { app: 'maitre', pid: process.pid, proof: createHmac('sha256', TOKEN).update(nonce).digest('hex') });
+    assert.deepEqual(ok, { app: 'maitre', pid: process.pid, proof: createHmac('sha256', TOKEN).update(`${s.port}:${nonce}`).digest('hex') });
     for (const bad of ['', 'abc', nonce.toUpperCase(), `${nonce}0`, 'g'.repeat(32)]) {
       assert.deepEqual(JSON.parse((await send(s.port, `/api/ping?nonce=${bad}`)).body), { app: 'maitre', pid: process.pid }, bad);
     }
@@ -339,6 +339,42 @@ test('a ticket on an API path is accepted once and sets the cookie there too', a
     assert.deepEqual(first.headers['set-cookie'], [`maitre_key_${s.port}=${TOKEN}; HttpOnly; SameSite=Strict; Path=/`]);
     assert.deepEqual(seen, ['ticket']);
     assert.equal((await send(s.port, `/api/state?ticket=${t}`)).status, 403);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a ticket is not consumed when another credential already authenticated the request', async () => {
+  const tickets = new TicketStore();
+  const s = await startLoungeServer({ root: await fixture(), port: 0, token: TOKEN, tickets });
+  try {
+    const others: [string, string, Record<string, string>][] = [
+      ['header', '', { 'x-maitre-token': TOKEN }],
+      ['key', `&key=${TOKEN}`, {}],
+      ['cookie', '', { cookie: `maitre_key_${s.port}=${TOKEN}` }],
+    ];
+    for (const [name, query, headers] of others) {
+      const t = tickets.issue();
+      assert.equal((await send(s.port, `/?ticket=${t}${query}`, { headers })).status, 200, name);
+      assert.equal((await send(s.port, `/?ticket=${t}`)).status, 200, `${name}: the ticket is still unused`);
+    }
+    // A stale cookie authenticates nothing, so the ticket is used and replaces it.
+    const t = tickets.issue();
+    const stale = await send(s.port, `/?ticket=${t}`, { headers: { cookie: `maitre_key_${s.port}=old` } });
+    assert.deepEqual(stale.headers['set-cookie'], [`maitre_key_${s.port}=${TOKEN}; HttpOnly; SameSite=Strict; Path=/`]);
+    assert.equal((await send(s.port, `/?ticket=${t}`)).status, 403);
+  } finally {
+    await s.close();
+  }
+});
+
+test('a token given as a function is asked once with the bound port', async () => {
+  const asked: number[] = [];
+  const s = await startLoungeServer({ root: await fixture(), port: 0, token: (port) => (asked.push(port), TOKEN) });
+  try {
+    assert.deepEqual(asked, [s.port]);
+    assert.equal(s.url, `http://127.0.0.1:${s.port}/?key=${TOKEN}`);
+    assert.equal((await send(s.port, '/', { headers: { 'x-maitre-token': TOKEN } })).status, 200);
   } finally {
     await s.close();
   }

@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -225,9 +226,11 @@ let loungeInfo: { port: number; token: string; pid: number };
 beforeEach(async () => {
   sb = herdrSandbox();
   server = createServer((req, res) => {
-    if (req.url === '/api/ping') {
+    const url = new URL(req.url ?? '/', 'http://x');
+    if (url.pathname === '/api/ping') {
+      const proof = createHmac('sha256', KEY).update(`${req.socket.localPort}:${url.searchParams.get('nonce')}`).digest('hex');
       res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ app: 'maitre', pid: process.pid }));
+      res.end(JSON.stringify({ app: 'maitre', pid: process.pid, proof }));
     } else if (req.url === '/api/ticket' && req.method === 'POST' && req.headers['x-maitre-token'] === KEY) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ ticket: TICKET }));

@@ -10,7 +10,7 @@ import { LiveRooms, forTicks, liveRoutes } from './live-api.js';
 import { startTicks, type Ticks } from './lounge-ticks.js';
 import { blockNotifier, type BlockNotifier } from './notify.js';
 import { ReceptionQueue, receptionRoutes } from './lounge-reception.js';
-import { claimLounge, liveLounge, loungeToken, releaseLounge } from './lounge-file.js';
+import { claimLounge, liveLounge, releaseLounge } from './lounge-file.js';
 import { startLoungeServer, TicketStore } from './lounge-server.js';
 import { ensureLounge, hasDisplay, notifyDesktop, openWindow, ticketUrl, uiLang } from './open-app.js';
 import { configPath, loadConfig, passSettings, saveConfig, settings } from './config.js';
@@ -773,7 +773,7 @@ export async function main(argv: string[]): Promise<void> {
       return;
     }
   }
-  const token = live ? loungeToken() : randomBytes(32).toString('hex');
+  const token = live ? (port: number) => claimLounge(port) : randomBytes(32).toString('hex');
   const rooms = live ? new LiveRooms() : undefined;
   const tickets = new TicketStore();
   const reception = rooms && receptionRoutes({ queue: new ReceptionQueue(), env: process.env, floorsChanged: () => rooms.refresh() });
@@ -804,7 +804,6 @@ export async function main(argv: string[]): Promise<void> {
   } catch (err) {
     return startFailed((err as Error).message);
   }
-  if (live) claimLounge(server.port);
   const tail = rooms && new EventTail(join(maitreHome(), 'state'), (line) => rooms.apply(line));
   // The first scan is synchronous: existing rooms are replayed before the URL is printed.
   tail?.start();

@@ -113,7 +113,7 @@ test('wake resumes a parked room: one tab in its folder, the new herdr ids writt
 
   assert.deepEqual(w, { resumed: true, lines: ['woke a: resumed its session'], needsYou: false });
   assert.deepEqual(creates().slice(before), [
-    ['workspace', 'create', '--cwd', rec.dir, '--label', 'proj / a', '--env', 'MAITRE_ROOM=a', '--env', `MAITRE_HOME=${sb.home}`, '--no-focus'],
+    ['workspace', 'create', '--cwd', rec.dir, '--label', 'proj / a', '--env', 'MAITRE_ROOM=a', '--env', `MAITRE_HOME=${sb.home}`, '--env', 'MAITRE_HERDR_SESSION=maitre-test', '--no-focus'],
   ]);
   const now = readRoom('a')!;
   assert.equal(now.seat, undefined);

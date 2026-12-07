@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cleanEnv } from '../src/env.js';
 
-const MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT'];
+const MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT', 'CLAUDE_EFFORT', 'CLAUDE_PID', 'CLAUDE_AGENT_SDK_X'];
 const USER_CONFIG = {
   ANTHROPIC_API_KEY: 'k',
   ANTHROPIC_BASE_URL: 'https://gateway.example',
@@ -15,7 +15,7 @@ const USER_CONFIG = {
   CLAUDE_CODE_SKIP_VERTEX_AUTH: '1',
 };
 
-test('cleanEnv drops only the Claude Code session markers and keeps auth and user config', () => {
+test('cleanEnv drops every CLAUDE* name but the user config, and keeps auth and user config', () => {
   const input: NodeJS.ProcessEnv = { PATH: '/usr/bin', SSH_AUTH_SOCK: '/run/ssh', ...USER_CONFIG };
   for (const k of MARKERS) input[k] = 'outer';
   const out = cleanEnv(input);

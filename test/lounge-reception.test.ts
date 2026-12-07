@@ -605,7 +605,8 @@ function displayless(): NodeJS.ProcessEnv {
 
 test('terminal: an unknown, invalid or stopped room is refused before anything is focused or spawned', async () => {
   const spawned: Spawned[] = [];
-  const port = await start({ env: { ...process.env, DISPLAY: ':0' }, spawned });
+  const env: NodeJS.ProcessEnv = { ...process.env, DISPLAY: ':0' };
+  const port = await start({ env, spawned });
   const unknown = await call(port, '/api/rooms/ghost/terminal');
   assert.equal(unknown.status, 409);
   assert.deepEqual(unknown.json, { kind: 'error', message: 'ghost is not running' });
@@ -625,9 +626,9 @@ test('terminal: an unknown, invalid or stopped room is refused before anything i
   assert.equal(stopped.status, 409);
   assert.deepEqual(stopped.json, { kind: 'error', message: 'gone is not running' });
   await openRoom({ name: 'down', model: 'sonnet', taskType: 'simple', brief: 'x' }, process.env, FAST);
-  process.env.FAKE_HERDR_FAIL_workspace_list = 'server_not_running';
+  env.FAKE_HERDR_FAIL_workspace_list = 'server_not_running';
   const down = await call(port, '/api/rooms/down/terminal');
-  delete process.env.FAKE_HERDR_FAIL_workspace_list;
+  delete env.FAKE_HERDR_FAIL_workspace_list;
   assert.equal(down.status, 409);
   assert.deepEqual(down.json, { kind: 'error', message: 'down is not running' });
   assert.deepEqual(spawned, []);

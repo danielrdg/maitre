@@ -344,7 +344,7 @@ async function terminal(res: ServerResponse, room: string, env: NodeJS.ProcessEn
   if (rec?.herdr === undefined) return notRunning();
   let workspaces: { id: string; label: string }[];
   try {
-    workspaces = await listWorkspaces();
+    workspaces = await listWorkspaces(env);
     if ((await probeRoom(rec, workspaces, env)) === 'not running') return notRunning();
   } catch (err) {
     // No herdr server (after a reboot, say) means no room runs.
@@ -357,7 +357,7 @@ async function terminal(res: ServerResponse, room: string, env: NodeJS.ProcessEn
   if (denv === undefined) return fail(res, 503, NO_DISPLAY);
   const cmd = terminalCommand(denv);
   if (cmd === undefined) return fail(res, 503, NO_TERMINAL);
-  await focusWorkspace(ws.id);
+  await focusWorkspace(ws.id, env);
   await spawnTerminal(cmd, cleanEnv(denv));
   send(res, 200, { kind: 'ok' });
 }

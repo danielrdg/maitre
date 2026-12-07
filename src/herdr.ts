@@ -65,7 +65,7 @@ function rawHerdr(args: string[], env: NodeJS.ProcessEnv = process.env, timeoutM
   const argv = ['--session', herdrSession(env), ...args];
   return new Promise((resolve, reject) => {
     try {
-      execFile('herdr', argv, { env, maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
+      execFile('herdr', argv, { env: cleanEnv(env), maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, killSignal: 'SIGKILL' }, (err, stdout, stderr) => {
         if (err && typeof err.code !== 'number') {
           reject(execFailed(args, argv, err, timeoutMs > 0 ? timeoutMs : undefined));
           return;
@@ -286,8 +286,8 @@ export async function closeWorkspace(workspaceId: string): Promise<void> {
   await herdr(['workspace', 'close', workspaceId]);
 }
 
-export async function focusWorkspace(workspaceId: string): Promise<void> {
-  await herdr(['workspace', 'focus', workspaceId]);
+export async function focusWorkspace(workspaceId: string, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  await herdr(['workspace', 'focus', workspaceId], env);
 }
 
 // What herdr names a pane and a session; a leading dash would be read as an option.
@@ -322,8 +322,8 @@ export async function listPanes(workspaceId: string): Promise<string[]> {
   return list.map((p) => String(p.pane_id));
 }
 
-export async function listWorkspaces(): Promise<{ id: string; label: string }[]> {
-  const json = await herdr(['workspace', 'list']);
+export async function listWorkspaces(env: NodeJS.ProcessEnv = process.env): Promise<{ id: string; label: string }[]> {
+  const json = await herdr(['workspace', 'list'], env);
   const list: any[] = json?.result?.workspaces ?? [];
   return list.map((w) => ({ id: String(w.workspace_id), label: String(w.label ?? '') }));
 }

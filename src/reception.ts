@@ -99,7 +99,7 @@ export function runReception(env: NodeJS.ProcessEnv = process.env): Promise<numb
 }
 
 export function attach(env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  return runForeground('herdr', ['--session', herdrSession(env)], { env });
+  return runForeground('herdr', ['--session', herdrSession(env)], { env: cleanEnv(env) });
 }
 
 const tabsFile = (env: NodeJS.ProcessEnv) => join(maitreHome(env), 'reception', 'tabs.json');

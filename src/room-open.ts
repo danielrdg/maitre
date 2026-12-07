@@ -238,7 +238,7 @@ export async function openRoom(
 }
 
 export function createRoomTab(rec: { room: string; project?: string; dir: string }, env: NodeJS.ProcessEnv): Promise<{ workspaceId: string; paneId: string }> {
-  return createLabeledWorkspace({ cwd: rec.dir, label: roomLabel(rec), env: { MAITRE_ROOM: rec.room, MAITRE_HOME: maitreHome(env) } });
+  return createLabeledWorkspace({ cwd: rec.dir, label: roomLabel(rec), env: { MAITRE_ROOM: rec.room, MAITRE_HOME: maitreHome(env), MAITRE_HERDR_SESSION: herdrSession(env) } });
 }
 
 // Runs a fresh Claude (one with a brief) in the room's new tab and waits for it like an open does.

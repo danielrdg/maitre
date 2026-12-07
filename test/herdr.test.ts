@@ -14,6 +14,7 @@ import {
   HerdrError,
   ensureServer,
   focusPaneTab,
+  focusWorkspace,
   herdrSession,
   listWorkspaces,
   paneProcess,
@@ -279,6 +280,20 @@ test('focusPaneTab hands herdr no inherited HERDR_* variable, and keeps the rest
   assert.ok(!/^HERDR_/m.test(env), env);
   assert.match(env, /^MAITRE_HERDR_SESSION=other$/m);
   assert.match(env, /^PATH=/m);
+});
+
+test('a herdr call hands herdr the cleaned injected env, not the process env', async () => {
+  const seen = join(dir, 'env.out');
+  const bin = join(dir, 'bin', 'herdr');
+  writeFileSync(bin, `#!/bin/sh\nenv > "${seen}"\necho "$@" >> "${log}.args"\necho '{"result":{"workspaces":[]}}'\n`);
+  chmodSync(bin, 0o755);
+  const env = { PATH: process.env.PATH, MAITRE_HERDR_SESSION: 'injected', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_EFFORT: 'high', CLAUDE_CONFIG_DIR: '/cfg' };
+  for (const call of [() => listWorkspaces(env), () => focusWorkspace('w1', env)]) {
+    await call();
+    assert.deepEqual(readFileSync(seen, 'utf8').match(/^CLAUDE\w*/gm), ['CLAUDE_CONFIG_DIR']);
+    assert.match(readFileSync(seen, 'utf8'), /^MAITRE_HERDR_SESSION=injected$/m);
+  }
+  assert.equal(readFileSync(`${log}.args`, 'utf8'), '--session injected workspace list\n--session injected workspace focus w1\n');
 });
 
 test('focusPaneTab: a missing pane keeps herdr’s code, a reply without a tab is bad_response, and an id that looks like an option never reaches herdr', async () => {

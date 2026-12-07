@@ -640,17 +640,22 @@ test('a gate waiting on soft facts rings once after pass.gateWaitMinutes and kee
   const w = world();
   try {
     w.setGate({ ok: false, failures: [{ fact: 'checks', reason: 'ci running', hard: false }] });
-    const t = passTicker(w.deps);
+    const lines: string[] = [];
+    const t = passTicker({ ...w.deps, log: (l) => lines.push(l) });
     await t.tick(w.env);
     w.runs[0]!.resolve('PASS');
     await t.settled();
     await t.tick(w.env);
     w.advance(61 * 60_000);
+    w.setGate({ ok: false, failures: [{ fact: 'checks', reason: 'no checks ran', hard: false }, { fact: 'threads', reason: '1 unresolved\nreview thread(s)', hard: false }] });
     await t.tick(w.env);
+    // Other facts at the same SHA do not ring again.
+    w.setGate({ ok: false, failures: [{ fact: 'draft', reason: 'draft', hard: false }] });
     await t.tick(w.env);
     assert.equal(w.job().state, 'verifying');
     assert.equal(w.rung.length, 1);
-    assert.match(w.rung[0]!, /waiting/);
+    assert.match(w.rung[0]!, /the gate is still waiting after 60 minutes: checks: no checks ran; threads: 1 unresolved\?review thread\(s\)$/);
+    assert.deepEqual(lines.filter((l) => l.includes('still waiting')), [`maitre: ${w.rung[0]}`]);
   } finally {
     w.cleanup();
   }

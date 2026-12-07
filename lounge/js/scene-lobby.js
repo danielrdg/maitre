@@ -3,7 +3,8 @@ import { W, H } from './scene-static.js';
 import { THEMES, lantern, stringLightsOn } from './themes.js';
 import { peopleItems, furnitureItem, liftDoors, vignette, glowOn } from './scene.js';
 import { stars, moon, skyline, lattice, windowBack } from './scene-facade.js';
-import { drawParticles } from './particles.js';
+import { drawParticles, emitCurl } from './particles.js';
+import { shade, neonGlow } from './ambient.js';
 import { LOBBY } from './places.js';
 import { mulberry32 } from './rng.js';
 
@@ -85,6 +86,7 @@ export function drawLobby(ctx, bg, s) {
   hit.push({ kind: 'view', view: 'facade', x: 112, y: 58, w: 34, h: 48 });
   const up = agents.filter(a => a.place === 'terrace'), down = agents.filter(a => a.place !== 'terrace');
   const terrace = peopleItems(ctx, world, t, up, [], hit);
+  world.emitters.push(frame => emitCurl(world.particles, frame, 339, 80, world.calm));
   terrace.push({ y: 105, draw: () => { g = ctx; ashtray(338, 105, 6 + Math.min(20, up.length * 3 + Math.floor(t / 8) % 6)); } });
   terrace.sort((a, b) => a.y - b.y).forEach(it => it.draw());
   g = ctx;
@@ -122,10 +124,11 @@ export function drawLobby(ctx, bg, s) {
   items.sort((a, b) => a.y - b.y).forEach(it => it.draw());
   g = ctx;
   drawParticles(ctx, world.particles);
+  shade(ctx, world.light, W, H);
 
   g.globalCompositeOperation = 'lighter';
   [[220, 44], [470, 46], ...LIFT_LANTERNS].forEach(([x, y], i) => glow(x + 5, y + 9, 56, `rgba(255,186,90,${.26 + Math.sin(t * 6 + i) * .02})`));
-  glow(42, 176, 46, 'rgba(255,60,150,.22)'); glow(129, 170, 30, 'rgba(255,200,110,.16)'); glow(540, 22, 26, 'rgba(160,180,255,.14)');
+  if (world.ambient.neon.on) glow(42, 176, 46, neonGlow(world.light, .22)); glow(129, 170, 30, 'rgba(255,200,110,.16)'); glow(540, 22, 26, 'rgba(160,180,255,.14)');
   glow(246, 266, 38, 'rgba(255,200,110,.18)'); glow(382, 168, 40, 'rgba(255,186,90,.1)'); glow(561, 228, 34, 'rgba(255,220,150,.22)');
   if (blinkOn) agents.filter(a => calls(a) && !a.walking).forEach(a => glow(a.x, a.y - 30, 20, 'rgba(255,40,40,.38)'));
   g.globalCompositeOperation = 'source-over';

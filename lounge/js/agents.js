@@ -322,12 +322,12 @@ export function npcPose(n, t, ringUntil = 0, beat = null) {
   const pose = { la: 'down', ra: 'down', legs: 'stand', eyes: blink ? 'blink' : 'open', mouth: 'neutral', acc: null };
   let bob = 0, flip = false;
   if (n.kind === 'maitre') { pose.mouth = 'smile'; if (ringUntil > t) pose.ra = 'forward'; }
-  if (n.kind === 'barman') { pose.ra = 'forward'; pose.la = 'forward'; }
+  if (n.kind === 'barman' && n.act !== 'idle') { pose.ra = n.act === 'pour' ? 'half' : 'forward'; pose.la = 'forward'; }
   if (n.kind === 'dealer') { pose.la = 'forward'; pose.ra = (Math.floor(t * 1.6) % 2) ? 'forward' : 'half'; }
   if (n.kind === 'sax') { pose.acc = 'sax'; pose.ra = 'forward'; pose.la = 'forward'; pose.eyes = 'closed';
     bob = beat === null ? (Math.floor(t * 2) % 2 ? -1 : 0) : (beat - Math.floor(beat) < 0.5 ? -1 : 0); }
   if (n.kind === 'waiter') {
-    const f = Math.floor(t * 8) % 4; pose.legs = f === 1 ? 'walk1' : f === 3 ? 'walk2' : 'stand';
+    const f = n.still ? 0 : Math.floor(t * 8) % 4; pose.legs = f === 1 ? 'walk1' : f === 3 ? 'walk2' : 'stand';
     pose.ra = 'half'; pose.acc = 'tray'; flip = n.dir < 0; bob = f % 2 ? -1 : 0;
   }
   if (n.kind === 'bouncer') { pose.la = 'forward'; pose.ra = 'forward'; }

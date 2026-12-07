@@ -18,6 +18,11 @@ export function emitSmoke(ps, x, y, n, burst) {
   }
 }
 
+// A thin thread from an ashtray, winding as it rises. No dice: it is the same whoever is in the room.
+export function emitCurl(ps, frame, x, y, calm) {
+  if (frame % (calm ? 8 : 4) === 0) ps.parts.push({ k: 'curl', x0: x, x, y, vy: calm ? -0.08 : -0.16, life: 0, max: calm ? 240 : 150 });
+}
+
 export function emitFirework(ps) {
   const { rng } = ps;
   const x = WIN.x + 8 + rng() * 30, y = WIN.y + 14 + rng() * 60;
@@ -36,7 +41,8 @@ export function stepParticles(ps) {
     if (p.k === 'smoke' || p.k === 'ring' || p.k === 'steam') {
       p.x += p.vx + Math.sin((p.life + p.y) / 18) * 0.06; p.y += p.vy;
       if (p.y < 50) { p.vy *= 0.97; p.vx += (rng() - 0.5) * 0.04; }
-    } else if (p.k === 'note') { p.x += Math.sin(p.life / 10) * 0.3 + 0.15; p.y -= 0.35; }
+    } else if (p.k === 'curl') { p.y += p.vy; p.x = p.x0 + Math.sin(p.life / 9) * Math.min(3, p.life / 20); }
+    else if (p.k === 'note') { p.x += Math.sin(p.life / 10) * 0.3 + 0.15; p.y -= 0.35; }
     else if (p.k === 'zz') { p.x += 0.12; p.y -= 0.22; }
     else if (p.k === 'coin' || p.k === 'spark') {
       p.vy += p.k === 'coin' ? 0.12 : 0.02; p.x += p.vx; p.y += p.vy;
@@ -68,7 +74,7 @@ export function drawHaze(g, ps) {
 export function drawParticles(g, ps) {
   for (const p of ps.parts) {
     const t = p.life / p.max;
-    if (p.k === 'smoke' || p.k === 'steam') {
+    if (p.k === 'smoke' || p.k === 'steam' || p.k === 'curl') {
       const a = (t < 0.08 ? t / 0.08 : 1 - t) * (p.k === 'steam' ? 0.35 : 0.45); const sz = 1 + Math.floor(t * (p.k === 'steam' ? 2 : 4));
       g.fillStyle = `rgba(228,222,212,${a.toFixed(3)})`; g.fillRect(Math.round(p.x - sz / 2), Math.round(p.y - sz / 2), sz, sz);
     } else if (p.k === 'ring') {

@@ -112,3 +112,27 @@ function drawAccessory(P, A) {
   if (A === 'drinkHold') { P(14, 19, 2, 3, '#ff5fa2'); P(14, 19, 2, 1, '#ffd0e6'); P(16, 17, 1, 3, '#5fd39a'); P(15, 22, 1, 1, '#f2ede2'); }
   if (A === 'drinkMouth') { P(10, 8, 2, 3, '#ff5fa2'); P(10, 8, 2, 1, '#ffd0e6'); P(12, 6, 1, 3, '#5fd39a'); }
 }
+
+// The lounge cat, facing right. Not a figure: its own pixels, a quarter of a person's height.
+const CAT = {
+  sit: ['......f.f.', '......fff.', '......fefe', '......ffww', '.....cccc.', '....fffff.', '...fdffff.', 'f..ffdfff.', 'f..fffffw.', '.ffffffww.'],
+  walk1: ['..........f.f.', 'f.........fff.', 'f.........fefe', '.f........ffww', '..fdffdfcccc..', '..ffdffdfff...', '..f.f....f.f..', '..f.f....f.f..'],
+  walk2: ['..........f.f.', 'f.........fff.', 'f.........fefe', '.f........ffww', '..fdffdfcccc..', '..ffdffdfff...', '...f.f..f.f...', '...f.f..f.f...'],
+  nap: ['...fdfd.....', '..ffffff.f.f', '.fdfffffffff', '.ffffffffdfd', 'ffffffffffff', 'dddddddfff..'],
+  stretch: ['f...............', 'f...........f.f.', '.f..........fff.', '..fdf.......fefe', '..ffffd.....ffww', '..f.ffffdffccc..', '..f...ffffffff..', '..f.........ffff'],
+};
+const CAT_COLORS = { f: '#d8902a', d: '#a86418', w: '#f4e4c0', e: '#1c120c' };
+const cats = new Map();
+
+// `collar` is the floor theme's trim. The canvas has a 1 px margin for the outline.
+export function buildCat(pose, collar, flip, makeCanvas = () => document.createElement('canvas')) {
+  const key = `${pose} ${collar} ${flip}`; let c = cats.get(key); if (c) return c;
+  const rows = CAT[pose].map(r => (flip ? [...r].reverse().join('') : r));
+  c = makeCanvas(); c.width = rows[0].length + 2; c.height = rows.length + 2;
+  const x = c.getContext('2d');
+  const each = paint => rows.forEach((row, yy) => [...row].forEach((ch, xx) => { if (ch !== '.') paint(ch, xx + 1, yy + 1); }));
+  x.fillStyle = '#160c09';
+  each((ch, px, py) => { x.fillRect(px - 1, py, 3, 1); x.fillRect(px, py - 1, 1, 3); });
+  each((ch, px, py) => { x.fillStyle = ch === 'c' ? collar : CAT_COLORS[ch]; x.fillRect(px, py, 1, 1); });
+  cats.set(key, c); return c;
+}

@@ -240,7 +240,11 @@ function sessionStart(p, wenv) {
 
 function stateful(file) {
   const st = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { next: 1, workspaces: {}, panes: {} };
-  const save = () => writeFileSync(file, JSON.stringify(st));
+  // Atomic: tests read this file from a timer while a fake herdr call writes it.
+  const save = () => {
+    writeFileSync(`${file}.${process.pid}.tmp`, JSON.stringify(st));
+    renameSync(`${file}.${process.pid}.tmp`, file);
+  };
   const fail = (c, message = c) => ({ out: JSON.stringify({ error: { code: c, message } }), code: 1 });
   const injected = process.env[`FAKE_HERDR_FAIL_${key}`];
   if (injected) return fail(injected, `fake-herdr: injected ${injected}`);

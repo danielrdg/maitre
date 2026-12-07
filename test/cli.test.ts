@@ -748,3 +748,23 @@ test('maitre pass status: with no jobs it says so, then lists each project with 
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('maitre pass status: a broken config.json is reported without a stack trace, and project names are sanitized', () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-pass-status-'));
+  try {
+    const env = { PATH: process.env.PATH ?? '', MAITRE_HOME: home };
+    const run = () => spawnSync(process.execPath, [MAITRE, 'pass', 'status'], { env, encoding: 'utf8' });
+    writeFileSync(join(home, 'config.json'), '{ nope');
+    const bad = run();
+    assert.equal(bad.status, 1);
+    assert.equal(bad.stdout, 'no open pass jobs\n');
+    assert.match(bad.stderr, /^maitre: cannot read .*config\.json/);
+    assert.doesNotMatch(bad.stderr, /\n\s+at /);
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ roots: [], projects: { 'a\nfake: enabled on': { pass: {} } } }));
+    const r = run();
+    assert.equal(r.stdout.split('\n').length, 3, r.stdout);
+    assert.doesNotMatch(r.stdout, /\nfake/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

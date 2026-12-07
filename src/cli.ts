@@ -657,13 +657,18 @@ export async function main(argv: string[]): Promise<void> {
   }
   if (args.cmd === 'pass-status') {
     for (const line of formatStatus(listJobs(process.env))) console.log(line);
-    const cfg = loadConfig(process.env);
-    const { verifiers } = settings(process.env);
-    const onOff = (b: boolean) => (b ? 'on' : 'off');
-    for (const name of Object.keys(cfg.projects).sort()) {
-      if (!Object.hasOwn(cfg.projects[name] ?? {}, 'pass')) continue;
-      const { pass } = passSettings(cfg, name);
-      console.log(`${name}: enabled ${onOff(pass.enabled)}, autoMerge ${onOff(pass.autoMerge)}, verifiers ${verifiers}`);
+    try {
+      const cfg = loadConfig(process.env);
+      const { verifiers } = settings(process.env);
+      const onOff = (b: boolean) => (b ? 'on' : 'off');
+      for (const name of Object.keys(cfg.projects).sort()) {
+        if (!Object.hasOwn(cfg.projects[name] ?? {}, 'pass')) continue;
+        const { pass } = passSettings(cfg, name);
+        console.log(`${safeLine(name)}: enabled ${onOff(pass.enabled)}, autoMerge ${onOff(pass.autoMerge)}, verifiers ${verifiers}`);
+      }
+    } catch (err) {
+      console.error(`maitre: cannot read ${safeLine(configPath(process.env))}: ${safeLine((err as Error).message)}`);
+      process.exitCode = 1;
     }
     return;
   }

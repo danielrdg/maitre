@@ -221,3 +221,25 @@ test('keys sent on the last poll before the deadline are still verified', async 
   assert.equal(await handleTrust('w1:p1', dir, { timeoutMs: 0, pollMs: 10 }), 'accepted');
   assert.equal(keys().length, 1);
 });
+
+// The agent is seen, then missing on the very poll where the deadline passes.
+for (const [back, want] of [[true, 'unresolved'], [false, 'no-agent']] as const) {
+  test(`one missed poll at the deadline is looked at again: ${want}`, async (t) => {
+    seed('idle');
+    let now = 0;
+    t.mock.method(Date, 'now', () => now);
+    let n = 0;
+    const started = () => {
+      n++;
+      if (n === 1 || (n === 2 && back)) {
+        const st = sb.state();
+        st.panes['w1:p1']!.agent = n === 1 ? 'shell' : 'idle';
+        sb.setState(st);
+      }
+      if (n === 2) now = 1000;
+      return false;
+    };
+    assert.equal(await handleTrust('w1:p1', dir, { timeoutMs: 1000, pollMs: 10, started }), want);
+    assert.equal(polls(), 3);
+  });
+}

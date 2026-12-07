@@ -49,7 +49,7 @@ test('receptionSettings: Bash(maitre:*), the request hook (also the started mark
     env: { BASH_DEFAULT_TIMEOUT_MS: '300000' },
     hooks: {
       UserPromptSubmit: [{ hooks: [request] }],
-      PreToolUse: [{ hooks: [{ type: 'command', command: '"/opt/node" "/opt/m/hooks/reception-guard.mjs" || exit 2' }] }],
+      PreToolUse: [{ hooks: [{ type: 'command', command: '"/opt/node" "/opt/m/hooks/reception-guard.mjs" || exit 2', timeout: 30 }] }],
       SessionStart: [{ hooks: [request] }],
     },
   });

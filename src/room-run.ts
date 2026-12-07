@@ -1,11 +1,12 @@
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { constants } from 'node:os';
 import { delimiter, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanEnv } from './env.js';
 import { writeHookSettings } from './hook-settings.js';
 import { maitreHome, roomSlug } from './paths.js';
-import { START_EVENT } from './events.js';
+import { START_EVENT, bootId } from './events.js';
 import { appendRoomLine } from './status.js';
 
 const BIN_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin');
@@ -109,7 +110,7 @@ export function recordRoomExit(name: string, env: NodeJS.ProcessEnv, run?: strin
   }
 }
 
-export async function runRoom(name: string, extra: string[], env: NodeJS.ProcessEnv = process.env, brief?: string, run?: string): Promise<number> {
+export async function runRoom(name: string, extra: string[], env: NodeJS.ProcessEnv = process.env, brief?: string, run: string = randomUUID()): Promise<number> {
   let command: RoomCommand;
   try {
     command = buildRoomCommand(name, extra, env, brief);
@@ -118,7 +119,7 @@ export async function runRoom(name: string, extra: string[], env: NodeJS.Process
     throw err;
   }
   try {
-    appendRoomLine(roomSlug(name), START_EVENT, run !== undefined ? { run } : {}, command.env);
+    appendRoomLine(roomSlug(name), START_EVENT, { run, pid: process.pid, boot_id: bootId() }, command.env);
   } catch (err) {
     console.error(`maitre: could not record the room start: ${(err as Error).message}`);
   }

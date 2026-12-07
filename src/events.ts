@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 export const HOOK_EVENTS = [
   'SessionStart',
   'UserPromptSubmit',
@@ -28,6 +30,15 @@ export const ANSWERED_EVENT = 'MaitreAnswered';
 // mark and answered line.
 export function countsAsActivity(line: Pick<HookLine, 'event'>): boolean {
   return line.event !== 'Notification' && line.event !== UNSEEN_EVENT && line.event !== ANSWERED_EVENT && line.event !== START_EVENT;
+}
+
+// Empty where there is no /proc: boot ids are then not compared.
+export function bootId(): string {
+  try {
+    return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  } catch {
+    return '';
+  }
 }
 
 export interface HookLine {
@@ -77,6 +88,9 @@ export interface HookLine {
   folder?: string;
   // On a starting note: the session the start resumes (a wake); none for a fresh open.
   resumes?: string;
+  // On MaitreStart: the `maitre room run` process and the boot it runs in.
+  pid?: number;
+  boot_id?: string;
   // On MaitreStart and MaitreExit: the id of the `maitre room run` that started or ended (`--run`), when it was given one. On a
   // wake's starting note: the run it started, whose exit line alone ends the start.
   run?: string;

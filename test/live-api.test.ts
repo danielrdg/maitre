@@ -1769,3 +1769,83 @@ test('/api/events destroys a client that stops reading, not one still receiving 
     await d.stop();
   }
 });
+
+// A room blocked on a permission, started by a `room run` with this pid and boot id.
+function blockedRun(room: string, start: Partial<HookLine>): HookLine[] {
+  const ev = (event: string, extra: Partial<HookLine> = {}): HookLine => ({ v: 1, ts: Date.now(), room, session: 's-1', event, ...extra });
+  return [
+    ev('MaitreStart', { session: '', run: 'r1', ...start }),
+    ev('SessionStart'),
+    ev('PermissionRequest', { tool: 'Bash', input: { command: 'ls' } }),
+  ];
+}
+
+const fakeLiveness = (home: string) => new LiveRooms({ MAITRE_HOME: home }, { alive: (pid) => pid === 100, bootId: 'boot-now' });
+
+test('LiveRooms: a room whose run is dead or from another boot, with no exit line, is exited and never shown blocked', () => {
+  const rooms = fakeLiveness(tmp('maitre-live-'));
+  const lines = [
+    ...blockedRun('killed', { pid: 999, boot_id: 'boot-now' }),
+    ...blockedRun('rebooted', { pid: 100, boot_id: 'boot-before' }),
+    ...blockedRun('alive', { pid: 100, boot_id: 'boot-now' }),
+    ...blockedRun('no-boot-id', { pid: 100, boot_id: '' }),
+    ...blockedRun('old-line', {}),
+    ...blockedRun('bad-pid', { pid: -1, boot_id: 'boot-now' }),
+  ];
+  for (const l of lines) rooms.apply(l);
+  assert.deepEqual(
+    rooms.snapshot().map((r) => [r.room, r.state]),
+    [['alive', 'blocked'], ['bad-pid', 'blocked'], ['no-boot-id', 'blocked'], ['old-line', 'blocked']],
+  );
+});
+
+test('LiveRooms: a run killed while the lounge runs leaves on the next refresh', () => {
+  let alive = true;
+  const rooms = new LiveRooms({ MAITRE_HOME: tmp('maitre-live-') }, { alive: () => alive, bootId: 'b' });
+  for (const l of blockedRun('a', { pid: 100, boot_id: 'b' })) rooms.apply(l);
+  const seen: string[] = [];
+  rooms.on((r) => seen.push(r.state));
+  rooms.refresh();
+  assert.deepEqual(seen, []);
+  alive = false;
+  rooms.refresh();
+  rooms.refresh();
+  assert.deepEqual(seen, ['exit']);
+  assert.deepEqual(rooms.snapshot(), []);
+});
+
+test('LiveRooms: a room whose directory is removed leaves without a restart', () => {
+  const home = tmp('maitre-live-');
+  const rooms = new LiveRooms({ MAITRE_HOME: home });
+  const dir = roomDir('a', { MAITRE_HOME: home });
+  mkdirSync(dir, { recursive: true });
+  for (const l of blockedRun('a', {})) rooms.apply(l);
+  const seen: string[] = [];
+  rooms.on((r) => seen.push(r.state));
+  assert.equal(rooms.snapshot().length, 1);
+  rmSync(dir, { recursive: true });
+  assert.deepEqual(rooms.snapshot(), []);
+  assert.deepEqual(seen.slice(-1), ['exit']);
+  assert.equal(rooms.knowsSession('s-1'), false);
+});
+
+test("LiveRooms: a wake's starting note that lands before its run's start line is not closed with the dead run", () => {
+  const rooms = fakeLiveness(tmp('maitre-live-'));
+  // No refresh in between, as in the boot replay: the dead run is still the latest start.
+  for (const l of blockedRun('a', { pid: 999, boot_id: 'boot-now' })) rooms.apply(l);
+  const note: HookLine = { v: 1, ts: Date.now(), room: 'a', session: '', event: 'MaitreStatus', status: 'blocked', starting: true, text: 'resuming', resumes: 's-1', run: 'r2' };
+  rooms.apply(note);
+  assert.deepEqual(rooms.snapshot().map((r) => r.state), ['blocked']);
+});
+
+test('LiveRooms: an earlier run of a shared room name exiting leaves the room in place', () => {
+  const rooms = fakeLiveness(tmp('maitre-live-'));
+  const start = { pid: 100, boot_id: 'boot-now' };
+  for (const l of blockedRun('a', start)) rooms.apply(l);
+  rooms.apply({ v: 1, ts: Date.now(), room: 'a', session: '', event: 'MaitreStart', run: 'r2', ...start });
+  const seen: string[] = [];
+  rooms.on((r) => seen.push(r.state));
+  rooms.apply({ v: 1, ts: Date.now(), room: 'a', session: '', event: 'MaitreExit', run: 'r1' });
+  assert.equal(rooms.snapshot().length, 1);
+  assert.ok(!seen.includes('exit'));
+});

@@ -16,6 +16,7 @@ export interface GateResult { ok: boolean; failures: GateFailure[] }
 
 // What Claude Code loads from a checkout (settings, skills, memory files, project MCP servers): the verifier
 // runs in the worktree it judges, so a PR must not merge itself past a changed judge.
+// The list is the files Claude Code loads from a checkout (see docs/design.md §6.13).
 export const ALWAYS_HOLD: readonly string[] = ['**/.claude/**', '**/CLAUDE.md', '**/CLAUDE.local.md', '**/AGENTS.md', '.mcp.json'];
 
 const PASSING = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];

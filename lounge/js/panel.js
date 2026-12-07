@@ -156,11 +156,27 @@ function sessionBlock(b, lang, outside, hasSession) {
   };
 }
 
+// A start on an earlier day is dated: the hour alone would point at today.
+function startedText(at, lang, now) {
+  const d = new Date(at);
+  const time = d.toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return d.toDateString() === new Date(now).toDateString() ? time : `${d.toLocaleDateString(lang, { day: '2-digit', month: '2-digit' })} ${time}`;
+}
+
+// The app has no link to a session: the note says how to find it in the sidebar.
+function appNoteOf(outside, lang, now) {
+  const parts = [outside.folder, Number.isFinite(outside.startedAt) ? t('panel.since', lang, { time: startedText(outside.startedAt, lang, now) }) : ''].filter(Boolean);
+  const details = parts.length ? ` (${parts.join(', ')})` : '';
+  return outside.titled === true && outside.label
+    ? t('panel.appNote', lang, { details, title: outside.label })
+    : t('panel.appNoteUntitled', lang, { details });
+}
+
 // Why the lounge cannot take the person to this session, first match.
-function outsideNoteOf(outside, lang) {
+function outsideNoteOf(outside, lang, appNote) {
   if (outside.outdated === true) return t('panel.outdated', lang);
   if (outside.plugin !== true) return t('panel.noPlugin', lang);
-  if (outside.host === 'desktop') return t('panel.appNote', lang);
+  if (appNote) return appNote;
   if (outside.host === 'terminal') return t('panel.terminalNote', lang);
   return undefined;
 }
@@ -203,6 +219,10 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     reason: b.reason,
     options: b.options.map((o, i) => ({ key: 'ABC'[i], text: o.text, detail: o.detail, recommended: !!o.recommended })),
   };
+  const appNote = outside?.host === 'desktop' ? appNoteOf(outside, lang, now) : undefined;
+  const outsideNote = outside ? outsideNoteOf(outside, lang, appNote) : undefined;
+  // A cut title ends in … , which the app's own title does not have.
+  const appTitle = appNote && outside.titled === true ? outside.label.replace(/…$/, '') : '';
   return {
     title: agent.label === 'haiku' ? agent.id : agent.label,
     model: t(`model.${modelKey}`, lang),
@@ -223,8 +243,9 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
     ...(outside ? {
       outside: true, followUp: outside.message === true && hasSid,
       ...(hasSid ? { session: info.session } : {}),
-      ...(outside.open && hasSid ? { open: outside.open } : {}), ...(outside.host === 'desktop' ? { inApp: true } : {}),
-      ...(outsideNoteOf(outside, lang) ? { outsideNote: outsideNoteOf(outside, lang) } : {}),
+      ...(outside.open && hasSid ? { open: outside.open } : {}),
+      ...(appNote ? { appNote } : {}), ...(appTitle ? { appTitle } : {}),
+      ...(outsideNote ? { outsideNote } : {}),
     } : {}),
     ...waitLine(agent, info, lang),
     ...noticeFor(info, lang),
@@ -331,6 +352,19 @@ function fillWake(doc, lang, out, r) {
 
 const wakeLines = (doc, lang, r) => fillWake(doc, lang, el(doc, 'div', 'woke'), r);
 
+// A note, with the button that copies the session's title when it is the app's.
+function noteRow(doc, lang, text, title, onCopyTitle) {
+  const row = el(doc, 'div', 'note', text);
+  if (!title || !onCopyTitle) return row;
+  const btn = el(doc, 'button', 'copy', t('panel.copyTitle', lang));
+  btn.addEventListener('click', () => {
+    // A refused clipboard leaves the button as it was: the title is in the note to read.
+    new Promise(r => r(onCopyTitle(title))).then(() => { btn.textContent = t('panel.copied', lang); }, () => {});
+  });
+  row.append(btn);
+  return row;
+}
+
 function noticeBox(doc, lang, n) {
   const box = el(doc, 'div', 'prnote');
   box.append(el(doc, 'b', null, n.label), el(doc, 'div', null, n.text));
@@ -359,7 +393,7 @@ export function renderPanel(root, model, onAnswer, {
   lang = 'en', portrait = null, onClose = null, onTerminal = null, terminalError = null, onWake = null, waking = false, wakeResult = null,
   onRoomAnswer = null, answerState = null, draft = null, onDraft = null, answerNote = null, conversation = null,
   onSessionAnswer = null, sessionAnswerState = null, onOpenSession = null, openError = null,
-  onSessionMessage = null, sessionMessageState = null, messageDraft = '', onMessageDraft = null, now = Date.now,
+  onSessionMessage = null, sessionMessageState = null, messageDraft = '', onMessageDraft = null, onCopyTitle = null, now = Date.now,
 } = {}) {
   const doc = root.ownerDocument;
   // A room event re-renders the panel while the user may be typing an answer.
@@ -431,7 +465,7 @@ export function renderPanel(root, model, onAnswer, {
     if (answerNote?.lines.length && !state) pinned.push(fillLines(doc, el(doc, 'div', answerNote.failed ? 'termerr' : 'woke'), answerNote.lines));
     const follow = session && model.followUp && onSessionMessage
       ? followUp(doc, lang, model, { onSessionMessage, state: sessionMessageState, text: messageDraft, onDraft: onMessageDraft })
-      : session && model.outside ? { node: el(doc, 'div', 'note', t(model.inApp ? 'panel.appNote' : 'panel.answerInSession', lang)), refocus: () => {} } : null;
+      : session && model.outside ? { node: noteRow(doc, lang, model.appNote ?? t('panel.answerInSession', lang), model.appTitle, onCopyTitle), refocus: () => {} } : null;
     const shown = conversationView(doc, lang, convo, { running: model.terminal === true, session, pinned, follow: follow?.node });
     top.append(shown.node);
     turnLists.set(root, { figure, list: shown.list });
@@ -454,7 +488,7 @@ export function renderPanel(root, model, onAnswer, {
   );
   if (model.reply) root.append(el(doc, 'div', 'lbl', t('panel.lastReply', lang)), el(doc, 'div', 'reply', model.reply));
   if (model.usage != null) root.append(el(doc, 'div', 'lbl', model.usageLabel), el(doc, 'div', 'val', model.usage));
-  if (session && model.outsideNote && model.outsideNote !== model.block?.note) root.append(el(doc, 'div', 'note', model.outsideNote));
+  if (session && model.outsideNote && model.outsideNote !== model.block?.note) root.append(noteRow(doc, lang, model.outsideNote, model.outsideNote === model.appNote ? model.appTitle : '', onCopyTitle));
   if (session && model.open && onOpenSession) root.append(terminalRow(doc, lang, onOpenSession, openError));
   if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, state?.open === true));
   if (model.handRun) root.append(el(doc, 'div', 'note', model.handRun));

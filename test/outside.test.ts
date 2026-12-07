@@ -336,7 +336,7 @@ test('scanOutside: headless and non-interactive entries are never listed', withW
 }));
 
 test('scanOutside: messagingSocketPath, waitingFor and the host env are passed through', withWorld((w) => {
-  writeEntry(w.sessionsDir, { pid: 111, sessionId: 'pass-1', cwd: w.work, entrypoint: 'cli', status: 'waiting', waitingFor: 'permission prompt', messagingSocketPath: '/tmp/s/1.sock', name: 'Foo‮', statusUpdatedAt: 7 });
+  writeEntry(w.sessionsDir, { pid: 111, sessionId: 'pass-1', cwd: w.work, entrypoint: 'cli', status: 'waiting', waitingFor: 'permission prompt', messagingSocketPath: '/tmp/s/1.sock', name: 'Foo‮', statusUpdatedAt: 7, startedAt: 3 });
   writeEntry(w.sessionsDir, { pid: 112, sessionId: 'pass-2', cwd: w.work, messagingSocketPath: 'rel/2.sock' });
   writeEntry(w.sessionsDir, { pid: 113, sessionId: 'pass-3', cwd: w.work, entrypoint: 'claude-desktop' });
   const hostEnv = { HERDR_PANE_ID: 'p1', HERDR_SOCKET_PATH: '/x/sessions/main/herdr.sock', TMUX_PANE: '%3' };
@@ -353,8 +353,8 @@ test('scanOutside: messagingSocketPath, waitingFor and the host env are passed t
   assert.equal(s.env.HERDR_SOCKET_PATH, '/x/sessions/main/herdr.sock');
   assert.equal(s.env.TMUX_PANE, '%3');
   assert.deepEqual(
-    [s.host, s.entrypoint, s.cwd, s.addDirs, s.name, s.since, s.model, s.pids],
-    ['herdr', 'cli', w.work, [dir], 'Foo?', 7, 'claude-x-1', 1],
+    [s.host, s.entrypoint, s.cwd, s.addDirs, s.name, s.since, s.startedAt, s.model, s.pids],
+    ['herdr', 'cli', w.work, [dir], 'Foo?', 7, 3, 'claude-x-1', 1],
   );
   const d = scan.sessions.find((x) => x.pid === 113)!;
   assert.deepEqual([d.host, d.entrypoint, d.waitingFor], ['desktop', 'claude-desktop', undefined]);

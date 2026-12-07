@@ -571,6 +571,7 @@ export function boot(doc = document) {
     if (draft?.agent === a && draft.key !== key) draft = null;
     renderPanel(panel, model, ({ text }) => answer(a, text), {
       lang, portrait: portrait(a, makeCanvas), onClose: closePanel,
+      onCopyTitle: title => navigator.clipboard.writeText(title),
       ...(live ? {
         onTerminal: () => terminalFor(a), terminalError: termError?.agent === a ? termError.message : null,
         onWake: () => wakeFor(a), waking: wakes.waking === a, wakeResult: woke?.agent === a ? woke.result : null,

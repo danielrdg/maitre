@@ -977,12 +977,64 @@ test('the outside note says why the lounge cannot jump to the session', () => {
   const note = (outside, block) => panelModel(sessionAgent(block, outside), 'pt-BR').outsideNote;
   assert.equal(note({ outdated: true, host: 'desktop' }), t('panel.outdated', 'pt-BR'));
   assert.equal(note({ plugin: false, host: 'desktop' }), t('panel.noPlugin', 'pt-BR'));
-  assert.equal(note({ host: 'desktop' }), t('panel.appNote', 'pt-BR'));
+  assert.equal(note({ host: 'desktop', titled: true }), 'No app do Claude, abra "api" (/w/api) pela barra lateral');
   assert.equal(note({ host: 'terminal' }), t('panel.terminalNote', 'pt-BR'));
   assert.equal('outsideNote' in panelModel(sessionAgent(undefined, { host: 'tmux' })), false);
   const root = clickDoc();
   renderPanel(root, panelModel(sessionAgent(undefined, { host: 'desktop' })), () => {});
-  assert.ok(textOf(root).includes(t('panel.appNote')));
+  assert.ok(textOf(root).includes('In the Claude app, open'));
+});
+
+const clock = (at, lang) => new Date(at).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const appSession = (outside = {}) => sessionAgent(undefined, { host: 'desktop', label: 'Fix the invoice bug', titled: true, ...outside });
+const copyButtons = root => walkNodes(root).filter(n => n.tag === 'button' && n.className === 'copy');
+
+test('the app note names the session by its title, its folder and when it started', () => {
+  const now = new Date(2026, 11, 7, 16, 0).getTime();
+  const startedAt = new Date(2026, 11, 7, 14, 2).getTime();
+  const note = (lang, outside, at = now) => panelModel(appSession({ startedAt, ...outside }), lang, at).outsideNote;
+  assert.equal(note('en'), `In the Claude app, open "Fix the invoice bug" (/w/api, since ${clock(startedAt, 'en')}) from the sidebar`);
+  assert.equal(note('pt-BR'), 'No app do Claude, abra "Fix the invoice bug" (/w/api, desde 14:02) pela barra lateral');
+  assert.equal(note('en', { folder: '' }), 'In the Claude app, open "Fix the invoice bug" (since 14:02) from the sidebar');
+  const day = new Date(startedAt).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  assert.ok(note('pt-BR', {}, now + 86400000).includes(`desde ${day} 14:02`), 'an earlier day is dated');
+});
+
+test('without a title the app note gives the folder and the start, and no title to copy', () => {
+  // The label is then the folder's name or the id, which the app's sidebar does not show.
+  const startedAt = new Date(2026, 11, 7, 14, 2).getTime();
+  const m = panelModel(appSession({ label: 'api', titled: undefined, startedAt }), 'en', startedAt);
+  assert.equal(m.outsideNote, 'In the Claude app, open this session (/w/api, since 14:02) from the sidebar');
+  assert.equal(panelModel(appSession({ titled: undefined, folder: '' }), 'pt-BR').outsideNote, 'No app do Claude, abra esta sessão pela barra lateral');
+  const root = clickDoc();
+  renderPanel(root, m, () => {}, { onCopyTitle: async () => {} });
+  assert.equal(copyButtons(root).length, 0);
+});
+
+test('the app note has a button that copies the title, in the details and in the conversation', async () => {
+  for (const [name, extra] of [['details', {}], ['conversation', { conversation: convo() }]]) {
+    const copied = [];
+    const root = clickDoc();
+    renderPanel(root, panelModel(appSession()), () => {}, { ...extra, onCopyTitle: async x => copied.push(x) });
+    const [btn, ...more] = copyButtons(root);
+    assert.equal(more.length, 0, name);
+    assert.equal(btn.textContent, 'Copy title', name);
+    btn.listeners.click();
+    await new Promise(r => setTimeout(r, 0));
+    assert.deepEqual(copied, ['Fix the invoice bug'], name);
+    assert.equal(btn.textContent, 'Copied', name);
+  }
+  const copied = [];
+  const cut = clickDoc();
+  renderPanel(cut, panelModel(appSession({ label: 'A very long title cu…' })), () => {}, { onCopyTitle: async x => copied.push(x) });
+  copyButtons(cut)[0].listeners.click();
+  await new Promise(r => setTimeout(r, 0));
+  assert.deepEqual(copied, ['A very long title cu'], 'the cut mark is no part of the title');
+  const refused = clickDoc();
+  renderPanel(refused, panelModel(appSession()), () => {}, { onCopyTitle: () => { throw new Error('no clipboard'); } });
+  copyButtons(refused)[0].listeners.click();
+  await new Promise(r => setTimeout(r, 0));
+  assert.equal(copyButtons(refused)[0].textContent, 'Copy title', 'no "Copied" when it was not');
 });
 
 test('a stale or unpicked answer disables the prompt and tells the server text, never "answered"', () => {
@@ -1125,11 +1177,11 @@ test('a desktop session has no follow-up field: its conversation tab ends with t
     renderPanel(root, m, () => {}, { onSessionMessage: () => {}, conversation: convo({ turns: [{ who: 'user', text: 'hi' }] }), lang });
     assert.ok(walkNodes(root).every(n => n.tag !== 'textarea'), 'no field');
     const foot = convoBox(root).children.at(-1);
-    assert.ok(textOf(foot).includes(t('panel.appNote', lang)), lang);
+    assert.ok(textOf(foot).includes(t('panel.appNoteUntitled', lang, { details: ' (/w/api)' })), lang);
   }
   const tmuxWithout = clickDoc();
   renderPanel(tmuxWithout, panelModel(sessionAgent(undefined, { host: 'tmux' })), () => {}, { onSessionMessage: () => {}, conversation: convo() });
-  assert.equal(textOf(tmuxWithout).includes(t('panel.appNote')), false, 'the app note is the desktop app’s alone');
+  assert.equal(textOf(tmuxWithout).includes('Claude app'), false, 'the app note is the desktop app’s alone');
 });
 
 test('a session without the field, in a plain terminal or a pane it cannot type into, ends its conversation tab with the note to answer in the session', () => {
@@ -1142,7 +1194,7 @@ test('a session without the field, in a plain terminal or a pane it cannot type 
       assert.ok(walkNodes(root).every(n => n.tag !== 'textarea'), `${host}: no field`);
       const foot = convoBox(root).children.at(-1);
       assert.ok(textOf(foot).includes(t('panel.answerInSession', lang)), `${host} ${lang}`);
-      assert.equal(textOf(foot).includes(t('panel.appNote', lang)), false, `${host}: not the app note`);
+      assert.equal(/app (do )?Claude|Claude app/.test(textOf(foot)), false, `${host}: not the app note`);
     }
   }
 });

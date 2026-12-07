@@ -90,6 +90,9 @@ export interface OutsideInfo {
   plugin: boolean;
   label: string;
   folder: string;
+  // The label is the session's own title, not the folder name or id that stands in for one.
+  titled?: true;
+  startedAt?: number;
   open?: 'herdr' | 'tmux';
   message?: true;
   outdated?: true;

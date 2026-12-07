@@ -26,6 +26,7 @@ export interface RegistryEntry {
   name?: string;
   messagingSocketPath?: string;
   statusUpdatedAt?: number;
+  startedAt?: number;
 }
 
 export const ENV_NAMES = ['MAITRE_ROOM', 'MAITRE_RECEPTION', 'MAITRE_ROUTER', 'HERDR_PANE_ID', 'HERDR_SOCKET_PATH', 'TMUX', 'TMUX_PANE'] as const;
@@ -69,6 +70,7 @@ export interface OutsideSession {
   name?: string;
   model?: string;
   since?: number;
+  startedAt?: number;
   env: Partial<Record<EnvName, string>>;
   // How many live registry entries share this session id, whether or not each would be listed.
   pids: number;
@@ -106,7 +108,7 @@ const TAIL_BYTES = 256 * 1024;
 function parseEntry(file: string, raw: unknown): RegistryEntry | undefined {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined;
   const o = raw as Record<string, unknown>;
-  const { pid, procStart, sessionId, cwd, statusUpdatedAt, messagingSocketPath } = o;
+  const { pid, procStart, sessionId, cwd, statusUpdatedAt, startedAt, messagingSocketPath } = o;
   if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0 || `${pid}.json` !== basename(file)) return undefined;
   if (typeof procStart !== 'string' || !DIGITS.test(procStart)) return undefined;
   if (!isSessionId(sessionId)) return undefined;
@@ -126,6 +128,8 @@ function parseEntry(file: string, raw: unknown): RegistryEntry | undefined {
     if (typeof statusUpdatedAt !== 'number' || !Number.isFinite(statusUpdatedAt)) return undefined;
     e.statusUpdatedAt = statusUpdatedAt;
   }
+  // Only shown to the person: a bad value is dropped, not a reason to hide the session.
+  if (typeof startedAt === 'number' && Number.isFinite(startedAt)) e.startedAt = startedAt;
   return e;
 }
 
@@ -470,6 +474,7 @@ export function scanOutside(env: NodeJS.ProcessEnv, deps: ScanDeps): OutsideScan
       ...(e.name !== undefined && e.name !== '' ? { name: shownText(e.name, 60) } : {}),
       ...(model !== undefined ? { model } : {}),
       ...(e.statusUpdatedAt !== undefined ? { since: e.statusUpdatedAt } : {}),
+      ...(e.startedAt !== undefined ? { startedAt: e.startedAt } : {}),
       env: p.env,
       pids: copies.get(e.sessionId)!,
     });

@@ -5,6 +5,14 @@ set -eu
 
 repo=$(cd "$(dirname "$0")" && pwd)
 
+# A pass verifier must not install anything; `maitre setup` refuses too, this only stops before the build.
+if [ -n "${MAITRE_VERIFY_RUN-}" ]; then
+  case " $* " in
+    *" --dry-run "*) ;;
+    *) echo "setup: does not run inside a verifier run (MAITRE_VERIFY_RUN is set); use --dry-run" >&2; exit 1 ;;
+  esac
+fi
+
 if ! command -v node >/dev/null 2>&1; then
   echo "setup: maître needs Node.js 20 or newer; node was not found on PATH" >&2
   exit 1

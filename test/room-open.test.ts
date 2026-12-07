@@ -9,7 +9,7 @@ import { HerdrError, shellQuote } from '../src/herdr.js';
 import { roomDir } from '../src/paths.js';
 import { readPr, writePr } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
-import { closeRoom } from '../src/janitor.js';
+import { closeRoom, closeWithMinutes, forTests } from '../src/janitor.js';
 import { closingFile, releaseClosing, takeClosing } from '../src/closing.js';
 import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
 import { modelFor } from '../src/router.js';
@@ -29,6 +29,10 @@ let sb: HerdrSandbox;
 
 beforeEach(() => {
   sb = herdrSandbox();
+  // A close by hand may ask `gh` about a PR and `claude` for the minutes: never the machine's own.
+  for (const [name, body] of [['claude', 'exit 1'], ['gh', "echo '[]'"]] as const) {
+    writeFileSync(join(sb.bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  }
 });
 
 afterEach(() => sb.restore());
@@ -473,6 +477,14 @@ test("text in the input box that maître did not type never gets an Enter: the r
   assert.deepEqual(enters(), []);
 });
 
+test('a draft that shows up while the room is probed gets no Enter: the last read comes after the probe', async () => {
+  await openScratch();
+  process.env.FAKE_HERDR_PROMPT_HOOK = 'typed-draft';
+  assert.deepEqual(await deliverToRoom('x', 'check the logout too', process.env, { confirmMs: 300 }), { result: 'unsent', busy: false });
+  assert.match(sb.state().panes['w1:p1']!.screen ?? '', /my own draft/);
+  assert.deepEqual(enters(), []);
+});
+
 test('a box whose room turns to a question before the Enter gets none', async () => {
   await openScratch();
   process.env.FAKE_HERDR_PROMPT_HOOK = 'typed-block';
@@ -491,6 +503,23 @@ test('a hook line that lands late after maître\'s own Enter, the box emptied, s
   }, 20);
   try {
     assert.deepEqual(await deliverToRoom('x', text, process.env, { confirmMs: 300 }), { result: 'delivered', busy: false });
+  } finally {
+    clearInterval(late);
+  }
+});
+
+test("a hook line slower than the late-hook grace's reach is caught by the confirm window after maître's Enter", async () => {
+  await openScratch();
+  // The box keeps the text, so there is no late-hook grace: only that window can see the line.
+  process.env.FAKE_HERDR_PROMPT_HOOK = 'typed-stuck';
+  const text = 'check the logout too';
+  const late = setInterval(() => {
+    if (enters().length === 0) return;
+    clearInterval(late);
+    setTimeout(() => appendFileSync(join(roomDir('x'), 'events.jsonl'), JSON.stringify({ v: 1, ts: Date.now(), room: 'x', session: 's1', event: 'UserPromptSubmit', prompt: text }) + '\n'), 2_000);
+  }, 20);
+  try {
+    assert.deepEqual(await deliverToRoom('x', text, process.env, { confirmMs: 6_000, watchMs: 300 }), { result: 'delivered', busy: false });
   } finally {
     clearInterval(late);
   }
@@ -687,6 +716,19 @@ test("a busy room's request still sitting in its box is not taken for delivered:
   const r = await deliverToRoom('x', 'later', process.env, { confirmMs: 300 });
   assert.deepEqual(r, { result: 'unsent', busy: true });
   assert.deepEqual(enters(), [], 'no Enter into a working room');
+});
+
+test("a busy room whose pane cannot be read after typing is not taken for queued: it needs you", async () => {
+  await openScratch();
+  const s = sb.state();
+  s.panes['w1:p1'].agent = 'working';
+  sb.setState(s);
+  process.env.FAKE_HERDR_PROMPT_HOOK = '0';
+  // The one read before typing works; every later one fails.
+  process.env.FAKE_HERDR_FAIL_AFTER_pane_read = '1';
+  assert.deepEqual(await deliverToRoom('x', 'later', process.env, { confirmMs: 300 }), { result: 'unsent', busy: true });
+  assert.equal(herdrCalls('agent', 'prompt').length, 1);
+  assert.deepEqual(enters(), []);
 });
 
 test('room send to a working room types it anyway; unconfirmed when the room has only queued it', async () => {
@@ -1069,4 +1111,57 @@ test('openRoom records origin correct when asked, and nothing otherwise', async 
   assert.equal(readRoom('c')?.origin, 'correct');
   await openScratch('plain');
   assert.ok(!('origin' in readRoom('plain')!));
+});
+
+test('openRoom refuses a room that is closing, before it touches herdr', async () => {
+  mkdirSync(roomDir('x'), { recursive: true });
+  const held = takeClosing('x');
+  assert.notEqual(held, 'busy');
+  try {
+    await assert.rejects(openScratch(), /^Error: x is closing$/);
+    assert.deepEqual(sb.calls(), []);
+    assert.equal(readRoom('x'), undefined);
+  } finally {
+    if (held !== 'busy') releaseClosing('x', held.token);
+  }
+});
+
+test('a janitor close aborts when the room is reopened while its minutes are written: the tab and the record stay', async () => {
+  const rec = await openScratch();
+  const reopened = { ...readRoom('x')!, createdAt: rec.createdAt + 1 };
+  const minutes = join(sb.dir, 'minutes.md');
+  await assert.rejects(
+    closeWithMinutes(rec, 'janitor', process.env, {
+      writeMinutes: async () => {
+        writeFileSync(minutes, '# minutes\n');
+        writeRoom(reopened);
+        return minutes;
+      },
+    }),
+    { name: 'RoomBecameActive' },
+  );
+  assert.deepEqual(herdrCalls('workspace', 'close'), []);
+  assert.deepEqual(readRoom('x'), reopened);
+  assert.equal(existsSync(minutes), false);
+});
+
+test('a close that dies after its tab closed leaves a pid-0 marker, and the next close finishes it with the same minutes', async () => {
+  const rec = await openScratch();
+  let first = '';
+  await assert.rejects(
+    forTests.closeWithMinutes(
+      rec,
+      'user',
+      process.env,
+      { exitTimeoutMs: 200, writeMinutes: async () => (writeFileSync((first = join(sb.dir, 'minutes.md')), '# minutes\n'), first) },
+      { afterTabClosed: () => Promise.reject(new Error('died')) },
+    ),
+    /^Error: died$/,
+  );
+  assert.equal(JSON.parse(readFileSync(closingFile('x'), 'utf8')).pid, 0);
+  const closed = await closeRoom('x');
+  assert.ok(!('dequeued' in closed));
+  assert.equal(closed.minutes, first);
+  assert.equal(readRoom('x')!.closedBy, 'user');
+  assert.equal(existsSync(closingFile('x')), false);
 });

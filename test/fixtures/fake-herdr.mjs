@@ -394,6 +394,11 @@ function stateful(file) {
         save();
         if (miss) return fail('agent_not_found');
       }
+      if (p && p.draftOnGet !== undefined) {
+        p.screen = p.draftOnGet;
+        delete p.draftOnGet;
+        save();
+      }
       if (!p || p.agent === 'shell') return fail('agent_not_found');
       return { out: ok('agent:get', { type: 'agent_info', agent: agentJson(id) }), code: 0 };
     }
@@ -469,7 +474,8 @@ function stateful(file) {
       else if (hook?.startsWith('typed')) {
         // Typed but not submitted: the text sits in the input box, and Enter submits it, except 'typed-stuck'.
         // 'typed-late': shown only from the second `pane read`; 'typed-swap': other text from the second
-        // read on; 'typed-exit': Claude exits right after; FAKE_HERDR_TYPED_WRAP=<n> wraps it as Claude Code does.
+        // read on; 'typed-draft': a draft replaces it right after the next `agent get`;
+        // 'typed-exit': Claude exits right after; FAKE_HERDR_TYPED_WRAP=<n> wraps it as Claude Code does.
         p.typed = text;
         const wrap = Number(process.env.FAKE_HERDR_TYPED_WRAP ?? 0);
         const shown = wrap > 0 ? text.match(new RegExp(`.{1,${wrap}}`, 'g')).join('\n  ') : text;
@@ -478,6 +484,7 @@ function stateful(file) {
         else p.screen = box;
         if (hook === 'typed-swap') p.later = `${RULE}\n❯\u00a0my own draft\n${RULE}\n`;
         if (hook === 'typed-exit') p.exitAfter = 0;
+        if (hook === 'typed-draft') p.draftOnGet = `${RULE}\n❯\u00a0my own draft\n${RULE}\n`;
         // 'typed-block': a question replaces the prompt right after; 'typed-busy': herdr says working.
         if (hook === 'typed-block') p.agent = 'blocked';
         if (hook === 'typed-busy') p.agent = 'working';

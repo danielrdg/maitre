@@ -56,6 +56,8 @@ beforeEach(() => {
   claudeLog = join(sb.dir, 'claude.log');
   writeFileSync(join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
   chmodSync(join(sb.bin, 'claude'), 0o755);
+  // A close by hand may ask `gh` about a PR: never the machine's own.
+  writeFileSync(join(sb.bin, 'gh'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
   Object.assign(process.env, { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_EXIT: '0', FAKE_CLAUDE_SLEEP_MS: '0' });
 });
 

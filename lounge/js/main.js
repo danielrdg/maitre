@@ -1,7 +1,7 @@
 import { t, normalizeLang } from './i18n.js';
 import { clampDt } from './timing.js';
 import { W, H, drawStatic } from './scene-static.js';
-import { renderFrame, portrait, doorOpen } from './scene.js';
+import { renderFrame, portrait, doorOpen, badgeFor } from './scene.js';
 import { buildFacade, drawFacade } from './scene-facade.js';
 import { buildLobby, drawLobby } from './scene-lobby.js';
 import { THEMES, themeOf } from './themes.js';
@@ -12,7 +12,7 @@ import { panelModel, renderPanel, musicMenuModel, renderMusicMenu, appendMarked,
 import { MusicController } from './music.js';
 import { hudModel, renderHud, renderHelp, viewsModel, renderViews, chipModel, chipText, themeButtonModel, tagRise } from './hud.js';
 import { STEPS, demoFloors } from './demo.js';
-import { layoutTags } from './labels.js';
+import { layoutTags, tagName } from './labels.js';
 import { FLOOR, LOBBY } from './places.js';
 import { defaultView, viewOf } from './building.js';
 import { createNav, show, rideTo as navRide, stepNav, landing, follow, applyFloors, clampScroll, liftHere, floorButton, floorOf, musicOfView, userActs, canvasClicked, roofScroll, keyOfView } from './views.js';
@@ -120,10 +120,11 @@ export function boot(doc = document) {
       if (!showNames || a.state === 'exit') { el.className = 'tag hide'; continue; }
       const alert = calls(a) && !a.walking;
       const name = withProject && a.info?.project && (a.state === 'blocked' || a.state === 'smoke') ? `${a.label} · ${a.info.project}` : a.label;
+      const balloon = badgeFor(a, 0) !== null;
       figures.push({
-        el, name, alert, walking: a.walking, x: a.x, y: a.y - 33,
-        // An alert balloon sits over the head: its tag starts above it.
-        rise: Math.max(tagRise(a, withProject), alert ? 9 : 0),
+        el, balloon, name: tagName(name), crowd: a.state, alert, walking: a.walking, x: a.x, y: a.y - 33,
+        // A balloon sits over the head: its tag starts above it.
+        rise: Math.max(tagRise(a, withProject), balloon ? 9 : 0),
         wrap: alert ? n => tr('tag.needsYou', { name: n }) : undefined,
         cls: alert ? ' alert' : a.state === 'boss' ? ' gold' : '',
       });

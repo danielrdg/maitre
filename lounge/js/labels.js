@@ -8,24 +8,37 @@ const WIDTHS = [NAME_W, 32, 22, 16];
 // Space between two tags in a row, so neighbours don't read as one name.
 const GAP = 3;
 
+// Cut in the middle: rooms of one task share how they start, and differ at the end. A subagent's tag is cut at
+// the end, to keep the type it starts with.
 export function cutName(name, max, measure) {
   if (measure(name) <= max) return name;
   const chars = [...name];
-  while (chars.length > 1 && measure(`${chars.join('')}…`) > max) chars.pop();
-  return `${chars.join('')}…`;
+  let cut;
+  for (let keep = chars.length - 1; keep > 0; keep--) {
+    const tail = name.includes('↳') ? 0 : Math.floor(keep / 2);
+    cut = `${chars.slice(0, keep - tail).join('')}…${chars.slice(chars.length - tail).join('')}`;
+    if (measure(cut) <= max) break;
+  }
+  return cut;
 }
 
-const overlaps = (a, b) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 + GAP && Math.abs(a.y - b.y) < a.h;
-const near = (a, b) => Math.abs(a.x - b.x) < NAME_W && Math.abs(a.y - b.y) < BAND + 8;
+// A subagent is labelled "<room> ↳ <type>": its tag leads with the type.
+export const tagName = label => {
+  const [room, type] = label.split(' ↳ ');
+  return type ? `↳ ${type} · ${room}` : label;
+};
 
-function crowds(figures) {
-  let groups = [];
-  figures.forEach((f, i) => {
-    const hit = groups.filter(g => g.some(j => near(f, figures[j])));
-    groups = [...groups.filter(g => !hit.includes(g)), [...hit.flat(), i]];
-  });
-  return groups;
+// Names that read the same once cut are numbered in front, where no cut reaches, in the order given.
+function cutApart(names, max, measure) {
+  const cuts = names.map(name => cutName(name, max, measure));
+  let n = 0;
+  return cuts.map((cut, i) => (cuts.indexOf(cut) === cuts.lastIndexOf(cut) ? cut : cutName(`${++n} ${names[i]}`, max, measure)));
 }
+
+// Rectangles hang above their y. A balloon needs no space beside it.
+const overlaps = (a, b) => Math.abs(a.x - b.x) < (a.w + b.w) / 2 + (b.balloon ? 0 : GAP) && a.y - a.h < b.y && b.y - b.h < a.y;
+// Where scene.js draws the balloon over a head.
+const balloonOf = f => ({ x: f.x + 0.5, y: f.y, w: 9, h: 9, balloon: true });
 
 // The first free place for one tag: the lowest row first, centred or shifted while it still spans its figure.
 function placeOne(f, text, placed, { measure, h, width }) {
@@ -42,19 +55,26 @@ function placeOne(f, text, placed, { measure, h, width }) {
   return null;
 }
 
-// figures: { x, y (head), rise (clearance for a balloon), name, wrap?(name), alert?, walking? }. Returns, in the
-// same order, { text, x, y (tag bottom), w, h } or null for a tag with no room left. Figures that call for the
+// figures: { x, y (head), rise (clearance for a balloon), balloon?, name, crowd?, wrap?(name), alert?, walking? }. `crowd` is
+// the kind of spot: names are cut shorter and numbered only within one. Returns, in the same order, { text, x, y (tag bottom), w, h } or null for a tag with no room left. Figures that call for the
 // owner are placed first and never hide. Walkers are placed last and don't change how short the others are cut.
 export function layoutTags(figures, opts) {
   const { measure } = opts;
   const out = figures.map(() => null);
-  const placed = [];
+  const placed = figures.filter(f => f.balloon).map(balloonOf);
+  const crowds = [...new Set(figures.map(f => f.crowd))].map(c => [...figures.keys()].filter(i => figures[i].crowd === c));
   const calling = g => g.some(i => figures[i].alert);
-  for (const group of crowds(figures).sort((a, b) => calling(b) - calling(a))) {
+  for (const group of crowds.sort((a, b) => calling(b) - calling(a))) {
     group.sort((i, j) => !!figures[j].alert - !!figures[i].alert || figures[i].x - figures[j].x || i - j);
+    // Only standing figures are numbered, in arrival order, so a passing walker renumbers nobody.
+    const still = group.filter(i => !figures[i].walking).sort((i, j) => i - j);
+    const names = WIDTHS.map(max => {
+      const apart = cutApart(still.map(i => figures[i].name), max, measure);
+      return new Map(group.map(i => [i, apart[still.indexOf(i)] ?? cutName(figures[i].name, max, measure)]));
+    });
     const place = (i, step, taken) => {
       const f = figures[i];
-      const name = cutName(f.name, WIDTHS[step], measure);
+      const name = names[step].get(i);
       // A cut-down crowd drops the "needs you" wording: the colour and the balloon still say it.
       const text = step === 0 && f.wrap ? f.wrap(name) : name;
       const tag = placeOne(f, text, taken, opts)

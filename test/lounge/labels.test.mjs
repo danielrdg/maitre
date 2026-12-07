@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutTags, cutName, BAND, NAME_W } from '../../lounge/js/labels.js';
+import { layoutTags, cutName, tagName, BAND, NAME_W } from '../../lounge/js/labels.js';
 import { takeSpot } from '../../lounge/js/agents.js';
 
 // Silkscreen's average advance at the 4 stage px a 1280 px window gives a tag.
@@ -44,7 +44,7 @@ test('8 figures on one spot get 8 tags, none overlapping, each within its figure
 });
 
 test('8 calling figures at the bell fit above their balloons', () => {
-  const figures = crowd('blocked', 'lobby').map(f => ({ ...f, rise: 9, alert: true, wrap: n => `${n} · needs you` }));
+  const figures = crowd('blocked', 'lobby').map(f => ({ ...f, rise: 9, balloon: true, alert: true, wrap: n => `${n} · needs you` }));
   const out = layoutTags(figures, opts);
   check(figures, out);
   out.forEach((tg, i) => assert.ok(figures[i].y - tg.y >= 9, 'clear of the balloon'));
@@ -52,7 +52,8 @@ test('8 calling figures at the bell fit above their balloons', () => {
 
 test('a long name is cut with an ellipsis; a short one is not, and a lone alert keeps its suffix', () => {
   const cut = cutName(names[0], NAME_W, measure);
-  assert.ok(cut.endsWith('…') && measure(cut) <= NAME_W && names[0].startsWith(cut.slice(0, -1)));
+  const [head, tail] = cut.split('…');
+  assert.ok(measure(cut) <= NAME_W && names[0].startsWith(head) && tail && names[0].endsWith(tail), cut);
   assert.equal(cutName('api-fix', NAME_W, measure), 'api-fix');
   const [tg] = layoutTags([{ x: 300, y: 200, rise: 0, name: names[0], alert: true, wrap: n => `${n} · needs you` }], opts);
   assert.equal(tg.text, `${cut} · needs you`);
@@ -77,4 +78,58 @@ test('a walker passing a crowd does not shorten the standing names', () => {
   const walkers = Array.from({ length: 12 }, () => ({ x: standing[3].x, y: standing[3].y, rise: 0, name: 'passing-by', walking: true }));
   const alone = layoutTags(standing, opts);
   assert.deepEqual(layoutTags([...standing, ...walkers], opts).slice(0, standing.length), alone);
+});
+
+// The positions the live floor gives 8 subagents at the slots and 8 rooms at the whisky bar.
+const spot = (crowd, y, xs, name) => xs.map((x, i) => ({ x, y, rise: 0, crowd, name: name(i) }));
+const slotLine = name => spot('slot', 172, [314, 345, 354, 323, 363, 332, 372, 386], name);
+const whiskyLine = spot('whisky', 176, [454, 432, 441, 463, 477, 490, 504, 517], i => `whisky-${['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'][i]}-delivered`);
+
+test('a full slot line does not shorten the names at the whisky bar next to it', () => {
+  const slots = slotLine(i => tagName('slots-orchestrator-room ↳ general-purpose'));
+  const alone = layoutTags(whiskyLine, opts);
+  const both = layoutTags([...slots, ...whiskyLine], opts);
+  check([...slots, ...whiskyLine], both);
+  assert.deepEqual(both.slice(slots.length).map(tg => tg.text), alone.map(tg => tg.text));
+});
+
+test('subagents of one room and one type get 8 different tags', () => {
+  const figures = slotLine(() => tagName('slots-orchestrator-room ↳ general-purpose'));
+  const out = layoutTags(figures, opts);
+  check(figures, out);
+  assert.equal(new Set(out.map(tg => tg.text)).size, 8, out.map(tg => tg.text).join(' | '));
+  for (const tg of out) assert.match(tg.text, /^\d ↳ g/, 'the type still shows');
+});
+
+test('a subagent tag leads with its type; a room name is left as it is', () => {
+  assert.equal(tagName('build-room ↳ general-purpose'), '↳ general-purpose · build-room');
+  assert.equal(tagName('build-room'), 'build-room');
+  const [tg] = layoutTags([{ x: 300, y: 200, rise: 0, name: tagName('build-room ↳ general-purpose') }], opts);
+  assert.ok(tg.text.startsWith('↳ gen') && tg.text.endsWith('…'), tg.text);
+});
+
+test('names that already read differently once cut are not numbered', () => {
+  const figures = whiskyLine.map((f, i) => ({ ...f, name: names[i] }));
+  for (const tg of layoutTags(figures, opts)) assert.doesNotMatch(tg.text, /^\d /);
+});
+
+test('a subagent walking past does not renumber the standing ones', () => {
+  const name = tagName('slots-orchestrator-room ↳ general-purpose');
+  const standing = slotLine(() => name);
+  const texts = x => layoutTags([...standing, { x, y: 172, rise: 0, crowd: 'slot', name, walking: true }], opts).slice(0, 8).map(tg => tg.text);
+  assert.deepEqual(texts(340), texts(310));
+  assert.deepEqual(texts(370), texts(310));
+});
+
+test('no tag covers a neighbour\'s balloon', () => {
+  const figures = crowd('whisky', 'floor:api');
+  figures[3] = { ...figures[3], rise: 9, balloon: true, alert: true };
+  const out = layoutTags(figures, opts);
+  const { x, y } = figures[3];
+  out.forEach((tg, i) => {
+    assert.ok(tg, `tag ${i} is shown`);
+    // drawBubble: 9 px wide from 4 px left of the figure, over the head.
+    const clear = tg.x + tg.w / 2 <= x - 4 || tg.x - tg.w / 2 >= x + 5 || tg.y <= y - 9 || tg.y - H >= y;
+    assert.ok(clear, `tag ${i} covers the balloon`);
+  });
 });

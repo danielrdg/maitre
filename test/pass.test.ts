@@ -346,6 +346,34 @@ test('a soft gate failure waits and re-reads next tick; a hard one holds with th
   }
 });
 
+test('a PR that conflicts with the base asks its room to rebase, once per SHA; a busy room is asked again next tick', async () => {
+  const w = world();
+  try {
+    w.setGate({ ok: false, failures: [{ fact: 'mergeable', reason: 'mergeable is CONFLICTING', hard: false }] });
+    w.setTell({ why: 'busy', transient: true });
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    w.runs[0]!.resolve('PASS');
+    await t.settled();
+    await t.tick(w.env);
+    assert.equal(w.told.length, 1);
+    assert.match(w.told[0]!.text, /conflicts with main/);
+    assert.match(w.told[0]!.text, /rebase/i);
+    w.setTell(undefined);
+    await t.tick(w.env);
+    assert.equal(w.told.length, 2, 'refused once, asked again');
+    await t.tick(w.env);
+    assert.equal(w.told.length, 2, 'told once for this SHA');
+    assert.equal(w.job().state, 'verifying');
+    assert.equal(w.rung.length, 0);
+    w.setGate({ ok: false, failures: [{ fact: 'mergeable', reason: 'mergeable is UNKNOWN', hard: false }] });
+    await t.tick(w.env);
+    assert.equal(w.told.length, 2, 'only a conflict asks for a rebase');
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('a gate that throws is logged once, and holds the job with a ring on the third throw in a row', async () => {
   const w = world();
   try {

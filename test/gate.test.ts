@@ -12,7 +12,7 @@ const GOOD: GateFacts = {
   verdict: { verdict: 'PASS', sha: SHA },
   requiredChecks: ['build'], checks: [{ name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'lint', status: 'COMPLETED', conclusion: 'NEUTRAL' }],
   unresolvedThreads: 0, files: ['src/a.ts'], holdPaths: ['deploy/**'],
-  onHold: false, enabled: true, readErrors: [],
+  onHold: false, enabled: true, readErrors: [], baseChecks: [],
 };
 
 function only(f: Partial<GateFacts>): { fact: string; hard: boolean }[] {
@@ -40,6 +40,14 @@ test('evaluateGate fact 2: a closed PR is hard; draft, base, mergeable (conflict
 });
 
 const done = (name: string, conclusion: string) => ({ name, status: 'COMPLETED', conclusion });
+
+test('evaluateGate: the base branch must be green at its tip; red or still running is soft, no checks there is fine', () => {
+  assert.deepEqual(only({ baseChecks: [done('test', 'FAILURE')] }), [{ fact: 'baseChecks', hard: false }]);
+  assert.deepEqual(only({ baseChecks: [{ name: 'test', status: 'IN_PROGRESS', conclusion: null }] }), [{ fact: 'baseChecks', hard: false }]);
+  assert.deepEqual(only({ baseChecks: [done('test', 'SUCCESS'), done('deploy', 'SKIPPED')] }), []);
+  assert.deepEqual(only({ baseChecks: [] }), []);
+  assert.match(evaluateGate({ ...GOOD, baseChecks: [done('test', 'FAILURE')] }).failures[0]!.reason, /main is not green: test \(FAILURE\)/);
+});
 
 test('evaluateGate fact 3: every check must be completed and passing; anything else is soft', () => {
   assert.deepEqual(only({ checks: [] }), [{ fact: 'checks', hard: false }]);
@@ -137,10 +145,15 @@ const RULES = JSON.stringify([
   { type: 'pull_request', parameters: {} },
   { type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'build' }, { context: 'ci/ok' }] } },
 ]);
+const BASE_RUNS = JSON.stringify([
+  { total_count: 2, check_runs: [{ name: 'test', status: 'completed', conclusion: 'success' }] },
+  { total_count: 2, check_runs: [{ name: 'deploy', status: 'in_progress', conclusion: null }] },
+]);
 const INPUT = { url: URL_, repo: 'acme/app', projectBase: 'main', holdPaths: ['deploy/**'], verdict: { verdict: 'PASS' as const, sha: SHA }, onHold: false, enabled: true };
 
-function routes(over: Partial<Record<'view' | 'files' | 'rules' | 'classic' | 'graphql', string | Error>> = {}): Route {
+function routes(over: Partial<Record<'view' | 'files' | 'rules' | 'classic' | 'graphql' | 'baseRuns', string | Error>> = {}): Route {
   return (args) => {
+    if (args[0] === 'api' && args.some((a) => a.includes('/commits/'))) return over.baseRuns ?? BASE_RUNS;
     if (args[0] === 'pr' && args[1] === 'view') return over.view ?? VIEW;
     if (args[0] === 'api' && args[1] === 'graphql') return over.graphql ?? THREADS;
     if (args[0] === 'api' && args.some((a) => a.includes('/pulls/7/files'))) return over.files ?? FILES;
@@ -174,6 +187,8 @@ test('readGateFacts reads the PR, its files, the required checks and the threads
   assert.equal(byName['ci/ok'].conclusion, 'SUCCESS');
   assert.equal(byName['ci/bad'].conclusion, 'ERROR');
   assert.equal(f.checks.length, 4);
+  assert.deepEqual(f.baseChecks, [{ name: 'test', status: 'COMPLETED', conclusion: 'SUCCESS' }, { name: 'deploy', status: 'IN_PROGRESS', conclusion: null }]);
+  assert.deepEqual(calls.find((c) => c.some((a) => a.includes('/commits/'))), ['api', '--paginate', '--slurp', 'repos/acme/app/commits/main/check-runs?per_page=100']);
   assert.deepEqual(calls.find((c) => c[1] === 'view'), ['pr', 'view', URL_, '--json', 'url,state,isDraft,mergeable,baseRefName,headRefOid,changedFiles,statusCheckRollup']);
   assert.deepEqual(calls.find((c) => c.some((a) => a.includes('/files'))), ['api', '--paginate', '--slurp', 'repos/acme/app/pulls/7/files?per_page=100']);
   assert.ok(calls.some((c) => c[0] === 'api' && c[1] === 'repos/acme/app/rules/branches/main'));
@@ -182,7 +197,7 @@ test('readGateFacts reads the PR, its files, the required checks and the threads
   assert.ok(gql.some((a) => a.includes('reviewThreads(first:100)') && a.includes('pageInfo{hasNextPage}')));
   assert.ok(gql.includes('owner=acme') && gql.includes('name=app') && gql.includes('number=7'));
   const r = evaluateGate(f);
-  assert.deepEqual(r.failures.map((x) => [x.fact, x.hard]).sort(), [['checks', false], ['holdPaths', true], ['threads', false]]);
+  assert.deepEqual(r.failures.map((x) => [x.fact, x.hard]).sort(), [['baseChecks', false], ['checks', false], ['holdPaths', true], ['threads', false]]);
 });
 
 test('readGateFacts: a file count other than changedFiles is a read error', async () => {

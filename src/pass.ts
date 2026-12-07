@@ -54,6 +54,8 @@ export interface Job {
   tellSince?: number;
   // With a PASS at its head: since when the gate has waited on soft facts, and how many gate runs in a row threw.
   gateWaitSince?: number;
+  // The head SHA whose room was asked to rebase on a conflict with the base.
+  rebaseToldFor?: string;
   gateErrors?: number;
   updatedAt: number;
 }
@@ -494,6 +496,18 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
         continue;
       }
       const hard = result.failures.filter((x) => x.hard);
+      const conflict = result.failures.some((x) => x.fact === 'mergeable' && /CONFLICTING/.test(x.reason));
+      if (conflict && hard.length === 0 && job.room !== undefined && job.rebaseToldFor !== job.headSha) {
+        const text = `maître pass: ${job.url} conflicts with ${projectBase}. Rebase the branch on origin/${projectBase} (or merge it in), fix the conflicts, run the tests the change reaches, and push.`;
+        let failed: { why: string; transient: boolean } | undefined;
+        try {
+          failed = await tell(job.room, text, env);
+        } catch (err) {
+          failed = { why: message(err), transient: true };
+        }
+        if (failed === undefined) patch(job, (j) => (j.headSha === job.headSha ? { ...j, rebaseToldFor: job.headSha } : undefined));
+        else once(`maitre: pass: could not ask ${job.room} to rebase yet: ${failed.why}`);
+      }
       if (!result.ok && hard.length === 0) {
         const after = patch(job, (j) => (j.state === 'verifying' && j.headSha === job.headSha ? { ...j, gateWaitSince: j.gateWaitSince ?? now, gateErrors: 0 } : undefined));
         if (after !== undefined && now - (after.gateWaitSince ?? now) >= s.gateWaitMs) {

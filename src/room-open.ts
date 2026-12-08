@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { isClosing, ownsClosing } from './closing.js';
 import { countsAsActivity, type HookLine } from './events.js';
 import {
@@ -16,6 +15,7 @@ import {
   paneCwd,
   listPanes,
   listWorkspaces,
+  type Workspaces,
   prompt,
   readPane,
   runInPane,
@@ -24,7 +24,7 @@ import {
   type AgentInfo,
 } from './herdr.js';
 import { defaultScanDeps, openerSession } from './outside.js';
-import { maitreHome, roomDir, roomSlug } from './paths.js';
+import { maitreHome, roomDir, roomSlug, sleep, MAITRE_BIN } from './paths.js';
 import { shownText } from './pending.js';
 import { cells, plainOf } from './prompt-screen.js';
 import { dropPrState, readsNotice, roomPr } from './pr-state.js';
@@ -44,9 +44,7 @@ export const TRUST_LINE = 'answer the folder-trust question in the lounge or its
 
 // 'unknown': herdr detects the room's agent but cannot tell its state.
 export type RoomLiveness = 'working' | 'blocked' | 'idle' | 'unknown' | 'not running';
-type Workspaces = { id: string; label: string }[];
 
-const MAITRE_BIN = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'maitre');
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,63}$/;
 // Linux caps a single argv string at 128 KiB, and the brief reaches claude as one.
 export const MAX_BRIEF_BYTES = 100_000;
@@ -74,8 +72,6 @@ const notRunning = (rec: RoomRecord, env: NodeJS.ProcessEnv) =>
   );
 const waitingOnYou = (room: string) => new Error(`room ${room} is waiting on you — answer it in its tab`);
 const noRoom = (room: string) => new Error(`no room named ${room} — open it with: maitre room open …`);
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function roomLabel(rec: Pick<RoomRecord, 'room' | 'project'>): string {
   return `${rec.project ?? 'scratch'} / ${rec.room}`;
@@ -400,13 +396,9 @@ async function confirmed(file: string, offset: number, text: string, ms: number)
   }
 }
 
-export async function sendToRoom(
-  room: string,
-  text: string,
-  env: NodeJS.ProcessEnv = process.env,
-  opts: { confirmMs?: number } = {},
-): Promise<Delivered['result']> {
-  return (await deliverToRoom(room, text, env, opts)).result;
+export function confirmOpts(env: NodeJS.ProcessEnv): { confirmMs?: number } {
+  const ms = Number(env.MAITRE_SEND_CONFIRM_MS);
+  return Number.isFinite(ms) && ms > 0 ? { confirmMs: ms } : {};
 }
 
 // herdr's prompt failed after it may have typed (a timeout, a bad answer): never "not sent".

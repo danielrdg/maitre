@@ -11,13 +11,15 @@ import { readPr, writePr } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
 import { closeRoom, closeWithMinutes, forTests } from '../src/janitor.js';
 import { closingFile, releaseClosing, takeClosing } from '../src/closing.js';
-import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
+import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, deliverToRoom, unwrapPasted } from '../src/room-open.js';
 import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 import { procReader } from '../src/outside.js';
 import { writeEntry } from './outside-fixtures.js';
+
+const sendToRoom = async (...args: Parameters<typeof deliverToRoom>) => (await deliverToRoom(...args)).result;
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MAITRE = join(ROOT, 'bin', 'maitre');

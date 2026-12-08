@@ -1,9 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-import { maitreHome } from './paths.js';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { maitreHome, REPO_ROOT } from './paths.js';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 interface RequestsModule {
   storeRequest(home: string, text: string): number;
@@ -12,7 +11,7 @@ interface RequestsModule {
 let loaded: Promise<RequestsModule> | undefined;
 
 function load(): Promise<RequestsModule> {
-  loaded ??= import(pathToFileURL(join(ROOT, 'hooks', 'requests.mjs')).href) as Promise<RequestsModule>;
+  loaded ??= import(pathToFileURL(join(REPO_ROOT, 'hooks', 'requests.mjs')).href) as Promise<RequestsModule>;
   return loaded;
 }
 

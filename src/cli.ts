@@ -1,8 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { VERSION } from './version.js';
 import { shellQuote } from './herdr.js';
 import { EventTail } from './event-tail.js';
@@ -14,13 +13,13 @@ import { LoungeTaken, claimLounge, liveLounge, readLoungeInfo, releaseLounge } f
 import { startLoungeServer, TicketStore } from './lounge-server.js';
 import { ensureLounge, hasDisplay, notifyDesktop, openWindow, ticketUrl, uiLang } from './open-app.js';
 import { configPath, loadConfig, passSettings, saveConfig, settings } from './config.js';
-import { maitreHome, roomSlug } from './paths.js';
+import { maitreHome, roomSlug, REPO_ROOT } from './paths.js';
 import { NO_PROJECTS, readIndex, scanProjects, writeIndex } from './projects.js';
 import { formatCheck, runChecks, systemDoctorProbes } from './doctor.js';
 import { closeRoom, formatDecisions, janitorTick } from './janitor.js';
 import { defaultScanDeps, scanOutside } from './outside.js';
 import { reserve } from './queue.js';
-import { deliverToRoom, describeDelivery, describeOpen, listRoomRows, openRoom, type RoomRow } from './room-open.js';
+import { deliverToRoom, describeDelivery, describeOpen, listRoomRows, openRoom, type RoomRow, confirmOpts } from './room-open.js';
 import { attach, runReception, startMaitre } from './reception.js';
 import { parseSetupArgs, runSetup, type SetupOptions } from './setup.js';
 import { recordRoomExit, reservedFlag, runRoom } from './room-run.js';
@@ -453,11 +452,6 @@ function formatRows(rows: RoomRow[]): string[] {
   return cells.map((c) => c.map((v, i) => (i === c.length - 1 ? v : v.padEnd(widths[i]))).join('  '));
 }
 
-function sendConfirm(): { confirmMs?: number } {
-  const ms = Number(process.env.MAITRE_SEND_CONFIRM_MS);
-  return Number.isFinite(ms) && ms > 0 ? { confirmMs: ms } : {};
-}
-
 const noWindowReason = (env: NodeJS.ProcessEnv): string => (hasDisplay(env) ? 'no browser found (google-chrome or xdg-open)' : 'no display for a window');
 
 // Usually run from an app icon or a shortcut, with no terminal to read stderr: failures also notify.
@@ -507,7 +501,7 @@ async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-sen
     console.log(describeOpen(rec));
   } else if (args.cmd === 'room-send') {
     const room = roomSlug(args.room);
-    const sent = await deliverToRoom(room, args.text, process.env, sendConfirm());
+    const sent = await deliverToRoom(room, args.text, process.env, confirmOpts(process.env));
     console.log(describeDelivery(room, sent));
     // A script (or a room sending to another) must not take a request that may sit unsent for delivered.
     if (sent.result === 'unsent') process.exitCode = 3;
@@ -648,7 +642,7 @@ export async function main(argv: string[]): Promise<void> {
         if (warning !== undefined) console.error(`maitre: warning: ${warning}`);
         console.log(args.json ? JSON.stringify(warning !== undefined ? { ...route, warning } : route) : describeRoute(id, route));
       } else {
-        for (const line of await dispatchRoute(args.id, process.env, sendConfirm())) {
+        for (const line of await dispatchRoute(args.id, process.env, confirmOpts(process.env))) {
           if (line.startsWith('warning: ')) console.error(`maitre: ${line}`);
           else console.log(line);
         }
@@ -780,7 +774,7 @@ export async function main(argv: string[]): Promise<void> {
     }
     process.exit(code);
   }
-  const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'lounge');
+  const root = join(REPO_ROOT, 'lounge');
   const startFailed = (why: string): void => {
     console.error(`maitre: could not start the lounge: ${why}`);
     process.exitCode = 1;

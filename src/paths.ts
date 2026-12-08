@@ -1,10 +1,20 @@
 import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const MAX_SLUG = 40;
 
+export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+export const MAITRE_BIN = join(REPO_ROOT, 'bin', 'maitre');
+
+export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+export function userHome(env: NodeJS.ProcessEnv): string {
+  return env.HOME || homedir();
+}
+
 export function maitreHome(env: NodeJS.ProcessEnv = process.env): string {
-  return env.MAITRE_HOME ? resolve(env.MAITRE_HOME) : join(homedir(), '.maitre');
+  return env.MAITRE_HOME ? resolve(env.MAITRE_HOME) : join(userHome(env), '.maitre');
 }
 
 // Mirrored in hooks/maitre-hook.mjs, which cannot import from dist/.

@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url';
 import {
   RoomBlockedError,
   agentInfo,
-  agentStatus,
   closeWorkspace,
   createWorkspace,
   HerdrError,
@@ -131,7 +130,7 @@ test('prompt maps the agent_blocked error to RoomBlockedError', async () => {
 
 test('agentInfo returns status and agent name', async () => {
   assert.deepEqual(await agentInfo('w1:p1'), { status: 'idle', agent: 'claude' });
-  assert.equal(await agentStatus('w1:p1'), 'idle');
+  assert.equal((await agentInfo('w1:p1')).status, 'idle');
   assert.deepEqual(calls()[0], ['--session', 'maitre', 'agent', 'get', 'w1:p1']);
 });
 
@@ -143,7 +142,7 @@ test('a bare shell pane (agent_not_found, pane exists) is unknown without an age
     ['--session', 'maitre', 'agent', 'get', 'w1:p1'],
     ['--session', 'maitre', 'pane', 'get', 'w1:p1'],
   ]);
-  assert.equal(await agentStatus('w1:p1'), 'unknown');
+  assert.equal((await agentInfo('w1:p1')).status, 'unknown');
 });
 
 test('the done agent state is idle, both from agent get and from a prompt wait', async () => {
@@ -162,12 +161,12 @@ test('a reply without what the call needs is bad_response', async () => {
   await assert.rejects(prompt('w1:p1', 'go', { wait: true }), bad);
 });
 
-test('agentStatus is gone when herdr reports the pane missing', async () => {
+test('agentInfo says gone when herdr reports the pane missing', async () => {
   process.env.FAKE_HERDR_REPLY_agent_get = JSON.stringify({ error: { code: 'agent_not_found', message: 'nf' } });
   process.env.FAKE_HERDR_EXIT_agent_get = '1';
   process.env.FAKE_HERDR_REPLY_pane_get = JSON.stringify({ error: { code: 'pane_not_found', message: 'nf' } });
   process.env.FAKE_HERDR_EXIT_pane_get = '1';
-  assert.equal(await agentStatus('w9:p9'), 'gone');
+  assert.equal((await agentInfo('w9:p9')).status, 'gone');
 });
 
 test('error JSON on stderr, where herdr 0.8.2 prints it, keeps its code', async () => {
@@ -179,7 +178,7 @@ test('error JSON on stderr, where herdr 0.8.2 prints it, keeps its code', async 
   assert.deepEqual(await agentInfo('w1:p1'), { status: 'unknown' });
   process.env.FAKE_HERDR_REPLY_pane_get = JSON.stringify({ error: { code: 'pane_not_found', message: 'nf' } });
   process.env.FAKE_HERDR_EXIT_pane_get = '1';
-  assert.equal(await agentStatus('w9:p9'), 'gone');
+  assert.equal((await agentInfo('w9:p9')).status, 'gone');
   process.env.FAKE_HERDR_REPLY_workspace_close = JSON.stringify({ error: { code: 'workspace_not_found', message: 'nf' } });
   process.env.FAKE_HERDR_EXIT_workspace_close = '1';
   await assert.rejects(closeWorkspace('w9'), (e: { code?: string }) => e.code === 'workspace_not_found');

@@ -7,7 +7,7 @@ import { settings } from './config.js';
 import { cleanEnv } from './env.js';
 import { tryFileLock } from './file-lock.js';
 import { warnOnce } from './floors.js';
-import { ensureServer, herdrSession, listWorkspaces } from './herdr.js';
+import { ensureServer, herdrSession, listWorkspaces, type Workspaces } from './herdr.js';
 import { writeMinutes } from './minutes.js';
 import { appendOutcomeLine, buildCloseLine, countBlocks, finalClose, type CloseFacts, type CloseHow } from './outcomes.js';
 import { maitreHome, roomSlug } from './paths.js';
@@ -392,7 +392,7 @@ interface Tick {
   idleMs: number;
   releaseMs: number;
   dryRun: boolean;
-  workspaces: { id: string; label: string }[];
+  workspaces: Workspaces;
   close: CloseDeps;
   park: ParkDeps;
   hooks: Hooks;
@@ -593,7 +593,7 @@ async function tick(env: NodeJS.ProcessEnv, deps: TickDeps, hooks: Hooks): Promi
   const recs = listRooms(env).filter((r) => isRecord(r) && r.closedBy === undefined);
   if (recs.length === 0) return [];
   let herdrError: string | undefined;
-  let workspaces: { id: string; label: string }[] = [];
+  let workspaces: Workspaces = [];
   try {
     await ensureServer(env);
     workspaces = await listWorkspaces();

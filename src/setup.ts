@@ -4,13 +4,12 @@ import { chmodSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmdirSync
 import { homedir, tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { loadConfig, writeJsonAtomic } from './config.js';
 import { HERDR_INSTALL } from './herdr.js';
 import { importHistory } from './history-import.js';
 import { HISTORY, summarizeSession } from './history.js';
 import { findBinary, unitFile } from './open-app.js';
-import { maitreHome } from './paths.js';
+import { maitreHome, MAITRE_BIN, REPO_ROOT } from './paths.js';
 import { scanProjects } from './projects.js';
 import { runtimeContent, runtimeFile } from './runtime-pointer.js';
 import { claudeProjectsDir, findTranscripts, TranscriptSkip, transcriptLines } from './transcripts.js';
@@ -20,8 +19,6 @@ export const PLUGIN_ID = 'maitre@maitre';
 export const MARKETPLACE = 'danielrdg/maitre';
 export const KEYBINDING_PATH = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/maitre/';
 
-const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const MAITRE_BIN = join(REPO, 'bin', 'maitre');
 const MISSING = 'Node.js or the maître folder is missing; run ./setup again from the maître folder';
 const ICON_SIZES = [192, 512];
 const MEDIA_KEYS = 'org.gnome.settings-daemon.plugins.media-keys';
@@ -107,7 +104,7 @@ interface Paths {
 
 function setupPaths(env: NodeJS.ProcessEnv): Paths {
   const home = env.HOME || homedir();
-  const mh = env.MAITRE_HOME ? resolve(env.MAITRE_HOME) : join(home, '.maitre');
+  const mh = maitreHome(env);
   const data = env.XDG_DATA_HOME || join(home, '.local', 'share');
   const paths = {
     mh,
@@ -119,7 +116,7 @@ function setupPaths(env: NodeJS.ProcessEnv): Paths {
     manifest: join(mh, 'installed.json'),
     pointer: runtimeFile(env),
   };
-  for (const p of [...Object.values(paths), process.execPath, REPO]) {
+  for (const p of [...Object.values(paths), process.execPath, REPO_ROOT]) {
     if (/[\n\r]/.test(p)) throw new Error(`cannot set up with a line break in a path: ${JSON.stringify(p)}`);
   }
   return paths;
@@ -386,7 +383,7 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
   }
 
   for (const size of ICON_SIZES) {
-    const from = join(REPO, 'docs', 'assets', `icon-${size}.png`);
+    const from = join(REPO_ROOT, 'docs', 'assets', `icon-${size}.png`);
     const to = join(p.data, 'icons', 'hicolor', `${size}x${size}`, 'apps', 'maitre.png');
     const current = probe.sha256(to);
     const mine = current === undefined || current === probe.sha256(from) || manifest.files.some((f) => f.path === to && f.sha256 === current);

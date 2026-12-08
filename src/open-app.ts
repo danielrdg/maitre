@@ -1,16 +1,13 @@
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { accessSync, chmodSync, closeSync, constants, existsSync, mkdirSync, openSync, statSync } from 'node:fs';
 import { request } from 'node:http';
-import { homedir } from 'node:os';
-import { delimiter, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, join } from 'node:path';
 import { asUiLang, loadConfig, type UiLang } from './config.js';
 import { warnOnce } from './floors.js';
 import { cleanEnv } from './env.js';
 import { liveLounge, probeLounge, type LoungeInfo } from './lounge-file.js';
-import { maitreHome } from './paths.js';
+import { maitreHome, sleep, MAITRE_BIN, userHome } from './paths.js';
 
-const MAITRE_BIN = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin', 'maitre');
 // Chromium is never tried: on Ubuntu its apt packages exec the snap, which cannot use a profile under a hidden directory.
 const CHROMES = ['google-chrome', 'google-chrome-stable'];
 const PROMPT_W = 560;
@@ -29,8 +26,6 @@ export interface Screen {
   x: number;
   y: number;
 }
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function findBinary(name: string, env: NodeJS.ProcessEnv): string | undefined {
   for (const dir of (env.PATH ?? '').split(delimiter)) {
@@ -181,7 +176,7 @@ export function uiLang(env: NodeJS.ProcessEnv = process.env): UiLang {
 }
 
 export function unitFile(env: NodeJS.ProcessEnv): string {
-  const config = env.XDG_CONFIG_HOME || join(env.HOME || homedir(), '.config');
+  const config = env.XDG_CONFIG_HOME || join(userHome(env), '.config');
   return join(config, 'systemd', 'user', 'maitre.service');
 }
 

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { isClosing } from './closing.js';
 import { ANSWERED_EVENT, type HookLine } from './events.js';
 import { agentInfo, readPane, sendKeys, sendText } from './herdr.js';
-import { roomSlug } from './paths.js';
+import { roomSlug, sleep } from './paths.js';
 import { shownText } from './pending.js';
 import { freeTextField, promptShown, readPrompt, sameOptions, showsOption, type Prompt, type ShownOption } from './prompt-screen.js';
 import { fileSize, isRecord, linesSince, probeRoom, readEventsTail, roomEventsFile } from './room-open.js';
@@ -46,7 +46,6 @@ const MAX_PENDING = 50;
 const answering = new Set<string>();
 
 const refuse = (reason: string): AnswerResult => ({ ok: false, reason, needsYou: true });
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const flat = (s: string): string => s.replace(/\s+/g, ' ').trim();
 const bare = (s: string): string => s.replace(/\s+/g, '');
 const freeText = (p: Plan): p is Extract<Plan, { text: string }> => 'text' in p;

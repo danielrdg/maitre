@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { conversationTurns } from './conversation.js';
 import { HOOK_EVENTS, type HookLine } from './events.js';
 import { warnOnce } from './floors.js';
@@ -17,10 +17,11 @@ import { sessionKey, type LiveSessions } from './sessions.js';
 import { isSessionId } from './text.js';
 import { transcriptStamp } from './minutes.js';
 import { claudeProjectsDir } from './transcripts.js';
+import { REPO_ROOT } from './paths.js';
+import { notAllowed } from './lounge-server.js';
 
 // The plugin's own helpers, loaded from where it lives: it is plain ESM that tsc never copies to dist/.
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const { str, isObject } = (await import(pathToFileURL(join(ROOT, 'plugin', 'hooks', 'trim.mjs')).href)) as {
+const { str, isObject } = (await import(pathToFileURL(join(REPO_ROOT, 'plugin', 'hooks', 'trim.mjs')).href)) as {
   str: (v: unknown, cap: Cap) => string | undefined;
   isObject: (v: unknown) => v is Record<string, unknown>;
 };
@@ -370,13 +371,6 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
       if (res.headersSent) res.destroy();
       else fail(res, 500, 'the request could not be handled');
     });
-  };
-
-  const notAllowed = (req: IncomingMessage, res: ServerResponse, allow: string): true => {
-    req.resume();
-    res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow });
-    res.end('Method not allowed');
-    return true;
   };
 
   const forbidden = (req: IncomingMessage, res: ServerResponse): true => {

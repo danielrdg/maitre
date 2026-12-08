@@ -14,8 +14,12 @@ concurrency:
 
 jobs:
   test:
-    name: npm test
-    runs-on: ubuntu-24.04
+    name: npm test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -24,4 +28,8 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: npm run build
+      - run: node scripts/run-tests.mjs
+      - name: lounge demo smoke
+        if: ${{ !cancelled() }}
+        run: node scripts/smoke-demo.mjs

@@ -1,0 +1,4 @@
+# LF on every checkout (tests compare file contents); fixtures captured with CRLF stay as stored.
+* text=auto eol=lf
+*.ansi -text
+lounge/fonts/OFL-*.txt -text

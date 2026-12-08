@@ -537,6 +537,23 @@ export async function runHistoryImport(run: () => Promise<unknown>, err: (line: 
   }
 }
 
+// Cooked mode: Ctrl-C still kills the process. Paused after, so herdr alone reads the terminal.
+function pressEnter(): Promise<void> {
+  process.stdout.write('press Enter to continue');
+  return new Promise((done) => {
+    const go = () => {
+      process.stdin.pause();
+      done();
+    };
+    process.stdin.once('data', go).once('end', go);
+  });
+}
+
+// herdr takes the whole terminal, which hides what was printed just before. Inside herdr nothing attaches.
+export async function pauseForWarnings(warnings: string[], tty: { stdin?: boolean; stdout?: boolean }, env: NodeJS.ProcessEnv, wait: () => Promise<void> = pressEnter): Promise<void> {
+  if (warnings.length > 0 && tty.stdin && tty.stdout && !env.HERDR_ENV) await wait();
+}
+
 export async function main(argv: string[]): Promise<void> {
   const args = parseArgs(argv);
   if (args.cmd === 'version') {
@@ -562,6 +579,7 @@ export async function main(argv: string[]): Promise<void> {
       const r = await startMaitre(process.env, Number.isFinite(ms) && ms > 0 ? { trustTimeoutMs: ms } : {});
       for (const n of r.notes) console.log(n);
       for (const w of r.warnings) console.error(`maitre: warning: ${w}`);
+      await pauseForWarnings(r.warnings, { stdin: process.stdin.isTTY, stdout: process.stdout.isTTY }, process.env);
     } catch (err) {
       console.error(`maitre: ${(err as Error).message}`);
       process.exitCode = 1;

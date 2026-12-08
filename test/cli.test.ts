@@ -29,8 +29,8 @@ test('parseArgs parses lounge flags', () => {
 });
 
 test('parseArgs parses serve, which never opens a window', () => {
-  assert.deepEqual(parseArgs(['serve']), { cmd: 'serve', demo: false, port: 8737, open: false, lang: 'en' });
-  assert.deepEqual(parseArgs(['serve', '--port', '9000']), { cmd: 'serve', demo: false, port: 9000, open: false, lang: 'en' });
+  assert.deepEqual(parseArgs(['serve']), { cmd: 'serve', demo: false, port: 8737, open: false });
+  assert.deepEqual(parseArgs(['serve', '--port', '9000']), { cmd: 'serve', demo: false, port: 9000, open: false });
 });
 
 test('parseArgs: serve rejects --demo, --no-open and --lang', () => {
@@ -136,8 +136,29 @@ test('maitre lounge that cannot open its window says which URL to open by hand, 
   }
 });
 
+test('maitre lounge takes its language from the config, else the locale, and --lang wins', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-lang-'));
+  const printed = async (extra: string[] = []) => {
+    const p = run(home, ['lounge', '--demo', '--no-open', '--port', '0', ...extra], { LANG: 'pt_BR.UTF-8' });
+    try {
+      return new URL((await p.line(/maitre lounge: (\S+)\n/))[1]!).searchParams.get('lang');
+    } finally {
+      p.child.kill('SIGTERM');
+      await p.exited;
+    }
+  };
+  try {
+    assert.equal(await printed(), 'pt-BR');
+    assert.equal(await printed(['--lang', 'en']), null);
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ lang: 'en' }));
+    assert.equal(await printed(), null);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test('parseArgs defaults', () => {
-  assert.deepEqual(parseArgs(['lounge']), { cmd: 'lounge', demo: false, port: 8737, open: true, lang: 'en' });
+  assert.deepEqual(parseArgs(['lounge']), { cmd: 'lounge', demo: false, port: 8737, open: true });
   assert.equal(parseArgs([]).cmd, 'start');
   assert.equal(parseArgs(['--version']).cmd, 'version');
 });

@@ -279,7 +279,7 @@ test('maitre: creates the reception and the lounge once, quoted tokens only, and
   const runs = herdrCalls('pane', 'run').map((c) => c[3]);
   assert.deepEqual(runs, [
     [MAITRE, 'reception'].map(shellQuote).join(' '),
-    [MAITRE, 'lounge', '--no-open'].map(shellQuote).join(' '),
+    [MAITRE, 'lounge', '--no-open', '--lang', 'en'].map(shellQuote).join(' '),
   ]);
   assert.deepEqual(herdrCalls('workspace', 'focus'), [['workspace', 'focus', 'w1']]);
 
@@ -350,6 +350,14 @@ test('maitre: the lounge URL is read even when the pane wraps it', async () => {
   process.env.FAKE_HERDR_WRAP = '37';
   const r = await startMaitre(process.env, { ...FAST, open: () => {} });
   assert.equal(r.url, loungeUrl);
+});
+
+test('maitre: the lounge tab gets the configured language, and its URL with lang is read', async () => {
+  writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ lang: 'pt' }));
+  process.env.FAKE_HERDR_LOUNGE_URL = `${loungeUrl}&lang=pt-BR`;
+  const r = await startMaitre(process.env, { ...FAST, open: () => {} });
+  assert.equal(r.url, `${loungeUrl}&lang=pt-BR`);
+  assert.equal(herdrCalls('pane', 'run').at(-1)![3], [MAITRE, 'lounge', '--no-open', '--lang', 'pt-BR'].map(shellQuote).join(' '));
 });
 
 test('maitre: stale room tabs are closed and marked not running; live rooms are left alone', async () => {

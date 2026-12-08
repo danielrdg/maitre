@@ -118,7 +118,7 @@ async function lounge(run, args) {
   // Append mode: the log is rewritten below without the key, and the lounge's later lines still land at its end.
   writeFileSync(log, '');
   const fd = openSync(log, 'a');
-  const child = spawn(process.execPath, [MAITRE, 'lounge', ...(live ? [] : ['--demo']), '--no-open', '--port', '0'], {
+  const child = spawn(process.execPath, [MAITRE, 'lounge', ...(live ? [] : ['--demo']), '--no-open', '--port', '0', '--lang', 'en'], {
     cwd: run,
     env: runEnv(run),
     detached: true,

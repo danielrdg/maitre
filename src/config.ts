@@ -35,6 +35,12 @@ export interface ProjectOverride {
 
 export type UiLang = 'en' | 'pt-BR';
 
+// `pt`, `pt_BR` and `pt-br` are how people write it.
+export function asUiLang(x: unknown): UiLang | undefined {
+  if (x === 'en') return 'en';
+  return typeof x === 'string' && /^pt([-_]br)?$/i.test(x) ? 'pt-BR' : undefined;
+}
+
 export interface MaitreConfig {
   roots: string[];
   projects: Record<string, ProjectOverride>;
@@ -94,8 +100,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MaitreConfig {
   // fromEntries defines own properties, so a "__proto__" key stays data instead of setting the prototype.
   const extras = raw && typeof raw === 'object' && !Array.isArray(raw) ? Object.fromEntries(Object.entries(raw).filter(([k]) => !KNOWN_KEYS.has(k))) : {};
   const cfg: MaitreConfig = { ...extras, roots, projects };
-  if (raw?.lang === 'en' || raw?.lang === 'pt-BR') cfg.lang = raw.lang;
   // Kept as written, valid or not: settings() validates and warns, and a save must not drop what the user typed.
+  // An unknown lang stays too; uiLang() warns about it.
+  if (raw?.lang !== undefined) cfg.lang = asUiLang(raw.lang) ?? raw.lang;
   if (raw?.capacity !== undefined) cfg.capacity = raw.capacity;
   if (raw?.janitor !== undefined) cfg.janitor = raw.janitor;
   if (raw?.vault !== undefined) cfg.vault = raw.vault;

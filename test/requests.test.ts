@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { storeRequest } from '../src/requests.js';
@@ -39,7 +40,43 @@ test('storeRequest keeps the text byte for byte', async () => {
   }
 });
 
-// Each child says it is ready, then both allocate at once when told to go.
+// The folder scan misses every file, as when other processes create them after it.
+test('storeRequest still stores when the first 60 ids are taken behind its back', async (t) => {
+  const home = tmpHome();
+  try {
+    const dir = join(home, 'reception', 'requests');
+    mkdirSync(dir, { recursive: true });
+    for (let i = 1; i <= 60; i++) writeFileSync(join(dir, `${i}.md`), 'taken');
+    const scan = t.mock.method(fs, 'readdirSync', () => []);
+    syncBuiltinESMExports();
+    const id = await storeRequest('mine', { MAITRE_HOME: home });
+    assert.equal(id, '61');
+    assert.equal(scan.mock.callCount(), 1);
+    assert.equal(readFileSync(join(dir, '61.md'), 'utf8'), 'mine');
+    assert.equal(statSync(join(dir, '61.md')).mode & 0o777, 0o600);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('storeRequest throws, naming the folder, when no id can be created', async (t) => {
+  const home = tmpHome();
+  try {
+    t.mock.method(fs, 'openSync', () => {
+      throw Object.assign(new Error('exists'), { code: 'EEXIST' });
+    });
+    syncBuiltinESMExports();
+    await assert.rejects(storeRequest('mine', { MAITRE_HOME: home }), /no free request id in .*requests after 10000 tries/);
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// Each child says it is ready, then all allocate at once when told to go.
 const ALLOCATOR = `
 const { storeRequest } = await import(process.argv[1]);
 const [, , home, tag, n] = process.argv;
@@ -51,11 +88,11 @@ process.stdin.once('data', () => {
 process.stdout.write('ready\\n');
 `;
 
-test('two processes allocating at once never get the same id', async () => {
+test('four processes allocating at once never get the same id', async () => {
   const home = tmpHome();
   const module = new URL('../../hooks/requests.mjs', import.meta.url).href;
-  const n = 200;
-  const children = ['a', 'b'].map((tag) => {
+  const n = 400;
+  const children = ['a', 'b', 'c', 'd'].map((tag) => {
     const child = spawn(process.execPath, ['--input-type=module', '-e', ALLOCATOR, module, home, tag, String(n)], { stdio: ['pipe', 'pipe', 'inherit'] });
     let out = '';
     child.stdout.setEncoding('utf8').on('data', (c: string) => (out += c));
@@ -67,9 +104,10 @@ test('two processes allocating at once never get the same id', async () => {
     await Promise.all(children.map((c) => c.ready));
     for (const c of children) c.child.stdin.write('go\n');
     const results = await Promise.all(children.map((c) => c.done));
-    assert.equal(new Set(results.flat()).size, 2 * n);
+    assert.ok(results.flat().every((id) => Number.isInteger(id)));
+    assert.equal(new Set(results.flat()).size, 4 * n);
     const dir = join(home, 'reception', 'requests');
-    assert.equal(readdirSync(dir).length, 2 * n);
+    assert.equal(readdirSync(dir).length, 4 * n);
     results.forEach((ids, k) => ids.forEach((id, i) => assert.equal(readFileSync(join(dir, `${id}.md`), 'utf8'), `${children[k]!.tag}-${i}`)));
   } finally {
     for (const c of children) c.child.kill('SIGKILL');

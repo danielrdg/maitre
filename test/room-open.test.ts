@@ -771,6 +771,16 @@ test('room send confirms a multi-line message the room received as a paste', asy
   assert.equal(await sendToRoom('x', text, process.env, { confirmMs: 2000 }), 'delivered');
 });
 
+// A backend may type a tab as four spaces (tmux does); another may deliver it as it is.
+test('promptMatches takes a tab and four spaces as the same text', () => {
+  const sent = 'line one\n\tindented with tab\nline three';
+  assert.ok(promptMatches('line one\n    indented with tab\nline three', sent));
+  assert.ok(promptMatches(sent, sent));
+  assert.ok(promptMatches('fix:    the tab', 'fix:\tthe tab'));
+  assert.ok(promptMatches('fix:    the…', 'fix:\tthe tab'), 'clipped by the hook');
+  assert.ok(!promptMatches('fix: the tab', 'fix:\tthe tab'));
+});
+
 test('promptMatches ignores Claude Code\'s pasted-content wrapper on the stored side', () => {
   const sent = 'Quick arithmetic for a scratch room, no project needed:\nline 1';
   assert.ok(promptMatches(`\n\n<pasted_content id="3999">\n${sent}\n</pasted_content id="3999">\n`, sent));

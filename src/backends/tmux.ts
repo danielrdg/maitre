@@ -35,7 +35,7 @@ const FACTS = '#{pane_dead}\t#{pane_pid}\t#{@maitre_room}\t#{@maitre_run}\t#{@ma
 
 // Claude Code in tmux draws its cursor as an inverse space; alone after the ❯ it would read as a draft. herdr's
 // screen, which inputText was measured on, does not carry it.
-const IDLE_CURSOR = /(❯(?:\x1b\[[0-9;]*m)*\u00a0)\x1b\[7m \x1b\[(?:0|27)?m(?=(?:\x1b\[[0-9;]*m)*$)/gm;
+const IDLE_CURSOR = /(❯(?:\x1b\[[0-9;]*m)*\u00a0)(?:\x1b\[[0-9;]*m)*\x1b\[7m(?:\x1b\[[0-9;]*m)* (?:\x1b\[[0-9;]*m)*$/gm;
 
 export interface LiveClaude {
   sessionId: string;

@@ -163,6 +163,8 @@ test('read: a cursor alone in the input box is not a draft', async () => {
   const read = async (typed: string) => inputText(await rig(() => ({ stdout: box(typed) })).backend.read(handle, { ansi: true }));
   assert.equal(await read('\x1b[7m \x1b[0m'), '');
   assert.equal(await read('\x1b[7m \x1b[27m'), '');
+  // Also seen: a colour between the inverse and the space, under a grey ❯.
+  assert.equal(await read('\x1b[7m\x1b[39m \x1b[0m'), '');
   assert.equal(await read('hi\x1b[7m \x1b[0m'), 'hi ');
   assert.equal(await read('\x1b[7mh\x1b[0mi'), 'hi');
   assert.equal(await read('\x1b[7m \x1b[0mhi'), ' hi');
@@ -360,11 +362,11 @@ test('attach inside tmux only says how', async () => {
 test('real tmux: open, read, type, kill', { skip: process.env.MAITRE_TMUX_IT === '1' ? false : 'needs MAITRE_TMUX_IT=1 and tmux' }, async () => {
   const socket = `maitre-it-${process.pid}`;
   const backend = createTmuxBackend({ scope: () => undefined });
-  const env = { MAITRE_TMUX_SOCKET: socket };
+  const env = { ...process.env, MAITRE_TMUX_SOCKET: socket };
   const saved = process.env.MAITRE_TMUX_SOCKET;
   process.env.MAITRE_TMUX_SOCKET = socket;
   try {
-    const h = await backend.open({ label: 'it / sh#{pid};', cwd: root, argv: ['sh'], env: { ...env, K: 'v;' } });
+    const h = await backend.open({ label: 'it / sh#{pid};', cwd: root, argv: ['sh'], env: { MAITRE_TMUX_SOCKET: socket, K: 'v;' } });
     assert.ok((await backend.list(env)).some((w) => w.id === h.windowId && w.label === 'it / sh#{pid};'));
     await backend.text(h, 'echo "got $K ❯"');
     await backend.keys(h, 'enter');

@@ -124,6 +124,9 @@ export function createLiveCast(world, { onMerged = () => {} } = {}) {
   const { agents } = world;
   const mains = new Map();
   const subs = new Map();
+  // The last room sent per id, and the floor claim it was applied with: floors change without room events.
+  const raws = new Map();
+  const claimed = new Map();
   // Rooms with subagents, id → floor, in the order they started: a floor has one armchair.
   const orchestrators = new Map();
   // Rooms already known as merged. The notice, the pass and the dance come and go apart, so it sticks
@@ -158,7 +161,7 @@ export function createLiveCast(world, { onMerged = () => {} } = {}) {
 
   function drop(id) {
     const gone = [...(mains.has(id) ? [mains.get(id)] : []), ...(subs.get(id)?.values() ?? [])].map(leave);
-    mains.delete(id); subs.delete(id); orchestrators.delete(id); merged.delete(id);
+    mains.delete(id); subs.delete(id); orchestrators.delete(id); merged.delete(id); raws.delete(id); claimed.delete(id);
     return gone;
   }
 
@@ -205,26 +208,46 @@ export function createLiveCast(world, { onMerged = () => {} } = {}) {
   }
 
   const floorOf = info => (world.floors ? info.project : '');
-  // info.orchestrating marks a room free to sit: one blocked or ready lends the chair, and keeps its place in line.
-  const holderOf = (floor, arriving) => [...orchestrators]
-    .find(([id, f]) => f === floor && (id === arriving || mains.get(id)?.info.orchestrating))?.[0];
+  // Where a session that opened rooms sits: the floor with the most of them still open, then the first one opened.
+  function claimOf({ session }) {
+    let best;
+    for (const f of (session && world.floors) || []) {
+      const o = f.openers?.find(x => x.session === session);
+      if (o && (!best || o.rooms > best.rooms || (o.rooms === best.rooms && o.since < best.since))) best = { project: f.project, rooms: o.rooms, since: o.since };
+    }
+    return best;
+  }
+  // Only a working figure takes a chair: one blocked or ready lends it, and keeps its place in line.
+  const free = room => liveState(room.state) === 'work';
+  // The opener that holds a floor's armchair: the most rooms there, then who opened first.
+  const openerAt = floor => [...raws]
+    .map(([id, room]) => ({ id, room, claim: claimOf(room) }))
+    .filter(o => o.claim?.project === floor && free(o.room))
+    .sort((a, b) => b.claim.rooms - a.claim.rooms || a.claim.since - b.claim.since)[0]?.id;
+  const holderOf = floor => openerAt(floor) ?? [...orchestrators].find(([id, f]) => f === floor && free(raws.get(id)))?.[0];
+
+  // Where a working figure goes: the armchair, next to an opener's armchair with its subagents, or the table.
+  function chairState(id, floor, hasSubs) {
+    if (holderOf(floor) === id) return 'boss';
+    return hasSubs && openerAt(floor) !== undefined ? 'bossSide' : 'work';
+  }
 
   // Settled before the figure moves, so a newcomer never walks to a taken chair and back.
-  function queueForChair(main, hasSubs) {
+  function queueForChair(main, hasSubs, claim) {
     const floor = floorOf(main.info);
-    if (!hasSubs || orchestrators.get(main.id) !== floor) orchestrators.delete(main.id);
-    if (!hasSubs) return;
-    orchestrators.set(main.id, floor);
-    if (main.state === 'boss' && holderOf(floor, main.id) !== main.id) main.state = 'work';
+    const waits = hasSubs && !claim;
+    if (!waits || orchestrators.get(main.id) !== floor) orchestrators.delete(main.id);
+    if (waits) orchestrators.set(main.id, floor);
+    if (main.state === 'boss' || (claim && main.state === 'work')) main.state = chairState(main.id, floor, hasSubs);
   }
 
   // After the rooms moved: a freed or reclaimed armchair changes hands.
   function seatBosses() {
     const moved = [];
-    for (const [id, floor] of orchestrators) {
-      const a = mains.get(id);
-      if (!a.info.orchestrating) continue;
-      const state = holderOf(floor) === id ? 'boss' : 'work';
+    for (const [id, room] of raws) {
+      const a = mains.get(id), hasSubs = !!a?.info.orchestrating;
+      if (!a || !free(room) || !(hasSubs || claimed.get(id))) continue;
+      const state = chairState(id, floorOf(a.info), hasSubs);
       if (a.state !== state) { shift(a, state); moved.push(a); }
     }
     return moved;
@@ -233,8 +256,15 @@ export function createLiveCast(world, { onMerged = () => {} } = {}) {
   function apply(room, arriving) {
     const { main, subagents } = roomToAgents(room);
     if (main.state === 'exit') return drop(main.id);
+    raws.set(main.id, room);
+    const claim = claimOf(room);
+    claimed.set(main.id, claim && JSON.stringify(claim));
+    if (claim) {
+      for (const spec of [main, ...subagents]) Object.assign(spec.info, { project: claim.project, kind: claim.project === SCRATCH ? 'scratch' : 'code' });
+      main.info.openedRooms = claim.rooms;
+    }
     watchMerge(room, main);
-    queueForChair(main, subagents.length > 0);
+    queueForChair(main, subagents.length > 0, claim);
     const a = mains.has(main.id) ? update(mains.get(main.id), main) : place(main, arriving);
     mains.set(main.id, a);
     const prev = subs.get(main.id) ?? new Map(), next = new Map();
@@ -253,12 +283,20 @@ export function createLiveCast(world, { onMerged = () => {} } = {}) {
       const arriving = seated; seated = true;
       const open = rooms.filter(r => r.state !== 'exit');
       const { remove } = diffRooms([...mains.keys()], open.map(r => String(r.room)));
-      const touched = [...remove.flatMap(drop), ...open.flatMap(r => apply(r, arriving))];
+      const gone = remove.flatMap(drop);
+      // Known before anyone is placed, so a runner listed before its floor's opener never takes the chair first.
+      for (const r of open) raws.set(String(r.room), r);
+      const touched = [...gone, ...open.flatMap(r => apply(r, arriving))];
       touched.push(...seatBosses());
       lineUp(!arriving);
       return touched;
     },
     room: room => { const touched = [...apply(room, true), ...seatBosses()]; lineUp(false); return touched; },
+    // world.floors changed: whoever's claim on a floor moved is applied again.
+    floors() {
+      const stale = [...raws].filter(([id, r]) => { const c = claimOf(r); return (c && JSON.stringify(c)) !== claimed.get(id); });
+      return [...stale.flatMap(([, r]) => apply(r, true)), ...seatBosses()];
+    },
     ids: () => [...mains.keys()],
   };
 }
@@ -302,7 +340,11 @@ const parse = data => { try { return JSON.parse(data); } catch { return null; } 
 const isRoom = r => !!r && typeof r === 'object' && typeof r.room === 'string' && typeof r.state === 'string';
 const isFloor = f => !!f && typeof f === 'object' && typeof f.project === 'string' && f.project !== ''
   && Number.isInteger(f.floor) && f.floor > 0 && typeof f.theme === 'string';
-const floorsOf = list => list.filter(isFloor).map(f => ({ project: f.project, floor: f.floor, theme: f.theme, locked: f.locked === true }));
+const isOpener = o => !!o && typeof o.session === 'string' && Number.isInteger(o.rooms) && o.rooms > 0 && Number.isFinite(o.since);
+const floorsOf = list => list.filter(isFloor).map(f => {
+  const openers = Array.isArray(f.openers) ? f.openers.filter(isOpener).map(({ session, rooms, since }) => ({ session, rooms, since })) : [];
+  return { project: f.project, floor: f.floor, theme: f.theme, locked: f.locked === true, ...(openers.length ? { openers } : {}) };
+});
 
 // A lounge server older than the building sends no floors at all: the page draws the single room it
 // knew, everyone in it. Either way the cast is cleared (the agents are returned, for their tags), so the

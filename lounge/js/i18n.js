@@ -1,5 +1,5 @@
 export const STATE_KEYS = Object.freeze([
-  'queue', 'coffee', 'work', 'slot', 'smoke', 'visitor', 'boss',
+  'queue', 'coffee', 'work', 'slot', 'smoke', 'visitor', 'boss', 'bossSide',
   'blocked', 'ready', 'whisky', 'dance', 'sleep', 'exit',
 ]);
 
@@ -14,6 +14,9 @@ export const STRINGS = {
     'state.smoke': 'Waiting on something outside',
     'state.visitor': 'Consulting Fable',
     'state.boss': 'House advisor',
+    'state.bossSide': 'Orchestrator',
+    'state.orchestratingRooms.one': 'Orchestrating {n} room',
+    'state.orchestratingRooms.many': 'Orchestrating {n} rooms',
     'state.orchestrating.one': 'Orchestrating {n} subagent',
     'state.orchestrating.many': 'Orchestrating {n} subagents',
     'state.blocked': 'Needs you',
@@ -278,6 +281,9 @@ export const STRINGS = {
     'state.smoke': 'Esperando algo de fora',
     'state.visitor': 'Consultando o Fable',
     'state.boss': 'Conselheiro da casa',
+    'state.bossSide': 'Orquestrador',
+    'state.orchestratingRooms.one': 'Orquestrando {n} sala',
+    'state.orchestratingRooms.many': 'Orquestrando {n} salas',
     'state.orchestrating.one': 'Orquestrando {n} subagente',
     'state.orchestrating.many': 'Orquestrando {n} subagentes',
     'state.blocked': 'Precisa de você',

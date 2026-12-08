@@ -698,7 +698,7 @@ test('a parked room sits on the couch, dimmed; a merged room dances; neither is 
   assert.equal(d.state, 'dance');
   assert.equal('parked' in d.info, false);
   assert.equal('parked' in roomToAgents(room({ state: 'couch' })).main.info, false);
-  assert.equal(STATE_KEYS.length, 13);
+  assert.equal(STATE_KEYS.length, 14);
   const { world, cast, hooks } = liveWorld();
   cast.snapshot([room({ room: 'p', state: 'parked' }), room({ room: 'c', state: 'couch' }), room({ room: 'd', state: 'dance' })]);
   settled(world, hooks);
@@ -1220,4 +1220,94 @@ test('a live room at work deals nothing on the timer', () => {
   createLiveCast(world).snapshot([room({ tools: 1 })]);
   assert.equal(world.agents[0].state, 'work');
   assert.equal(cardsDealt(world, 5).length, 0);
+});
+
+// The session that opened a floor's rooms.
+const opener = (session, rooms, since = 1) => ({ session, rooms, since });
+const floorsWith = (webshop = [], api = []) => [
+  { project: 'webshop', floor: 1, theme: 'hall', openers: webshop }, { project: 'api', floor: 2, theme: 'hall', openers: api },
+];
+// A Claude Code session that is no room's, working in another folder.
+const orch = (session, over = {}) => room({ room: `@${session}`, session, kind: 'scratch', outside: { label: session, folder: '~/other', host: 'terminal' }, ...over });
+const openedBuilding = floors => {
+  const b = building();
+  b.world.floors = floors;
+  const at = id => b.world.agents.find(a => a.id === id);
+  return { ...b, at };
+};
+
+test('the session that opened a floor\'s rooms takes its armchair, from another folder', () => {
+  const { cast, at } = openedBuilding(floorsWith([opener('o', 2)]));
+  cast.snapshot([orch('o')]);
+  const a = at('@o');
+  assert.deepEqual([a.state, a.x, a.y, a.info.project], ['boss', ...SPOTS.boss[0], 'webshop']);
+  assert.equal(stateText(a, 'en'), 'Orchestrating 2 rooms');
+  assert.equal(stateText(a, 'pt-BR'), 'Orquestrando 2 salas');
+  assert.equal(stateText({ state: 'boss', info: { openedRooms: 1 } }, 'en'), 'Orchestrating 1 room');
+  assert.equal(stateText({ state: 'boss', info: { openedRooms: 1 } }, 'pt-BR'), 'Orquestrando 1 sala');
+});
+
+test('a room running subagents stands next to an opener\'s armchair, whatever the order they come in', () => {
+  const { cast, at } = openedBuilding(floorsWith([opener('o', 2)]));
+  cast.snapshot([boss('a'), orch('o')]);
+  const a = at('a');
+  assert.deepEqual([a.state, a.x, a.y], ['bossSide', ...SPOTS.bossSide[0]], 'seated there at once, no walk');
+  assert.equal(stateText(a, 'en'), 'Orchestrating 2 subagents');
+  assert.equal(at('@o').state, 'boss');
+  cast.room(orch('o', { state: 'exit' }));
+  assert.equal(a.state, 'boss', 'with no opener left it takes the chair');
+  cast.room(orch('o'));
+  assert.equal(a.state, 'bossSide');
+});
+
+test('an opener on several floors sits where it opened the most', () => {
+  const { cast, at, states } = openedBuilding(floorsWith([opener('o', 1)], [opener('o', 3)]));
+  cast.snapshot([orch('o'), boss('a')]);
+  assert.deepEqual([at('@o').info.project, at('@o').info.openedRooms], ['api', 3]);
+  assert.equal(states().a, 'boss', 'the other floor keeps today\'s rule');
+});
+
+test('two openers on a floor: more rooms holds the armchair, then who opened first', () => {
+  const { cast, states } = openedBuilding(floorsWith([opener('few', 1, 1), opener('many', 2, 9)]));
+  cast.snapshot([orch('few'), orch('many')]);
+  assert.deepEqual(states(), { '@few': 'work', '@many': 'boss' });
+  const tie = openedBuilding(floorsWith([opener('late', 1, 9), opener('early', 1, 2)]));
+  tie.cast.snapshot([orch('late'), orch('early')]);
+  assert.deepEqual(tie.states(), { '@late': 'work', '@early': 'boss' });
+});
+
+test('a blocked or idle opener keeps that state and lends the armchair', () => {
+  const { cast, states } = openedBuilding(floorsWith([opener('o', 2)]));
+  cast.snapshot([orch('o'), boss('a')]);
+  for (const state of ['blocked', 'ready', 'queue']) {
+    cast.room(orch('o', { state }));
+    assert.deepEqual(states(), { '@o': state, a: 'boss' });
+  }
+  cast.room(orch('o'));
+  assert.deepEqual(states(), { '@o': 'boss', a: 'bossSide' });
+  cast.room(boss('a', { state: 'blocked' }));
+  assert.equal(states().a, 'blocked');
+});
+
+test('new floor openers move the cast with no room event, and only what changed is touched', () => {
+  const { world, cast, at, states } = openedBuilding(floorsWith());
+  cast.snapshot([orch('o'), boss('a')]);
+  assert.deepEqual(states(), { '@o': 'work', a: 'boss' }, 'no opener: today\'s rule');
+  assert.deepEqual(cast.floors(), []);
+  world.floors = floorsWith([opener('o', 1)]);
+  const touched = cast.floors();
+  assert.deepEqual(states(), { '@o': 'boss', a: 'bossSide' });
+  assert.ok(touched.includes(at('@o')) && touched.includes(at('a')));
+  world.floors = floorsWith();
+  cast.floors();
+  assert.deepEqual(states(), { '@o': 'work', a: 'boss' });
+  assert.equal(at('@o').info.project, 'scratch', 'back on its own floor');
+});
+
+test('LiveSource keeps a floor\'s valid openers and drops junk ones', () => {
+  const src = new LiveSource('api/events', () => {}, () => {}, { EventSource: FakeEventSource });
+  src.start();
+  const f = { project: 'api', floor: 1, theme: 'hall', locked: false };
+  FakeEventSource.last.emit('floors', JSON.stringify([{ ...f, openers: [opener('o', 2), { session: 3, rooms: 1 }, opener('p', 0), null] }]));
+  assert.deepEqual(src.floors, [{ ...f, openers: [opener('o', 2)] }]);
 });

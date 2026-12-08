@@ -49,7 +49,8 @@ export function herdrSandbox(): HerdrSandbox {
   // Window URLs carry the locale's language: tests must not depend on the machine's.
   for (const k of ['LC_ALL', 'LC_MESSAGES', 'LANG']) delete process.env[k];
   const vars = { FAKE_HERDR_LOG: log, FAKE_HERDR_STATE: stateFile, MAITRE_HOME: home, MAITRE_HERDR_SESSION: 'maitre-test' };
-  Object.assign(process.env, vars, { PATH: `${bin}${delimiter}${saved.PATH}` });
+  // An open records the Claude session above it: never the one running these tests.
+  Object.assign(process.env, vars, { MAITRE_CLAUDE_SESSIONS_DIR: join(dir, 'claude-sessions'), PATH: `${bin}${delimiter}${saved.PATH}` });
   // A spawned lounge scans Claude Code's session registry: never the machine's own.
   const env: NodeJS.ProcessEnv = { ...vars, CLAUDE_CONFIG_DIR: join(dir, 'claude-config'), PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
   return {

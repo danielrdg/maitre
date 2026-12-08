@@ -14,6 +14,7 @@ test('FLOOR.spots keeps every spot of the lounge', () => {
     blocked: [[300, 314], [322, 314]],
     visitor: [[470, 238]],
     boss: [[496, 192]],
+    bossSide: [[524, 196]],
     slot: [[314, 238], [345, 238]],
     coffee: [[378, 242], [412, 242]],
     whisky: [[454, 242], [432, 242]],
@@ -66,4 +67,10 @@ test('NPCS stand where they always stood', () => {
     assert.deepEqual([n.x, n.y], want[n.kind]);
   }
   assert.equal(NPCS.find(n => n.kind === 'waiter').dir, 1);
+});
+
+test('the spot next to the armchair is close to it and on the stage', () => {
+  const [[x, y]] = FLOOR.spots.bossSide, [[bx, by]] = FLOOR.spots.boss;
+  assert.ok(Math.abs(x - bx) <= 40 && Math.abs(y - by) <= 12);
+  assert.ok(x >= 9 && x <= FLOOR.size[0] - 9 && y > 34 && y < FLOOR.size[1]);
 });

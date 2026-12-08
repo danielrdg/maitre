@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { STATE_KEYS, STRINGS, t } from '../../lounge/js/i18n.js';
 
-const EXPECTED = ['queue', 'coffee', 'work', 'slot', 'smoke', 'visitor', 'boss', 'blocked', 'ready', 'whisky', 'dance', 'sleep', 'exit'];
+const EXPECTED = ['queue', 'coffee', 'work', 'slot', 'smoke', 'visitor', 'boss', 'bossSide', 'blocked', 'ready', 'whisky', 'dance', 'sleep', 'exit'];
 
 test('STATE_KEYS lists the 13 states in order', () => {
   assert.deepEqual([...STATE_KEYS], EXPECTED);

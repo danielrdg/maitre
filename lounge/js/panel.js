@@ -190,9 +190,11 @@ function usageFor(info, lang, now) {
   return { usageLabel: t('panel.inState', lang), usage: t('panel.minutes', lang, { minutes }) };
 }
 
-// The demo's boss is the house advisor; a live one is a room orchestrating its subagents.
+// The demo's boss is the house advisor; a live one orchestrates the rooms it opened or its subagents.
 export function stateText(agent, lang) {
-  const n = agent.state === 'boss' && agent.info?.orchestrating;
+  const rooms = agent.state === 'boss' && agent.info?.openedRooms;
+  if (rooms) return t(rooms === 1 ? 'state.orchestratingRooms.one' : 'state.orchestratingRooms.many', lang, { n: rooms });
+  const n = (agent.state === 'boss' || agent.state === 'bossSide') && agent.info?.orchestrating;
   if (n) return t(n === 1 ? 'state.orchestrating.one' : 'state.orchestrating.many', lang, { n });
   return t(`state.${agent.state}`, lang);
 }

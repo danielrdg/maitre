@@ -135,7 +135,7 @@ export function boot(doc = document) {
         // A balloon sits over the head: its tag starts above it.
         rise: Math.max(tagRise(a, withProject), balloon ? 9 : 0),
         wrap: alert ? n => tr('tag.needsYou', { name: n }) : undefined,
-        cls: alert ? ' alert' : a.state === 'boss' ? ' gold' : '',
+        cls: alert ? ' alert' : a.state === 'boss' || a.state === 'bossSide' ? ' gold' : '',
       });
     }
     layoutTags(figures, tagMetrics()).forEach((tag, i) => {
@@ -710,7 +710,7 @@ export function boot(doc = document) {
     new LiveSource('api/events',
       rooms => { heard = true; bell.snapshot(rooms, nowSec()); refresh(cast.snapshot(rooms)); },
       room => { bell.room(room, nowSec()); refresh(cast.room(room)); },
-      { onClosed: () => { bell.disconnect(); refresh([]); }, onFloors, onOldServer }).start();
+      { onClosed: () => { bell.disconnect(); refresh([]); }, onFloors: list => { onFloors(list); refresh(cast.floors()); }, onOldServer }).start();
   }
 
   // ---------- corner controls ----------

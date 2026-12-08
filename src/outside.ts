@@ -388,6 +388,25 @@ export function liveFor(session: string, deps: Pick<ScanDeps, 'sessionsDir' | 'p
   return liveEntries(deps).filter((x) => x.e.sessionId === session);
 }
 
+const MAX_ANCESTORS = 32;
+
+// The Claude Code session a command runs under: its first ancestor (or itself) the registry lists. Any failure is no session.
+export function openerSession(deps: Pick<ScanDeps, 'sessionsDir' | 'proc' | 'uid'>, pid: number = process.pid): string | undefined {
+  try {
+    const entries = new Map(readRegistry(deps.sessionsDir).map((e) => [e.pid, e]));
+    for (let i = 0; i < MAX_ANCESTORS && entries.size > 0 && pid > 1; i++) {
+      const p = deps.proc.read(pid);
+      if (p === undefined) return undefined;
+      const e = entries.get(pid);
+      if (e !== undefined && e.procStart === p.start && p.uid === deps.uid) return e.sessionId;
+      pid = p.ppid;
+    }
+  } catch {
+    // the open goes on without it
+  }
+  return undefined;
+}
+
 export function defaultScanDeps(env: NodeJS.ProcessEnv): ScanDeps {
   return {
     sessionsDir: env.MAITRE_CLAUDE_SESSIONS_DIR || join(dirname(claudeProjectsDir(env)), 'sessions'),

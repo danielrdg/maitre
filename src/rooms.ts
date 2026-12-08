@@ -46,6 +46,8 @@ export interface RoomRecord {
   seat?: { releasedAt: number; session: string; run?: string };
   // The `--run` id of the command in the room's tab (every open and wake names one).
   run?: string;
+  // The Claude Code session that ran the open: the lounge seats it in the floor's armchair.
+  openedBy?: { session: string };
   // The queuedAt of the queue entry the doorman opened this room from.
   fromQueue?: number;
   // Set on every open since rooms could be woken, and on a room found running: a room closed by hand

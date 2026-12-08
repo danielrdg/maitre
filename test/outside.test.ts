@@ -14,6 +14,7 @@ import {
   isClaudeExe,
   launchFlags,
   liveFor,
+  openerSession,
   procReader,
   readRegistry,
   scanOutside,
@@ -516,3 +517,44 @@ test('defaultScanDeps: the registry and /proc roots come from the env; unset, th
   assert.equal(defaultScanDeps({ HOME: w.home }).sessionsDir, join(w.home, '.claude', 'sessions'));
   assert.equal(defaultScanDeps(w.env).sessionsDir, join(w.root, 'cfg', 'sessions'));
 }));
+
+// --- the session that ran a command
+
+// 400 (the CLI) → 300 (its shell) → 200 (claude) → 1
+function openerFixture(over: Record<number, ProcInfo | undefined> = {}, entry: Partial<RegistryEntry> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'maitre-opener-'));
+  const info = (ppid: number): ProcInfo => ({ start: '100', ppid, uid: 1000, exe: '/bin/x', cmdline: [], env: {}, tty: false });
+  const procs = { 400: info(300), 300: info(200), 200: info(1), ...over } as Record<number, ProcInfo>;
+  writeEntry(dir, { pid: 200, sessionId: 'sess-opener', cwd: '/p', ...entry });
+  return { dir, deps: { sessionsDir: dir, proc: fakeProc(procs), uid: 1000 } };
+}
+
+test('openerSession: the first ancestor the registry lists', () => {
+  const { dir, deps } = openerFixture();
+  try {
+    assert.equal(openerSession(deps, 400), 'sess-opener');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('openerSession: nothing on any failure', () => {
+  const info = (ppid: number): ProcInfo => ({ start: '100', ppid, uid: 1000, exe: '/bin/x', cmdline: [], env: {}, tty: false });
+  const chain = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [1000 + i, info(i === 39 ? 200 : 1001 + i)]));
+  const cases: [string, ReturnType<typeof openerFixture>, number, Partial<Pick<ScanDeps, 'sessionsDir' | 'proc'>>?][] = [
+    ['no registry', openerFixture(), 400, { sessionsDir: '/nonexistent/sessions' }],
+    ['no claude ancestor', openerFixture({ 300: info(1) }), 400],
+    ['an unreadable ancestor', openerFixture({ 300: undefined }), 400],
+    ['a /proc that throws', openerFixture(), 400, { proc: { read: () => { throw new Error('EACCES'); } } }],
+    ['a reused pid', openerFixture({}, { procStart: '999' }), 400],
+    ['more than 32 steps', openerFixture(chain), 1000],
+    ['a ppid cycle', openerFixture({ 300: info(400) }), 400],
+  ];
+  for (const [name, { dir, deps }, pid, patch] of cases) {
+    try {
+      assert.equal(openerSession({ ...deps, ...patch }, pid), undefined, name);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});

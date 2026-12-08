@@ -144,6 +144,27 @@ test('a manual capture clock runs the timer queue and scrubs popups to simulatio
   }
 });
 
+// The README GIF: &building=1 films the building, and the lift lands on the simulation clock.
+test('a building capture opens on the facade and rides to a floor on the manual clock', () => {
+  const wasDoc = globalThis.document;
+  try {
+    const { doc } = page();
+    const win = doc.defaultView;
+    win.location.search = '?demo=1&capture=1&building=1&seed=42';
+    win.__maitreManualClock = true;
+    globalThis.document = doc;
+    boot(doc);
+    const title = () => doc.getElementById('stage').children
+      .find(e => e.className === 'tag gold big' && e.style.display !== 'none')?.dataset.text.trim();
+    assert.equal(title(), undefined, 'the facade has no floor title');
+    win.__maitreCapture.ride(2);
+    win.__maitreCapture.advance(8000);
+    assert.equal(title(), '2 · api');
+  } finally {
+    if (wasDoc === undefined) delete globalThis.document; else globalThis.document = wasDoc;
+  }
+});
+
 test('main.js declares no binding that shadows one of its imports', () => {
   const src = readFileSync(new URL('../../lounge/js/main.js', import.meta.url), 'utf8');
   const imported = new Set();

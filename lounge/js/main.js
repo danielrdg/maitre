@@ -27,7 +27,7 @@ import { lightAt, working } from './ambient.js';
 // ?capture=1 is for README art: no overlays, no sound, and a clock that counts
 // simulation steps instead of wall time. A script that sets window.__maitreManualClock
 // before boot drives it frame by frame through window.__maitreCapture. It draws the
-// single-room lounge; the live lounge and the demo are the building, one view at a time.
+// single-room lounge, or the building with &building=1 (what the README GIF films).
 export function boot(doc = document) {
   const win = doc.defaultView;
   const params = new URLSearchParams(win.location.search);
@@ -65,7 +65,7 @@ export function boot(doc = document) {
 
   // The demo is a building of made-up projects with floors of its own; the live lounge gets its floors from the server.
   // A live lounge whose server is older than the building falls back to the single room (see startLive).
-  let building = !capture;
+  let building = !capture || params.get('building') === '1';
   const world = createWorld({ demo, rng, fxRng, lang, ...(building ? { floors: demo ? demoFloors() : [] } : {}) });
   const { agents } = world;
   let floors = world.floors ?? [];
@@ -246,13 +246,13 @@ export function boot(doc = document) {
     carOpenAt = tNow; sfx.lift();
     syncViews();
     if (!token) return;
-    win.setTimeout(() => {
+    later(() => {
       const v = landing(nav, token);
       if (!v) return;
       doorsAt.set(token.key, nowSec());
       setView(v);
       token.then?.();
-    }, 650);
+    }, .65);
   }
 
   // A floor list change: everyone walks to where they now belong; the navigation decides whether the view changes.
@@ -400,6 +400,7 @@ export function boot(doc = document) {
     due.forEach(x => x.fn());
     world.beat = null;
     stepWorld(world, STEP, simTime, hooks);
+    if (building) { const r = stepNav(nav, STEP); if (r.arrived) arrived(r.ride, simTime); follow(nav); }
     draw(simTime);
     scrubPops();
   }
@@ -751,6 +752,7 @@ export function boot(doc = document) {
     win.__maitreCapture = {
       advance: ms => advance(ms / 1000),
       act: name => { if (demo) actions[name](nowSec()); },
+      ride: key => { if (building) rideTo(key); },
       spin: i => { const s = world.slots[i]; if (s && !isSpinning(s)) startSpin(s, nowSec(), true, rng); },
     };
     if (manualClock) captureTick(); else win.requestAnimationFrame(captureLoop);

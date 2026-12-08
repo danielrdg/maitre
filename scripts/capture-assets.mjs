@@ -11,7 +11,7 @@ import { ROOT, LOUNGE, CaptureError, findChrome, checkFfmpeg, loadServer, loadPu
 
 const OUT = join(ROOT, 'docs', 'assets');
 // A whole number of sim steps per frame: a fraction makes walking speed wobble.
-const GIF_STEPS = 2, GIF_FPS = 1 / (GIF_STEPS * STEP), GIF_FRAMES = 96, GIF_WIDTH = 960, GIF_MAX_BYTES = 8 * 1024 * 1024, WARMUP_MS = 15000;
+const GIF_STEPS = 2, GIF_FPS = 1 / (GIF_STEPS * STEP), GIF_FRAMES = 234, GIF_WIDTH = 960, GIF_MAX_BYTES = 8 * 1024 * 1024, WARMUP_MS = 15000;
 
 const save = (file, dataUrl) => {
   writeFileSync(file, Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'));
@@ -22,8 +22,8 @@ const pngSize = file => { const b = readFileSync(file); return [b.readUInt32BE(1
 // Runs in the page. Sets window.__art with the canvas renderers; every module comes from the lounge.
 async function installArt() {
   const imp = p => import(new URL(p, location.href).href);
-  const [{ buildSprite }, { poseFor, npcPose }, { DEMO_CAST, NPCS }, { drawBadge }, { STATE_KEYS }, { mascotGrid }] = await Promise.all([
-    imp('js/sprites.js'), imp('js/agents.js'), imp('js/demo.js'), imp('js/scene.js'), imp('js/i18n.js'), imp('js/icon.js'),
+  const [{ buildSprite }, { poseFor, npcPose }, { DEMO_CAST, NPCS }, { drawBadge }, { mascotGrid }] = await Promise.all([
+    imp('js/sprites.js'), imp('js/agents.js'), imp('js/demo.js'), imp('js/scene.js'), imp('js/icon.js'),
   ]);
   const castLook = state => DEMO_CAST.find(e => e[1] === state)[2];
   const npc = kind => NPCS.find(n => n.kind === kind);
@@ -87,7 +87,8 @@ async function installArt() {
 
   window.__art = {
     states(labels) {
-      const keys = STATE_KEYS.filter(k => k !== 'exit');
+      // The labels name the sheet's states: not every lounge state has a demo figure to draw.
+      const keys = Object.keys(labels);
       const TW = 48, TH = 64, GAP = 2, COLS = 6, rows = Math.ceil(keys.length / COLS);
       const c = canvas(COLS * TW + (COLS + 1) * GAP, rows * TH + (rows + 1) * GAP), g = c.getContext('2d');
       g.fillStyle = '#140b08'; g.fillRect(0, 0, c.width, c.height);
@@ -169,12 +170,13 @@ async function captureArt(page) {
 async function captureGif(page, base, tmp) {
   await page.setViewport({ width: 960, height: 540, deviceScaleFactor: 2 });
   await page.evaluateOnNewDocument(() => { window.__maitreManualClock = true; });
-  await page.goto(`${base}?demo=1&capture=1&seed=42`, { waitUntil: 'load' });
+  await page.goto(`${base}?demo=1&capture=1&building=1&seed=42`, { waitUntil: 'load' });
   await page.waitForFunction(() => !!window.__maitreCapture, { timeout: 15000 });
   await fontsReady(page);
   await page.evaluate(ms => window.__maitreCapture.advance(ms), WARMUP_MS);
   const stage = await page.$('#stage');
-  const script = { 2: c => c.spin(0), 12: c => c.act('merge'), 41: c => c.act('block'), 60: c => c.act('newRoom') };
+  // A tour of the building: the facade, the lift to a floor, a merge and a stuck room there, then the lobby.
+  const script = { 24: c => c.ride(1), 62: c => c.spin(0), 72: c => c.act('merge'), 112: c => c.act('block'), 124: c => c.act('newRoom'), 150: c => c.ride('lobby') };
   for (let i = 0; i < GIF_FRAMES; i++) {
     if (script[i]) await page.evaluate(`(${script[i]})(window.__maitreCapture)`);
     await stage.screenshot({ path: join(tmp, `f${String(i).padStart(3, '0')}.png`) });

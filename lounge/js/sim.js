@@ -25,7 +25,7 @@ export function makeRngs(seed) {
 // `rng` drives the simulation (agents, slots, demo actions); `fxRng` only cosmetics
 // (particles, flicker, sound), so drawing more or fewer frames never shifts the simulation.
 // `floors` makes it the building (the live lounge and the demo): agents get places and lift rides.
-// Without it, the single-room lounge the README capture draws. `here` is the place on screen: only its
+// Without it, the single-room lounge a bare ?capture=1 draws. `here` is the place on screen: only its
 // agents play the slots and deal cards. A demo world deals on a timer; a live one only what dealCards asks.
 export function createWorld({ demo = false, rng = Math.random, fxRng = Math.random, floors, lang } = {}) {
   const agents = demo ? createCast({ rng, lang }) : [];

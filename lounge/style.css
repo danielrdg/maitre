@@ -226,7 +226,7 @@ body { margin: 0; overflow: hidden; display: grid; place-items: center; backgrou
 #chip.blink b { visibility: hidden; }
 
 /* ?capture=1: the bare scene, for README art. */
-.stage.capture .hint, .stage.capture .hud, .stage.capture .panel, .stage.capture .tip, .stage.capture .views, .stage.capture #chip, .stage.capture #neon2 { display: none !important; }
+.stage.capture .hint, .stage.capture .hud, .stage.capture .panel, .stage.capture .tip, .stage.capture .views, .stage.capture #chip { display: none !important; }
 .stage.capture .tag { font-size: max(6px, calc(10 * var(--px))); }
 
 /* prompt.html: the quick-prompt window, about 560x180. No stage here, so sizes are plain px. */

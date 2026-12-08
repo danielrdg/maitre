@@ -65,7 +65,7 @@ The repo is a product for other people too. Whoever clones it must get a complet
     - "How it works" with a diagram;
     - the state map as a table with the characters;
     - configuration;
-    - comparison with firstmate;
+    - a link to the [comparison with firstmate](firstmate.md);
     - FAQ;
     - credits and license. It must not contain anything from the author's employer or personal setup: project names, state, configs, or real PR names in the mockups.
 
@@ -487,7 +487,7 @@ The terminal keeps working, but the user can use all of maître without opening 
 
 ### 6.9 maître and firstmate
 
-A subset of the README's [maître vs firstmate](../README.md#maître-vs-firstmate) comparison. Each firstmate cell is taken from firstmate's (or, for the dashboard, shipmate's) docs at a pinned commit (firstmate `64254de4`); every maître cell describes what maître plans to do.
+A subset of the [maître vs firstmate](firstmate.md) comparison. Each firstmate cell is taken from firstmate's (or, for the dashboard, shipmate's) docs at a pinned commit (firstmate `64254de4`); every maître cell describes what maître plans to do.
 
 | | firstmate | maître |
 |---|---|---|

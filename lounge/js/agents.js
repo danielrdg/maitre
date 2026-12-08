@@ -16,7 +16,7 @@ export function assignHabit(rng = Math.random) {
 
 // In the building an agent has `place`, where it stands now ('floor:<project>', 'lobby' with its sidewalk, or
 // 'terrace'; null while it rides the lift), and `dest`, the place of its spot. Spots are counted per dest.
-// The README capture's single-room lounge has neither, so all its agents share one set of spots.
+// The single-room lounge of a bare ?capture=1 has neither, so all its agents share one set of spots.
 const isFloor = p => typeof p === 'string' && p.startsWith('floor:');
 export const placeOf = v => (typeof v === 'string' ? v : v.view === 'floor' ? `floor:${v.project}` : v.view === 'terrace' ? 'terrace' : 'lobby');
 
@@ -165,7 +165,7 @@ export function seat(agents, agent, floors) {
   return agent;
 }
 
-// world: { agents, floors }. Without floors it is the README capture's single room.
+// world: { agents, floors }. Without floors it is the single room of a bare ?capture=1.
 export function go(world, agent, state, after = null) {
   if (world.floors) walkTo(world.agents, agent, state, world.floors, after);
   else moveTo(world.agents, agent, state, after);

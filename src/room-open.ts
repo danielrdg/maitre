@@ -273,13 +273,16 @@ export async function startInTab(
   const events = roomEventsFile(room, env);
   const offset = fileSize(events);
   await runInPane(paneId, command);
+  const started = () => sessionStarted(events, offset);
   const trust = await handleTrust(paneId, dir, {
     timeoutMs: timing.trustTimeoutMs,
     pollMs: timing.pollMs,
     env,
-    started: () => sessionStarted(events, offset),
+    started,
   });
   if (trust === 'no-agent') throw new Error(`room ${room} did not start: no Claude appeared in its tab (is \`claude\` on PATH?)`);
+  // SessionStart may land after the last poll: a note written after it would show the room blocked.
+  if ((trust === 'needs-you' || trust === 'unresolved') && started()) return 'not-shown';
   if (trust === 'needs-you') noteStarting(room, TRUST_BLOCKED_TEXT, env, timing.resumes, timing.run, dir);
   if (trust === 'unresolved') noteStarting(room, STARTING_TEXT, env, timing.resumes, timing.run);
   return trust;

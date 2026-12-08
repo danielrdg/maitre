@@ -161,6 +161,19 @@ test('a worktree room\'s trust dialog is left to the user: no keys, registered, 
   assert.equal(st.block, undefined, 'answering the dialog starts the session and clears the line');
 });
 
+test('a SessionStart that lands after the last trust poll leaves no starting note', async () => {
+  project();
+  process.env.FAKE_HERDR_ON_RUN = 'trust';
+  const late = join(sb.dir, 'late.jsonl');
+  writeFileSync(late, `${JSON.stringify({ v: 1, ts: Date.now(), room: 'x', session: 's1', event: 'SessionStart' })}\n`);
+  mkdirSync(roomDir('x'), { recursive: true });
+  // Moved into place by the poll's own `pane read`: after its SessionStart check, before the note.
+  process.env.FAKE_HERDR_THEN_pane_read = JSON.stringify([late, join(roomDir('x'), 'events.jsonl')]);
+  const rec = await openRoom({ name: 'x', project: 'proj', model: 'sonnet', taskType: 'change', brief: 'b' }, process.env, FAST);
+  assert.equal(rec.needsTrust, false);
+  assert.deepEqual(events('x').map((l) => l.event), ['SessionStart']);
+});
+
 test('reopening a code room whose worktree is still there warns about it', async () => {
   project();
   const first = await openRoom({ name: 'x', project: 'proj', model: 'sonnet', taskType: 'change', brief: 'b' }, process.env, FAST);

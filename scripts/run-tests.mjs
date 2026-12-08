@@ -36,5 +36,7 @@ if (files.length === 0) {
 const env = { ...process.env };
 if (process.platform === 'darwin') env.TMPDIR = realpathSync(tmpdir());
 if (process.platform === 'win32') env.TEMP = env.TMP = realpathSync.native(tmpdir());
-const res = spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit', env });
+// A hang on a new platform fails by name instead of running into the job's limit.
+const limit = process.platform === 'linux' ? [] : ['--test-timeout=600000'];
+const res = spawnSync(process.execPath, ['--test', ...limit, ...files], { stdio: 'inherit', env });
 process.exit(res.status ?? 1);

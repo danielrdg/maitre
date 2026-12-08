@@ -19,6 +19,9 @@ import { CLAUDE_EXE, writeEntry } from './outside-fixtures.js';
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 
+// Linux's display check and its browser and notifier names; macOS and Windows are covered in open-app.test.
+const NO_DISPLAY = process.platform !== 'linux' && 'needs a Linux display, google-chrome and notify-send';
+
 test('parseArgs parses lounge flags', () => {
   assert.deepEqual(parseArgs(['lounge', '--demo', '--port', '9000', '--no-open', '--lang', 'pt-BR']), {
     cmd: 'lounge',
@@ -120,7 +123,7 @@ test('maitre lounge with every fallback port busy prints one line and exits 1', 
   }
 });
 
-test('maitre lounge that cannot open its window says which URL to open by hand, shell-quoted', async () => {
+test('maitre lounge that cannot open its window says which URL to open by hand, shell-quoted', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const live = run(home, ['lounge', '--port', '0', '--lang', 'pt-BR'], { ...env, DISPLAY: undefined });
@@ -425,6 +428,8 @@ function run(home: string, args: string[], extra: NodeJS.ProcessEnv = {}): Runni
       };
       waiters.push(check);
       check();
+      // A lounge never exits by itself: a line it will not print must fail the test, not hang the run.
+      setTimeout(() => rej(new Error(`no ${re} in 60 s: ${out}`)), 60_000).unref();
       void exited.then(() => rej(new Error(`exited before ${re}: ${out}`)));
     });
   return { child, out: () => out, line, exited };
@@ -645,7 +650,7 @@ async function assertTicketWorks(url: URL): Promise<void> {
   assert.match(res.headers.get('set-cookie') ?? '', /HttpOnly; SameSite=Strict/);
 }
 
-test('maitre open and maitre prompt open app windows with a ticket, never the token', async () => {
+test('maitre open and maitre prompt open app windows with a ticket, never the token', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const serve = run(home, ['serve', '--port', '0']);
@@ -683,7 +688,7 @@ test('maitre open and maitre prompt open app windows with a ticket, never the to
   }
 });
 
-test('maitre open without a display prints a one-time URL and exits 1', async () => {
+test('maitre open without a display prints a one-time URL and exits 1', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const serve = run(home, ['serve', '--port', '0']);
@@ -706,7 +711,7 @@ test('maitre open without a display prints a one-time URL and exits 1', async ()
   }
 });
 
-test('maitre prompt that cannot start the lounge says so, also as a desktop notification', async () => {
+test('maitre prompt that cannot start the lounge says so, also as a desktop notification', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   try {
@@ -724,7 +729,7 @@ test('maitre prompt that cannot start the lounge says so, also as a desktop noti
   }
 });
 
-test('maitre lounge opens its own window with a ticket and still prints its key URL', async () => {
+test('maitre lounge opens its own window with a ticket and still prints its key URL', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const live = run(home, ['lounge', '--port', '0', '--lang', 'pt-BR'], env);
@@ -746,7 +751,7 @@ test('maitre lounge opens its own window with a ticket and still prints its key 
   }
 });
 
-test('maitre lounge --demo opens its window with a ticket too', async () => {
+test('maitre lounge --demo opens its window with a ticket too', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const demo = run(home, ['lounge', '--demo', '--port', '0'], env);

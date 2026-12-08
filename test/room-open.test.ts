@@ -17,7 +17,7 @@ import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, describeDelivery
 import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
-import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+import { basePath, herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 import { procReader } from '../src/outside.js';
 import { writeEntry } from './outside-fixtures.js';
 
@@ -120,7 +120,7 @@ test('the pane command, run by a shell, hands claude the brief verbatim as its l
   writeExe(join(fake, 'claude'), `#!${process.execPath}\nrequire('fs').writeFileSync(process.env.FAKE_OUT, JSON.stringify(process.argv.slice(2)));\n`);
   const out = join(sb.dir, 'argv.json');
   execFileSync('/bin/sh', ['-c', cmd], {
-    env: { PATH: [fake, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), MAITRE_HOME: sb.home, MAITRE_ROOM: 'x', FAKE_OUT: out, HOME: sb.dir },
+    env: { PATH: [fake, ...basePath()].join(delimiter), MAITRE_HOME: sb.home, MAITRE_ROOM: 'x', FAKE_OUT: out, HOME: sb.dir },
     stdio: 'ignore',
   });
   const argv = JSON.parse(readFileSync(out, 'utf8')) as string[];

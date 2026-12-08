@@ -35,7 +35,7 @@ const linuxOnly = (actions: Action[]): void => {
 
 test('darwin: setup writes a LaunchAgent and loads it with launchctl bootstrap', () => {
   const path = serviceFile(ENV, 'darwin');
-  assert.equal(path, `/h/Library/LaunchAgents/${LAUNCH_LABEL}.plist`);
+  assert.equal(path, join('/h', 'Library', 'LaunchAgents', `${LAUNCH_LABEL}.plist`));
   const actions = planSetup(OPTS, { ...ENV, PATH: '/a&b:/usr/bin' }, probe('darwin'));
   linuxOnly(actions);
   const plist = written(actions, path);
@@ -70,7 +70,7 @@ test('darwin: --uninstall boots the agent out and removes the plist', () => {
 test('win32: setup writes a command wrapper and a Startup entry that needs no elevation', () => {
   const env = { ...ENV, APPDATA: '/h/Roaming', MAITRE_HOME: "/h/it's 100%" };
   const path = serviceFile(env, 'win32');
-  assert.equal(path, '/h/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/maitre-lounge.cmd');
+  assert.equal(path, join('/h/Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'maitre-lounge.cmd'));
   const actions = planSetup(OPTS, env, probe('win32'));
   linuxOnly(actions);
   assert.deepEqual(runs(actions), []);
@@ -81,7 +81,7 @@ test('win32: setup writes a command wrapper and a Startup entry that needs no el
   const wrapper = written(actions, "/h/it's 100%/bin/maitre.cmd");
   assert.ok(wrapper.startsWith(`@echo off\r\n@rem ${MARKER}\r\n`), wrapper);
   assert.ok(wrapper.endsWith(' %*\r\n') && !wrapper.includes('#!/bin/sh'), wrapper);
-  assert.equal(written(actions, '/h/.local/bin/maitre.cmd'), wrapper);
+  assert.equal(written(actions, join('/h', '.local', 'bin', 'maitre.cmd')), wrapper);
   assert.match(notes(actions), /bind this command.*maitre\.cmd" prompt/);
 
   // Its own files are recognised through CRLF, so a second run rewrites them.

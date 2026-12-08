@@ -11,10 +11,10 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SED = "s/^  \"node\": \"\\(.*\\)\",$/\\1/p";
 
 test('runtimeFile honours XDG_CONFIG_HOME, falls back to HOME/.config, ignores a relative XDG_CONFIG_HOME', () => {
-  assert.equal(runtimeFile({ XDG_CONFIG_HOME: '/x/cfg', HOME: '/h' }), '/x/cfg/maitre/runtime.json');
-  assert.equal(runtimeFile({ HOME: '/h' }), '/h/.config/maitre/runtime.json');
-  assert.equal(runtimeFile({ XDG_CONFIG_HOME: '', HOME: '/h' }), '/h/.config/maitre/runtime.json');
-  assert.equal(runtimeFile({ XDG_CONFIG_HOME: 'rel/cfg', HOME: '/h' }), '/h/.config/maitre/runtime.json');
+  assert.equal(runtimeFile({ XDG_CONFIG_HOME: '/x/cfg', HOME: '/h' }), join('/x/cfg', 'maitre', 'runtime.json'));
+  assert.equal(runtimeFile({ HOME: '/h' }), join('/h', '.config', 'maitre', 'runtime.json'));
+  assert.equal(runtimeFile({ XDG_CONFIG_HOME: '', HOME: '/h' }), join('/h', '.config', 'maitre', 'runtime.json'));
+  assert.equal(runtimeFile({ XDG_CONFIG_HOME: 'rel/cfg', HOME: '/h' }), join('/h', '.config', 'maitre', 'runtime.json'));
   assert.equal(runtimeFile({}), join(homedir(), '.config', 'maitre', 'runtime.json'));
 });
 
@@ -27,7 +27,8 @@ test('runtimeContent is pretty JSON with v, node, maitreHome in that order', () 
 
 test('runtimeContent refuses a quote, a backslash, a newline, a control character and a relative path', () => {
   const bad = ['/a"b', '/a\\b', '/a\nb', '/a\rb', '/a\tb', '/a\x00b', '/a\x7fb', 'node', './node', ''];
-  for (const b of bad) {
+  // On Windows a backslash is a separator, written as a forward slash.
+  for (const b of bad.filter((p) => process.platform !== 'win32' || p !== '/a\\b')) {
     assert.throws(() => runtimeContent(b, '/h/.maitre'), /cannot write the runtime pointer: /, `node ${JSON.stringify(b)}`);
     assert.throws(() => runtimeContent('/usr/bin/node', b), /cannot write the runtime pointer: /, `home ${JSON.stringify(b)}`);
   }

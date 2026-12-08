@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { basePath } from './herdr-sandbox.js';
 import { writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -710,7 +711,7 @@ test(
     const ghLog = join(b.root, 'gh.log');
     const env: NodeJS.ProcessEnv = {
       ...b.env,
-      PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+      PATH: [bin, ...basePath()].join(delimiter),
       FAKE_CLAUDE_STDOUT: envelope({ taskType: 'build' }),
       FAKE_CLAUDE_LOG: claudeLog,
       FAKE_GH_DATA: ghData,

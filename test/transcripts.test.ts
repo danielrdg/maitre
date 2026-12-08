@@ -41,9 +41,9 @@ test("findTranscripts lists each project folder's top-level jsonl files within t
 });
 
 test('claudeProjectsDir follows an absolute CLAUDE_CONFIG_DIR, else HOME/.claude', () => {
-  assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: '/cfg', HOME: '/home/x' }), '/cfg/projects');
-  assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: 'cfg', HOME: '/home/x' }), '/home/x/.claude/projects');
-  assert.equal(claudeProjectsDir({ HOME: '/home/x' }), '/home/x/.claude/projects');
+  assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: '/cfg', HOME: '/home/x' }), join('/cfg', 'projects'));
+  assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: 'cfg', HOME: '/home/x' }), join('/home/x', '.claude', 'projects'));
+  assert.equal(claudeProjectsDir({ HOME: '/home/x' }), join('/home/x', '.claude', 'projects'));
   assert.equal(claudeProjectsDir({}), join(homedir(), '.claude', 'projects'));
 });
 

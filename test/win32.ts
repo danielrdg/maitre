@@ -1,10 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, sep } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // Windows keeps no POSIX permission bits: node reports 0o666 for whatever is writable.
 export const mode = (bits: number): number => (process.platform === 'win32' ? 0o666 : bits);
+
+// A path as hook commands and the runtime pointer write it.
+export const slash = (path: string): string => path.split(sep).join('/');
 
 // The tests that cannot run on Windows yet, as reason → test file → names (test/fixtures/win32-skips.json).
 // Delete a name once what it needs is ported. Elsewhere this is node's own test.

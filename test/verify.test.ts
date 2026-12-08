@@ -4,7 +4,7 @@ import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { procInfo } from '../src/platform.js';
 import { parseArgs } from '../src/cli.js';
@@ -133,7 +133,7 @@ test('parseVerdict turns every unusable verdict into BLOCKED with the reason', (
       ['wrong sha', envelope(pass({ sha: 'f'.repeat(40) })), /sha/],
       ['missing evidence', envelope(pass({ evidence: [{ path: 'nope.png', kind: 'screenshot', shows: 's' }] })), /does not exist/],
       ['evidence outside', envelope(pass({ evidence: [{ path: join(outside, 'secret.png'), kind: 'screenshot', shows: 's' }] })), /outside the run folder/],
-      ['evidence by ..', envelope(pass({ evidence: [{ path: `../${outside.split('/').pop()}/secret.png`, kind: 'screenshot', shows: 's' }] })), /outside the run folder/],
+      ['evidence by ..', envelope(pass({ evidence: [{ path: `../${basename(outside)}/secret.png`, kind: 'screenshot', shows: 's' }] })), /outside the run folder/],
       ['evidence by symlink', envelope(pass({ evidence: [{ path: 'link.png', kind: 'screenshot', shows: 's' }] })), /outside the run folder/],
       ['PASS without evidence', envelope(pass({ evidence: [] })), /PASS with no evidence/],
       ['PASS without check', envelope(pass({ checks: [] })), /PASS with no check/],

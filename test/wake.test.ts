@@ -18,7 +18,7 @@ import type { HookLine } from '../src/events.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { roomActivity } from '../src/activity.js';
 import { canWake, offersWake, parkedState, stillStarting, wakeRoom, wakeSession, type WakeDeps } from '../src/wake.js';
-import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+import { basePath, herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 const sendToRoom = async (...args: Parameters<typeof deliverToRoom>) => (await deliverToRoom(...args)).result;
 
@@ -97,7 +97,7 @@ function claudeArgv(cmd: string): string[] {
   writeExe(join(fake, 'claude'), `#!${process.execPath}\nrequire('fs').writeFileSync(process.env.FAKE_OUT, JSON.stringify(process.argv.slice(2)));\n`);
   const out = join(sb.dir, 'argv.json');
   execFileSync('/bin/sh', ['-c', cmd], {
-    env: { PATH: [fake, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), MAITRE_HOME: sb.home, MAITRE_ROOM: 'x', FAKE_OUT: out, HOME: sb.dir },
+    env: { PATH: [fake, ...basePath()].join(delimiter), MAITRE_HOME: sb.home, MAITRE_ROOM: 'x', FAKE_OUT: out, HOME: sb.dir },
     stdio: 'ignore',
   });
   return JSON.parse(readFileSync(out, 'utf8')) as string[];

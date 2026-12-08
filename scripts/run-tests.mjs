@@ -37,6 +37,12 @@ const env = { ...process.env };
 if (process.platform === 'darwin') env.TMPDIR = realpathSync(tmpdir());
 if (process.platform === 'win32') {
   env.TEMP = env.TMP = realpathSync.native(tmpdir());
+  // The variable is `Path` there, and tests copy the environment into plain objects and read PATH.
+  const { Path } = env;
+  if (Path !== undefined) {
+    delete env.Path;
+    env.PATH = Path;
+  }
   // The stand-in programs of the tests (test/fake-exe.ts).
   const csc = join(env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
   const built = spawnSync(csc, ['/nologo', '/out:dist\\win32-shim.exe', 'test\\fixtures\\win32-shim.cs'], { stdio: 'inherit' });

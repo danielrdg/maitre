@@ -116,6 +116,8 @@ function make(over: Partial<NotifierDeps> = {}, env: NodeJS.ProcessEnv = { PATH:
   const plain: { title: string; body: string }[] = [];
   const opened: NodeJS.ProcessEnv[] = [];
   const deps: NotifierDeps = {
+    // notify-send's own behaviour; the other systems' branches have their own tests.
+    platform: 'linux',
     spawn: s.spawn,
     actions: async () => true,
     displayEnv: async (e) => e,
@@ -438,6 +440,7 @@ test('with a real notify-send double, the action it prints after a delay answers
   const fb = fakeNotifyBin();
   const answers: unknown[] = [];
   const n = blockNotifier(fb.env({ FAKE_NOTIFY_ACTION: 'o3', FAKE_NOTIFY_DELAY_MS: '150' }), {
+    platform: 'linux',
     open: () => {},
     answer: async (room, body) => {
       answers.push({ room, body });
@@ -457,7 +460,7 @@ test('with a real notify-send double, the action it prints after a delay answers
 test('a notify-send whose --help has no --action falls back to the plain notification, detected once', async () => {
   const fb = fakeNotifyBin();
   const helps = join(fb.dir, 'help-count');
-  const n = blockNotifier(fb.env({ FAKE_NOTIFY_HELP: 'plain', FAKE_NOTIFY_HELP_LOG: helps, FAKE_NOTIFY_ACTION: 'o1' }), { open: () => {}, answer: async () => assert.fail('nothing to answer') });
+  const n = blockNotifier(fb.env({ FAKE_NOTIFY_HELP: 'plain', FAKE_NOTIFY_HELP_LOG: helps, FAKE_NOTIFY_ACTION: 'o1' }), { platform: 'linux', open: () => {}, answer: async () => assert.fail('nothing to answer') });
   notifiers.push(n);
   n.notifyBlock('p', question(), true);
   n.notifyBlock('q', permission(), true);
@@ -472,7 +475,7 @@ test('a --help that times out gets the plain notification, and is asked again af
   const fb = fakeNotifyBin();
   const helps = join(fb.dir, 'help-count');
   let now = 1_000_000;
-  const n = blockNotifier(fb.env({ FAKE_NOTIFY_HELP: 'hang', FAKE_NOTIFY_HELP_LOG: helps }), { open: () => {}, now: () => now, helpMs: 3_000, answer: async () => assert.fail('nothing to answer') });
+  const n = blockNotifier(fb.env({ FAKE_NOTIFY_HELP: 'hang', FAKE_NOTIFY_HELP_LOG: helps }), { platform: 'linux', open: () => {}, now: () => now, helpMs: 3_000, answer: async () => assert.fail('nothing to answer') });
   notifiers.push(n);
   n.notifyBlock('p', question({ toolUseId: 't1' }), true);
   // The fake has to log its --help before helpMs kills it, so helpMs is generous and every wait outlasts it.
@@ -491,7 +494,7 @@ test('a --help that times out gets the plain notification, and is asked again af
 
 test('a notify-send that refuses --action (an error exit, nothing printed) falls back to the plain notification', async () => {
   const fb = fakeNotifyBin();
-  const n = blockNotifier(fb.env({ FAKE_NOTIFY_EXIT: '1' }), { open: () => {}, answer: async () => assert.fail('nothing to answer') });
+  const n = blockNotifier(fb.env({ FAKE_NOTIFY_EXIT: '1' }), { platform: 'linux', open: () => {}, answer: async () => assert.fail('nothing to answer') });
   notifiers.push(n);
   n.notifyBlock('p', question(), true);
   await until(() => fb.calls().length === 2);
@@ -505,7 +508,7 @@ test('a notify-send that never returns is killed when the notifier stops, even o
   for (const ignore of ['0', '1']) {
     const fb = fakeNotifyBin();
     const pids = join(fb.dir, 'pids');
-    const n = blockNotifier(fb.env({ FAKE_NOTIFY_HANG: '1', FAKE_NOTIFY_IGNORE_TERM: ignore, FAKE_NOTIFY_PIDS: pids }), { open: () => {}, killMs: 200, answer: async () => assert.fail('nothing to answer') });
+    const n = blockNotifier(fb.env({ FAKE_NOTIFY_HANG: '1', FAKE_NOTIFY_IGNORE_TERM: ignore, FAKE_NOTIFY_PIDS: pids }), { platform: 'linux', open: () => {}, killMs: 200, answer: async () => assert.fail('nothing to answer') });
     notifiers.push(n);
     n.notifyBlock('p', question(), true);
     await until(() => existsSync(pids) && readFileSync(pids, 'utf8').trim() !== '');

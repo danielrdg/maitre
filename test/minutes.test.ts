@@ -5,7 +5,7 @@ import { mode } from './win32.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RoomActivity } from '../src/activity.js';
 import { continuedMinutes, hasMinutes, MINUTES_SYSTEM, recentMinutes, roomNotes, transcriptExcerpt, writeMinutes } from '../src/minutes.js';
@@ -416,7 +416,7 @@ test('minutes tolerate a bad createdAt, a hostile room name and a corrupt index'
       { rec: c.rec({ room: '../../escaped', createdAt: undefined as unknown as number }), activity: ACT, closedBy: 'user', looseEnds: [], ignoredGone: [] },
       c.env,
     );
-    assert.ok(path.startsWith(join(c.vault, 'minutes') + '/'));
+    assert.ok(path.startsWith(join(c.vault, 'minutes') + sep));
     assert.match(path, /-escaped\.md$/);
     assert.ok(readFileSync(path, 'utf8').includes('opened: unknown'));
     const scratch = await writeMinutes({ rec: c.rec({ kind: 'scratch', project: undefined }), activity: ACT, closedBy: 'user', looseEnds: [], ignoredGone: [] }, c.env);

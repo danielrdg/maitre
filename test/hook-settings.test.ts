@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { slash } from './win32.js';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOOK_EVENTS } from '../src/events.js';
 import { hookSettings, writeHookSettings } from '../src/hook-settings.js';
@@ -29,7 +30,7 @@ test('hookSettings registers exactly the 13 events, each with one quoted absolut
   assert.deepEqual(Object.keys(s.hooks).sort(), [...EVENTS].sort());
   for (const ev of EVENTS) {
     assert.deepEqual(s.hooks[ev], [
-      { hooks: [{ type: 'command', command: '"/opt/node/bin/node" "/opt/maitre/hooks/maitre-hook.mjs"' }] },
+      { hooks: [{ type: 'command', command: `"/opt/node/bin/node" "${slash(resolve('/opt/maitre/hooks/maitre-hook.mjs'))}"` }] },
     ], ev);
   }
 });
@@ -39,9 +40,9 @@ test('hookSettings defaults to the running Node binary and resolves a relative s
   const cmd = s.hooks.Stop![0]!.hooks[0]!.command;
   const m = /^"([^"]+)" "([^"]+)"$/.exec(cmd);
   assert.ok(m, cmd);
-  assert.equal(m[1], process.execPath);
+  assert.equal(m[1], slash(process.execPath));
   assert.ok(isAbsolute(m[2]!));
-  assert.equal(m[2], join(process.cwd(), 'hooks', 'maitre-hook.mjs'));
+  assert.equal(m[2], slash(join(process.cwd(), 'hooks', 'maitre-hook.mjs')));
 });
 
 test('hookSettings refuses paths that would break the shell quoting', () => {
@@ -92,7 +93,7 @@ test('the generated command runs through sh -c the way Claude Code runs it', () 
 });
 
 test('maitreHome uses MAITRE_HOME or ~/.maitre', () => {
-  assert.equal(maitreHome({ MAITRE_HOME: '/tmp/mh' }), '/tmp/mh');
+  assert.equal(maitreHome({ MAITRE_HOME: '/tmp/mh' }), resolve('/tmp/mh'));
   assert.equal(maitreHome({}), join(homedir(), '.maitre'));
   assert.equal(maitreHome({ MAITRE_HOME: '' }), join(homedir(), '.maitre'));
 });
@@ -103,7 +104,7 @@ test('maitreHome resolves a relative MAITRE_HOME to an absolute path', () => {
 });
 
 test('roomDir is $MAITRE_HOME/state/rooms/<slug>', () => {
-  assert.equal(roomDir('Nf Bug!', { MAITRE_HOME: '/tmp/mh' }), '/tmp/mh/state/rooms/nf-bug');
+  assert.equal(roomDir('Nf Bug!', { MAITRE_HOME: '/tmp/mh' }), resolve('/tmp/mh', 'state', 'rooms', 'nf-bug'));
 });
 
 test('roomSlug lowercases, keeps [a-z0-9-], caps at 40 and rejects empty names', () => {

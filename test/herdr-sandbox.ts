@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { findBinary } from '../src/open-app.js';
 import { writeExe } from './fake-exe.js';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
@@ -33,6 +34,12 @@ export interface HerdrSandbox {
   restore(): void;
 }
 
+// Behind a sandbox's own stand-ins: node and the system's tools (on Windows only git is in its own folder).
+export function basePath(): string[] {
+  const git = process.platform === 'win32' ? findBinary('git', process.env) : undefined;
+  return [dirname(process.execPath), ...(git === undefined ? ['/usr/bin', '/bin'] : [dirname(git)])];
+}
+
 // A stateful fake herdr first on PATH, a temp MAITRE_HOME and a non-default session, on process.env
 // (most herdr calls read it). `env` is the same setup for spawned CLIs, with a minimal PATH.
 export function herdrSandbox(): HerdrSandbox {
@@ -52,7 +59,7 @@ export function herdrSandbox(): HerdrSandbox {
   // An open records the Claude session above it: never the one running these tests.
   Object.assign(process.env, vars, { MAITRE_CLAUDE_SESSIONS_DIR: join(dir, 'claude-sessions'), PATH: `${bin}${delimiter}${saved.PATH}` });
   // A spawned lounge scans Claude Code's session registry: never the machine's own.
-  const env: NodeJS.ProcessEnv = { ...vars, CLAUDE_CONFIG_DIR: join(dir, 'claude-config'), PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter) };
+  const env: NodeJS.ProcessEnv = { ...vars, CLAUDE_CONFIG_DIR: join(dir, 'claude-config'), PATH: [bin, ...basePath()].join(delimiter) };
   return {
     dir,
     home,

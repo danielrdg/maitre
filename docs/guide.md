@@ -39,6 +39,7 @@ maitre room list                         rooms, their herdr status and lounge st
 maitre room send <room> "<text>"         send a room a message without waiting for its turn
 maitre room close <room>                 write a room's minutes, exit it and close its tab (its folder is kept)
 maitre room wake <room>                  bring back a parked room (or one whose Claude died) with its session
+maitre room wake --all-dead              bring back every room that died without being closed
 maitre janitor [--dry-run]               run the janitor once now (--dry-run: only print what it would do)
 maitre stats [--days <n>]                the table in force, and how closed rooms turned out, per task type and model (default 90 days)
 maitre history import [--days <n>] [--dry-run] [--yes]   add your own Claude Code sessions to stats as context (one Haiku call per new session)
@@ -160,6 +161,10 @@ A scratch room is pending only while it waits on you or holds unsent text. Uncom
 ## Seats, PRs and memory
 
 These run in the lounge process too, next to the doorman and the janitor.
+
+**Memory.** The doorman also holds new rooms while memory is short (`seat.minFreeGb`, `seat.maxPressure` below): they queue, and `maitre room list` and the lounge say why. `maitre room open` and a wake by name skip this check. On Linux with a systemd user session, the herdr server and each room run in their own systemd scope, so a kill of the lounge's service leaves them running and `systemd-oomd` can take one room instead of all of them. A herdr server that was already running stays where it was until it is restarted.
+
+**After many rooms died.** `maitre room wake --all-dead` wakes, one at a time, every room whose Claude was killed or failed without the room being closed or parked, and tells each it was interrupted. It stops when memory runs short and names the rooms left; run it again later.
 
 **Giving up the seat.** A room on the couch, or one with an open PR, that has been quiet for `seat.releaseMinutes` (30 by default) is **parked**: the janitor records its Claude Code session id, types `/exit` (only into an empty input box; text you left there makes it wait for the next tick) and closes its tab. Its worktree, branch, session and PR state stay. A parked room naps on the couch, dimmed, does not count toward the cap, and shows in `maitre room list` as `parked — wake: maitre room wake <room>`. A plain idle room is not parked: it keeps its Claude until the 4 h rule. A parked room with nothing pending is still closed by the janitor after the idle time.
 
@@ -504,6 +509,8 @@ All random sources are seeded, so two renders on one machine produce the same fi
 | `janitor.idleHours` | `4` | A room idle this long (any number above 0) with nothing pending closes and leaves minutes; with something pending, it goes to the couch. | **today** |
 | `janitor.intervalMinutes` | `5` | How often the janitor (and with it the doorman) runs, any number above 0. Read when the lounge starts: restart it (`systemctl --user restart maitre`) after a change. The other settings apply on the next tick. | **today** |
 | `vault` | `$MAITRE_HOME/memory` | Where the minutes and the scratch rooms' files go. It must be an absolute path: `~` is not expanded, so `"~/notes"` falls back to the default with a warning. | **today** |
+| `seat.minFreeGb` | 15% of RAM, at most 4 | No new room is seated while less memory than this is available; it queues with the reason. 0 turns this check off. With no seat taken, a room is seated anyway. | **today** |
+| `seat.maxPressure` | `20` | No new room is seated while `some avg10` of `/proc/pressure/memory` is above this (Linux only). | **today** |
 | `seat.releaseMinutes` | `30` | A room on the couch or with an open PR, quiet this long (any number above 0), gives up its Claude and its seat; it wakes with `claude --resume`. | **today** |
 | `pr.pollMinutes` | `2` | How often the lounge looks at the rooms' PRs, any number above 0. Read when the lounge starts, like `janitor.intervalMinutes`: restart it after a change. | **today** |
 | `pr.danceMinutes` | `3` | How long a room dances after its PR is merged before it closes, any number above 0. | **today** |

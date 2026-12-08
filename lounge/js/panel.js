@@ -276,7 +276,7 @@ function passLine(p, lang) {
 function waitLine(agent, info, lang) {
   if (!info.live) return {};
   if (info.parked === true) return { wait: t('panel.parked', lang) };
-  if (agent.state === 'queue' && Number.isInteger(info.queuePosition)) return { wait: t('panel.queued', lang, { n: info.queuePosition }) };
+  if (agent.state === 'queue' && Number.isInteger(info.queuePosition)) return { wait: [t('panel.queued', lang, { n: info.queuePosition }), info.queueReason].filter(Boolean).join(' · ') };
   if (agent.state === 'sleep' && Array.isArray(info.couchReasons)) return { wait: t('panel.couch', lang, { reasons: info.couchReasons.join('; ') }) };
   return {};
 }

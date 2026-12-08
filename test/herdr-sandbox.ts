@@ -55,7 +55,11 @@ export function herdrSandbox(): HerdrSandbox {
   for (const k of Object.keys(process.env)) if (FAKE_KEYS.test(k)) delete process.env[k];
   // Window URLs carry the locale's language: tests must not depend on the machine's.
   for (const k of ['LC_ALL', 'LC_MESSAGES', 'LANG']) delete process.env[k];
-  const vars = { FAKE_HERDR_LOG: log, FAKE_HERDR_STATE: stateFile, MAITRE_HOME: home, MAITRE_HERDR_SESSION: 'maitre-test' };
+  // Plenty of memory and no systemd scopes: tests must not depend on the machine's load.
+  const proc = join(dir, 'proc');
+  mkdirSync(proc);
+  writeFileSync(join(proc, 'meminfo'), 'MemTotal: 33554432 kB\nMemAvailable: 16777216 kB\n');
+  const vars = { MAITRE_PROC: proc, MAITRE_SCOPES: '0', FAKE_HERDR_LOG: log, FAKE_HERDR_STATE: stateFile, MAITRE_HOME: home, MAITRE_HERDR_SESSION: 'maitre-test' };
   // An open records the Claude session above it: never the one running these tests.
   Object.assign(process.env, vars, { MAITRE_CLAUDE_SESSIONS_DIR: join(dir, 'claude-sessions'), PATH: `${bin}${delimiter}${saved.PATH}` });
   // A spawned lounge scans Claude Code's session registry: never the machine's own.

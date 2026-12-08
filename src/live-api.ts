@@ -63,6 +63,7 @@ function queuedState(e: QueueEntry, position: number): RoomState {
     ...(project !== undefined ? { project } : {}),
     kind: project !== undefined ? 'code' : 'scratch',
     queuePosition: position,
+    ...(e.waiting !== undefined ? { queueReason: shownText(e.waiting, NAME_MAX) } : {}),
   };
 }
 

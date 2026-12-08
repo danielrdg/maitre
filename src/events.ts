@@ -67,6 +67,8 @@ export interface HookLine {
     is_error?: boolean;
   };
   last_message?: string;
+  // MaitreExit: claude's exit code, when not 0.
+  code?: number;
   background_running?: number;
   model?: string;
   // SessionStart only: startup, resume, clear or compact.

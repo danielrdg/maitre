@@ -48,7 +48,7 @@ export interface MaitreConfig {
   capacity?: number;
   janitor?: { idleHours?: number; intervalMinutes?: number };
   vault?: string;
-  seat?: { releaseMinutes?: number };
+  seat?: { releaseMinutes?: number; minFreeGb?: number; maxPressure?: number };
   pr?: { autoWake?: boolean; danceMinutes?: number; pollMinutes?: number };
   // A cap on verifier runs at once, across all projects.
   pass?: { verifiers?: number; tellMinutes?: number; gateWaitMinutes?: number; minFreeGb?: number };
@@ -63,6 +63,9 @@ export interface Settings {
   intervalMs: number;
   vault: string;
   releaseMs: number;
+  // Unset: 15% of RAM, at most 4 GB.
+  seatMinFreeGb: number | undefined;
+  seatMaxPressure: number;
   autoWake: boolean;
   danceMs: number;
   pollMs: number;
@@ -116,7 +119,7 @@ const HOUR_MS = 3_600_000;
 const MINUTE_MS = 60_000;
 
 // What each setting is when config.json leaves it out (or cannot be read, for callers that go on without it).
-export const DEFAULTS = { capacity: 6, idleHours: 4, intervalMinutes: 5, releaseMinutes: 30, danceMinutes: 3, pollMinutes: 2, verifiers: 1, maxRounds: 2, tellMinutes: 30, gateWaitMinutes: 60, minFreeGb: 15 } as const;
+export const DEFAULTS = { capacity: 6, idleHours: 4, intervalMinutes: 5, releaseMinutes: 30, danceMinutes: 3, pollMinutes: 2, verifiers: 1, maxRounds: 2, tellMinutes: 30, gateWaitMinutes: 60, minFreeGb: 15, maxPressure: 20 } as const;
 
 export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
   const cfg = loadConfig(env);
@@ -144,6 +147,9 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
   const intervalMinutes = pick('janitor.intervalMinutes', janitor.intervalMinutes, positive, DEFAULTS.intervalMinutes, 'a number above 0');
   const vault = pick('vault', cfg.vault, (x): x is string => typeof x === 'string' && isAbsolute(x), join(maitreHome(env), 'memory'), 'an absolute path');
   const releaseMinutes = pick('seat.releaseMinutes', seat.releaseMinutes, positive, DEFAULTS.releaseMinutes, 'a number above 0');
+  const atLeast0 = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x) && x >= 0;
+  const seatMinFreeGb = pick<number | undefined>('seat.minFreeGb', seat.minFreeGb, atLeast0, undefined, 'a number of at least 0');
+  const seatMaxPressure = pick<number>('seat.maxPressure', seat.maxPressure, atLeast0, DEFAULTS.maxPressure, 'a number of at least 0');
   const autoWake = pick('pr.autoWake', pr.autoWake, (x): x is boolean => typeof x === 'boolean', false, 'true or false');
   const danceMinutes = pick('pr.danceMinutes', pr.danceMinutes, positive, DEFAULTS.danceMinutes, 'a number above 0');
   const pollMinutes = pick('pr.pollMinutes', pr.pollMinutes, positive, DEFAULTS.pollMinutes, 'a number above 0');
@@ -157,6 +163,8 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
     intervalMs: intervalMinutes * MINUTE_MS,
     vault,
     releaseMs: releaseMinutes * MINUTE_MS,
+    seatMinFreeGb,
+    seatMaxPressure,
     autoWake,
     danceMs: danceMinutes * MINUTE_MS,
     pollMs: pollMinutes * MINUTE_MS,

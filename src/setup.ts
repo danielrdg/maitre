@@ -333,6 +333,8 @@ function unitContent(env: NodeJS.ProcessEnv, p: Paths): string {
     'RestartSec=2',
     // Rooms and the herdr server the lounge starts must outlive a restart or stop of the service.
     'KillMode=process',
+    // The kernel's OOM killer taking one child (a verifier's build) must not stop the lounge.
+    'OOMPolicy=continue',
   ];
   if (env.PATH) lines.push(unitEnv('PATH', env.PATH));
   if (env.MAITRE_HOME) lines.push(unitEnv('MAITRE_HOME', p.mh));

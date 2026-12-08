@@ -31,6 +31,7 @@ import { dropPrState, readsNotice, roomPr } from './pr-state.js';
 import { readIndex, type Project } from './projects.js';
 import { BRIEF_HEADER, RoomSessions } from './room-state.js';
 import { readFailed, readQueue } from './queue.js';
+import { scopePrefix } from './scope.js';
 import { couchHolds, listRooms, parked, patchRoom, readRoom, writeRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
 import { handleTrust, type TrustResult } from './trust.js';
@@ -154,11 +155,13 @@ export function writeBrief(room: string, brief: string, env: NodeJS.ProcessEnv):
 
 // What a room's tab runs, for an open and for a wake alike: a wake adds only `--resume <session>`.
 // `run`: an id `maitre room run` writes on its exit line, so a wake tells its own run's end from another's.
-export function roomPaneCommand(room: string, model: string, opts: { briefPath?: string; resume?: string; run?: string } = {}): string {
+export function roomPaneCommand(room: string, model: string, opts: { briefPath?: string; resume?: string; run?: string } = {}, env: NodeJS.ProcessEnv = process.env): string {
   const run = opts.run !== undefined ? ['--run', opts.run] : [];
   const brief = opts.briefPath !== undefined ? ['--brief-file', opts.briefPath] : [];
   const resume = opts.resume !== undefined ? ['--resume', opts.resume] : [];
-  const cmd = [MAITRE_BIN, 'room', 'run', room, ...run, ...brief, '--', '--model', model, ...resume].map(shellQuote).join(' ');
+  // One scope per room: out of memory, the heaviest room dies alone (its builds included), not all of them.
+  const scope = scopePrefix(`maitre-room-${room}-${opts.run ?? randomBytes(8).toString('hex')}`, ['OOMPolicy=continue'], env) ?? [];
+  const cmd = [...scope, MAITRE_BIN, 'room', 'run', room, ...run, ...brief, '--', '--model', model, ...resume].map(shellQuote).join(' ');
   // herdr types the command into a shell: a control character would split or alter it.
   if (/[\x00-\x1f\x7f]/.test(cmd)) throw new Error('the room command contains a control character');
   return cmd;
@@ -777,8 +780,9 @@ export async function listRoomRows(env: NodeJS.ProcessEnv = process.env, opts: {
     }
   };
   read(() => readQueue(env)).forEach((e, i) => {
+    const why = e.waiting !== undefined ? `, waiting: ${e.waiting}` : '';
     const last = e.lastError !== undefined ? `, last try failed: ${e.lastError}` : '';
-    rows.push({ ...waiting(e), herdr: 'queued', lounge: `position ${i + 1}${last}` });
+    rows.push({ ...waiting(e), herdr: 'queued', lounge: `position ${i + 1}${why}${last}` });
   });
   for (const e of read(() => readFailed(env))) {
     rows.push({ ...waiting(e), herdr: 'failed', lounge: `gave up: ${e.lastError ?? 'unknown error'} (requests ${e.requestIds.join(', ')})` });

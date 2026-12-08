@@ -18,6 +18,8 @@ export interface QueueEntry {
   lastError?: string;
   // When its last open failed: the doorman tries a queued room at most once a minute.
   lastAttemptAt?: number;
+  // Why the doorman does not seat it although a seat may be free (low memory).
+  waiting?: string;
 }
 
 export type FailedEntry = QueueEntry & { failedAt: number };
@@ -58,6 +60,7 @@ function isEntry(v: unknown): v is QueueEntry {
     typeof v.queuedAt === 'number' &&
     Number.isInteger(v.attempts) &&
     (v.lastError === undefined || typeof v.lastError === 'string') &&
+    (v.waiting === undefined || typeof v.waiting === 'string') &&
     (v.lastAttemptAt === undefined || typeof v.lastAttemptAt === 'number')
   );
 }

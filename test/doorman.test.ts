@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { processStart } from '../src/closing.js';
 import { RETRY_MS, activeCount, admit, appendToQueued, doormanTick, openQueued, queuedRooms, readFailed, readQueue, type QueueEntry } from '../src/doorman.js';
 import { closeRoom, janitorLog } from '../src/janitor.js';
+import { memoryHold } from '../src/memory.js';
 import { roomDir } from '../src/paths.js';
 import { writePr } from '../src/pr-state.js';
 import { writeIndex } from '../src/projects.js';
@@ -643,4 +644,30 @@ test('a doorman pass told to stop opens nothing more', async () => {
   assert.deepEqual(opened, ['c']);
   assert.deepEqual(r.opened, ['c']);
   assert.deepEqual(readQueue().map((e) => e.room), ['d']);
+});
+
+const lowMemory = () => writeFileSync(join(process.env.MAITRE_PROC!, 'meminfo'), 'MemTotal: 33554432 kB\nMemAvailable: 1048576 kB\n');
+
+test('low memory: the first room is still seated, the next queues with the reason, and opens once memory is back', async () => {
+  request(1, 'one');
+  request(2, 'two');
+  lowMemory();
+  const first = await admit(route('a'), ['1']);
+  assert.equal(first.kind, 'open', 'with no seat taken nothing of ours would free memory');
+  assert.deepEqual(await admit(route('b'), ['2']), { kind: 'queued', position: 1 });
+  assert.match(readQueue()[0]!.waiting!, /^low memory \(1\.0 GB available, 4\.0 GB needed\)$/);
+  assert.match((await listRoomRows()).find((r) => r.room === 'b')!.lounge, /^position 1, waiting: low memory/);
+  assert.deepEqual((await doormanTick(process.env, { open: async () => {} })).opened, []);
+  writeFileSync(join(process.env.MAITRE_PROC!, 'meminfo'), 'MemTotal: 33554432 kB\nMemAvailable: 16777216 kB\n');
+  assert.deepEqual((await doormanTick(process.env, { open: async () => {} })).opened, ['b']);
+  assert.deepEqual(readQueue(), []);
+});
+
+test('memory pressure holds the seats too, and seat.maxPressure sets the limit', () => {
+  const dir = join(process.env.MAITRE_PROC!, 'pressure');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'memory'), 'some avg10=35.50 avg60=1.00 avg300=0.00 total=1\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n');
+  assert.match(memoryHold()!, /^memory pressure \(some avg10 35\.50, limit 20\)$/);
+  writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ roots: [], projects: {}, seat: { maxPressure: 50 } }));
+  assert.equal(memoryHold(), undefined);
 });

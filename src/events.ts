@@ -61,8 +61,6 @@ export interface HookLine {
     answers?: Record<string, string>;
     is_error?: boolean;
   };
-  notification_type?: string;
-  message?: string;
   last_message?: string;
   background_running?: number;
   model?: string;

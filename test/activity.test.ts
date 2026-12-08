@@ -56,7 +56,7 @@ test('activity reduces the events: state, newest event time, PR link', () => {
 
 test("Claude Code's Notification is not activity: lastEventAt stays at the turn's last event", () => {
   withHome((env) => {
-    write(env, 'r1', [start(1000), prompt(2000), stop(3000), { ts: 63_000, event: 'Notification', notification_type: 'idle_prompt' }]);
+    write(env, 'r1', [start(1000), prompt(2000), stop(3000), { ts: 63_000, event: 'Notification' }]);
     assert.deepEqual(roomActivity('r1', env), { state: 'ready', lastEventAt: 3000, session: 's1' });
   });
 });

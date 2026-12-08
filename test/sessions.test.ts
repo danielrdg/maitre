@@ -554,7 +554,7 @@ test('promptId is shown only while openPrompt says so', () => {
   assert.equal(r.store.view('s-a')?.block?.promptId, 'p1');
   assert.equal(r.store.block('s-a')?.promptId, 'p1');
   open = false;
-  r.feed('s-a', 'Notification', { message: 'x' });
+  r.feed('s-a', 'Notification');
   assert.equal(r.store.view('s-a')?.block?.promptId, undefined);
   assert.equal('promptId' in r.store.view('s-a')!.block!, false);
   assert.equal(r.store.block('s-a')?.promptId, 'p1', 'the raw block keeps it');

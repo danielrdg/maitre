@@ -521,7 +521,7 @@ test('an exited room stays exited for its own late lines; a SessionStart or a ne
     ev('Stop', sid),
     ev('UserPromptSubmit', { ...sid, prompt: 'hi', synthetic: false }),
     ev('PermissionRequest', { ...sid, tool: 'Bash', input: { command: 'ls' } }),
-    ev('Notification', { ...sid, notification_type: 'idle_prompt' }),
+    ev('Notification', sid),
     ev('MaitreStatus', { session: '', status: 'working', text: 'x' }),
     ev('MaitreStatus', { session: '', status: 'blocked', text: 'x' }),
     ev('MaitreExit', { session: '' }),
@@ -568,7 +568,7 @@ test('StopFailure goes ready with an error step', () => {
 
 test('Notification changes nothing but updatedAt', () => {
   const s0 = started();
-  const s1 = reduce(s0, ev('Notification', { notification_type: 'idle_prompt', message: 'waiting' }));
+  const s1 = reduce(s0, ev('Notification'));
   assert.equal(s1.state, s0.state);
   assert.equal(s1.since, s0.since);
   assert.ok(s1.updatedAt > s0.updatedAt);

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { HookLine } from '../src/events.js';
-import { roomDir } from '../src/paths.js';
+import { roomDir, roomSlug } from '../src/paths.js';
 import { LiveRooms } from '../src/live-api.js';
 import { hookSettings } from '../src/hook-settings.js';
 
@@ -272,8 +272,9 @@ test('subagent events keep agent ids; the phantom SubagentStop keeps an empty ag
 
 test('Notification, PermissionDenied and SessionEnd', () => {
   const n = hookOne(fixture((p) => p.notification_type === 'permission_prompt'));
-  assert.equal(n.notification_type, 'permission_prompt');
-  assert.equal(n.message, 'Claude needs your permission');
+  assert.equal(n.event, 'Notification');
+  assert.equal('notification_type' in n, false);
+  assert.equal('message' in n, false);
   const d = hookOne(fixture((p) => p.hook_event_name === 'PermissionDenied'));
   assert.equal(d.tool_use_id, 'toolu_D1');
   assert.deepEqual(d.input, { command: 'rm -rf ../outside', description: 'Remove dummy folder' });
@@ -415,6 +416,26 @@ test('huge notification messages, answers and ids are capped too', () => {
   const ev = hookOne(raw);
   assert.ok(Buffer.byteLength(JSON.stringify(ev)) <= 5000, `${Buffer.byteLength(JSON.stringify(ev))} bytes`);
   assert.equal(ev.event, 'PostToolUse');
+});
+
+test("the hook's slug() names the same room directory as roomSlug()", () => {
+  const names = ['t1', 'MyRoom', 'two  words here', '../..', 'Ação Ünïcode 部屋', 'İstanbul', 'x'.repeat(70), `${'a'.repeat(39)}-b`, '--edge--', 'trailing---', ''];
+  for (const name of names) {
+    const home = tmpHome();
+    try {
+      assertQuiet(runHook(JSON.stringify({ hook_event_name: 'Stop', session_id: 's-0006' }), { MAITRE_ROOM: name, MAITRE_HOME: home }));
+      let expected: string[] = [];
+      try {
+        expected = [roomSlug(name)];
+      } catch {
+        // A name that slugs to nothing: the hook must write no room either.
+      }
+      const rooms = dirname(roomDir('x', { MAITRE_HOME: home }));
+      assert.deepEqual(existsSync(rooms) ? readdirSync(rooms) : [], expected, JSON.stringify(name));
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }
 });
 
 test('hostile inputs exit 0, print nothing and write nothing', () => {

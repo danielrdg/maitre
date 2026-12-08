@@ -457,6 +457,20 @@ test('a dispatch whose request is left typed in the room needs you, and says to 
   assert.deepEqual(d, { room: 'nf-bug', lines: ["not confirmed: the request may be typed in nf-bug's input — check its tab and press Enter there"], needsYou: true });
 });
 
+test('a follow-up a busy room only queued is unconfirmed and needs you', async () => {
+  writeIndex(PROJECTS);
+  await openRoom({ name: 'nf-bug', project: undefined, model: 'sonnet', taskType: 'change', brief: 'fix the NF bug' }, process.env, FAST);
+  writeRequest(15, 'also handle the cancelled notes');
+  mkdirSync(join(sb.home, 'reception', 'routes'), { recursive: true });
+  writeFileSync(routeFile(15), JSON.stringify({ route: { project: null, room: { kind: 'existing', name: 'nf-bug' }, taskType: 'change', model: 'sonnet', hasCode: true, confidence: 0.7 }, requestIds: ['15'] }));
+  const st = sb.state();
+  st.panes['w1:p1']!.agent = 'working';
+  sb.setState(st);
+  process.env.FAKE_HERDR_PROMPT_HOOK = '0';
+  const d = await dispatchRouteDetailed('15', process.env, { confirmMs: 300 });
+  assert.deepEqual(d, { room: 'nf-bug', lines: ["sent to nf-bug — it's busy and will see it during this turn"], needsYou: true });
+});
+
 test('a follow-up to a room with a draft in its input box is not sent and needs you, nothing typed', async () => {
   writeIndex(PROJECTS);
   await openRoom({ name: 'nf-bug', project: undefined, model: 'sonnet', taskType: 'change', brief: 'fix the NF bug' }, process.env, FAST);

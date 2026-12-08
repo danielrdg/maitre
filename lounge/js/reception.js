@@ -14,10 +14,11 @@ const isStr = v => typeof v === 'string';
 
 function asReply(body) {
   if (body === null || typeof body !== 'object') return null;
-  if (body.kind === 'question' && isStr(body.id) && isStr(body.text)) return { kind: 'question', id: body.id, text: body.text };
+  const warned = isStr(body.warning) ? { warning: body.warning } : {};
+  if (body.kind === 'question' && isStr(body.id) && isStr(body.text)) return { kind: 'question', id: body.id, text: body.text, ...warned };
   if (body.kind === 'dispatched' && isStr(body.id) && isStr(body.room) && Array.isArray(body.lines) && body.lines.every(isStr)
     && typeof body.needsYou === 'boolean') {
-    return { kind: 'dispatched', id: body.id, room: body.room, lines: [...body.lines], needsYou: body.needsYou };
+    return { kind: 'dispatched', id: body.id, room: body.room, lines: [...body.lines], needsYou: body.needsYou, ...warned };
   }
   if (body.kind === 'error' && isStr(body.message)) return { kind: 'error', message: body.message };
   return null;
@@ -39,15 +40,19 @@ export async function sendRequest(text, answers, fetchImpl = fetch, lang = 'en')
   } catch {
     return { kind: 'error', message: t('reception.offline', lang) };
   }
-  return asReply(res.body) ?? { kind: 'error', message: t('reception.badReply', lang, { status: res.status }) };
+  const reply = asReply(res.body);
+  if (reply && (res.ok || reply.kind === 'error')) return reply;
+  return { kind: 'error', message: t('reception.badReply', lang, { status: res.status }) };
 }
 
 export function replyView(reply, lang = 'en') {
   if (reply?.kind === 'dispatched') {
-    const balloon = reply.lines.length ? reply.lines.join('\n') : reply.room;
-    return reply.needsYou ? { balloon, keepOpen: true } : { balloon, keepOpen: false, closeAfterMs: CLOSE_AFTER_MS };
+    const said = reply.lines.length ? reply.lines.join('\n') : reply.room;
+    const balloon = reply.warning ? `${said}\n${reply.warning}` : said;
+    // A warning (a possible duplicate room, say) stays up to be read.
+    return reply.needsYou || reply.warning ? { balloon, keepOpen: true } : { balloon, keepOpen: false, closeAfterMs: CLOSE_AFTER_MS };
   }
-  if (reply?.kind === 'question') return { balloon: reply.text, keepOpen: true, answers: reply.id };
+  if (reply?.kind === 'question') return { balloon: reply.warning ? `${reply.text}\n${reply.warning}` : reply.text, keepOpen: true, answers: reply.id };
   if (reply?.kind === 'error') return { balloon: reply.message, keepOpen: true };
   return { balloon: t('reception.offline', lang), keepOpen: true };
 }

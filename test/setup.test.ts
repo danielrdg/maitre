@@ -66,7 +66,7 @@ const SEED: Db = {
 
 // Only the fakes are on PATH: the real gsettings, systemctl and claude talk to the session's dconf and user manager,
 // which no temp HOME isolates.
-function sandbox(opts: { db?: Db; xdg?: boolean; claude?: boolean } = {}): Box {
+function sandbox(opts: { db?: Db; xdg?: boolean; claude?: boolean; herdr?: boolean; git?: boolean } = {}): Box {
   const root = mkdtempSync(join(tmpdir(), 'maitre-setup-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const home = join(root, 'home');
@@ -85,7 +85,7 @@ function sandbox(opts: { db?: Db; xdg?: boolean; claude?: boolean } = {}): Box {
   };
   fake('gsettings', FAKE_GSETTINGS, [db, join(logs, 'gsettings.log')]);
   fake('systemctl', FAKE_SYSTEMCTL, [join(logs, 'systemctl.log')]);
-  if (opts.claude !== false) fake('claude', FAKE_BIN, [logs, 'claude']);
+  for (const name of ['claude', 'herdr', 'git'] as const) if (opts[name] !== false) fake(name, FAKE_BIN, [logs, name]);
   const claudeConfig = join(root, 'claude-config');
   const env: NodeJS.ProcessEnv = { HOME: home, MAITRE_HOME: mh, PATH: fakes, XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', LANG: 'C.UTF-8', CLAUDE_CONFIG_DIR: claudeConfig, DISABLE_AUTOUPDATER: '1' };
   if (opts.xdg !== false) {
@@ -748,7 +748,8 @@ test('no claude on PATH: a note with the two commands, setup still succeeds', ()
   assert.ok(existsSync(pointerOf(b)));
   assert.equal(b.calls('claude').length, 0);
   const none = b.run('--yes', '--no-plugin', '--roots', b.code);
-  assert.doesNotMatch(none.out, /claude/);
+  // --no-plugin says nothing about the plugin; the missing tool itself is still warned about.
+  assert.doesNotMatch(none.out, /claude plugin/);
 });
 
 test('a failing plugin command does not fail setup', () => {
@@ -967,4 +968,81 @@ test('uninstall removes the directories left empty, and keeps one that holds som
   assert.equal(existsSync(dirname(p.wrapper)), false);
   assert.ok(existsSync(other));
   assert.ok(existsSync(b.mh));
+});
+
+const NEEDED = [/herdr was not found on PATH; install it from https:\/\/herdr\.dev \(maître is tested with 0\.8\.2\)/, /claude was not found on PATH; install it with: curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash/, /git was not found on PATH; install it with your package manager/];
+
+test('setup stops with an install line for each missing tool, before writing anything', () => {
+  const b = sandbox({ herdr: false, claude: false, git: false });
+  const before = state(b);
+  const r = b.run('--roots', b.code);
+  assert.equal(r.status, 1, r.out);
+  for (const line of NEEDED) assert.match(r.out, line);
+  assert.deepEqual(state(b), before);
+  assert.deepEqual(b.calls('systemctl'), []);
+
+  const one = sandbox({ herdr: false }).run('--no-plugin');
+  assert.equal(one.status, 1, one.out);
+  assert.match(one.out, NEEDED[0]);
+  assert.doesNotMatch(one.out, /(claude|git) was not found/);
+});
+
+test('with a missing tool, --yes and --dry-run warn and go on', () => {
+  for (const flag of ['--yes', '--dry-run']) {
+    const b = sandbox({ herdr: false, claude: false, git: false });
+    const r = b.run(flag, '--roots', b.code);
+    assert.equal(r.status, 0, r.out);
+    for (const line of NEEDED) assert.match(r.out, line);
+  }
+});
+
+test('maitre without herdr prints the install line, not ENOENT', () => {
+  const b = sandbox({ herdr: false });
+  const r = spawnSync(process.execPath, [MAITRE], { env: b.env, encoding: 'utf8', input: '' });
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stderr, NEEDED[0]);
+  assert.doesNotMatch(r.stderr, /ENOENT/);
+});
+
+test('the default roots are the common dev folders that exist, shown with their project count before writing', () => {
+  const b = sandbox();
+  const code = join(b.home, 'code');
+  const dev = join(b.home, 'dev');
+  mkdirSync(join(code, 'one', '.git'), { recursive: true });
+  mkdirSync(join(dev, 'two', '.git'), { recursive: true });
+  mkdirSync(join(b.home, 'elsewhere', 'three', '.git'), { recursive: true });
+  const dry = b.run('--yes', '--dry-run');
+  assert.ok(dry.out.includes(`maitre: would index 2 project(s) under ${code}, ${dev}\n`), dry.out);
+  const r = b.run('--yes');
+  assert.equal(r.status, 0, r.out);
+  const shown = r.out.indexOf(`maitre: would index 2 project(s) under ${code}, ${dev}\n`);
+  assert.ok(shown >= 0 && shown < r.out.indexOf('run '), r.out);
+  assert.deepEqual(JSON.parse(read(join(b.mh, 'config.json'))).roots, [code, dev]);
+});
+
+test('with no dev folder nothing is indexed (never the clone\'s parent), and setup says how to add one', () => {
+  const b = sandbox();
+  const r = b.run('--yes');
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /no repo folder to index; add one with: maitre index --root <dir>/);
+  assert.ok(!existsSync(join(b.mh, 'config.json')), r.out);
+  assert.ok(!r.out.includes(`--root ${dirname(REPO)}`), r.out);
+});
+
+test('setup ends with a Next: block: the PATH line only when needed, then maitre', () => {
+  const off = sandbox();
+  const r = off.run('--yes', '--roots', off.code);
+  assert.ok(r.out.endsWith('maitre: set up\n\nNext:\n  export PATH="$HOME/.local/bin:$PATH"  # add it to your shell profile too\n  maitre\n'), r.out);
+
+  const on = sandbox();
+  on.env.PATH = `${on.fakes}:${join(on.home, '.local', 'bin')}`;
+  const o = on.run('--yes', '--roots', on.code);
+  assert.ok(o.out.endsWith('maitre: set up\n\nNext:\n  maitre\n'), o.out);
+
+  // Someone else's maitre sits at ~/.local/bin: the next step is maître's own wrapper.
+  const foreign = sandbox();
+  mkdirSync(dirname(paths(foreign).local), { recursive: true });
+  writeFileSync(paths(foreign).local, '#!/bin/sh\n');
+  const f = foreign.run('--yes', '--roots', foreign.code);
+  assert.ok(f.out.endsWith(`maitre: set up\n\nNext:\n  ${paths(foreign).wrapper}\n`), f.out);
 });

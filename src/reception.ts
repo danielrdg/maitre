@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { readJson, writeJsonAtomic } from './config.js';
 import { cleanEnv } from './env.js';
 import {
+  HERDR_INSTALL,
   HerdrError,
   agentInfo,
   closeWorkspace,
@@ -103,7 +104,7 @@ export function attach(env: NodeJS.ProcessEnv = process.env): Promise<number> {
     console.log(`already inside herdr, not attaching; from outside it run: herdr --session ${herdrSession(env)}`);
     return Promise.resolve(0);
   }
-  return runForeground('herdr', ['--session', herdrSession(env)], { env: cleanEnv(env) });
+  return runForeground('herdr', ['--session', herdrSession(env)], { env: cleanEnv(env), notFound: HERDR_INSTALL });
 }
 
 const tabsFile = (env: NodeJS.ProcessEnv) => join(maitreHome(env), 'reception', 'tabs.json');

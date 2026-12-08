@@ -28,6 +28,8 @@ export class RoomBlockedError extends HerdrError {
   }
 }
 
+export const HERDR_INSTALL = 'herdr was not found on PATH; install it from https://herdr.dev (maître is tested with 0.8.2)';
+
 const SERVER_START_TIMEOUT_MS = 10_000;
 // Every call answers within this; a hung herdr is killed so its caller (the lounge's ticks) moves on.
 const CALL_TIMEOUT_MS = 30_000;
@@ -55,10 +57,9 @@ interface Raw {
 
 // The arguments may hold the user's text: an error names the subcommand and the errno or signal only.
 function execFailed(args: string[], argv: string[], err: { code?: unknown; signal?: unknown; killed?: unknown }, timeoutMs?: number): HerdrError {
+  if (err.code === 'ENOENT') return new HerdrError('exec_failed', HERDR_INSTALL, argv);
   const why =
-    err.code === 'ENOENT'
-      ? 'not found on PATH'
-      : err.killed === true && timeoutMs !== undefined
+    err.killed === true && timeoutMs !== undefined
         ? `timed out after ${timeoutMs / 1000} s`
         : String(err.code ?? err.signal ?? 'failed');
   return new HerdrError('exec_failed', `herdr ${args.slice(0, 2).join(' ')}: ${why}`, argv, err.killed === true && timeoutMs !== undefined);
@@ -135,7 +136,7 @@ export async function ensureServer(env: NodeJS.ProcessEnv = process.env): Promis
     await new Promise<void>((resolve, reject) => {
       // The home directory: the caller's own may be a worktree that is removed while the server lives.
       const child = spawn('herdr', argv, { cwd: env.HOME || homedir(), detached: true, stdio: ['ignore', 'ignore', log], env: cleanEnv(env) });
-      child.once('error', (e) => reject(new HerdrError('exec_failed', `herdr server: ${e.message}`, argv)));
+      child.once('error', (e: NodeJS.ErrnoException) => reject(e.code === 'ENOENT' ? execFailed(['server'], argv, e) : new HerdrError('exec_failed', `herdr server: ${e.message}`, argv)));
       child.once('spawn', () => {
         child.unref();
         resolve();

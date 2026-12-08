@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import {
   FPS, SIZE, SAFE, DEFAULT_SMOKE_LINE, parseFlags, numbersCard, timeline, beatTimes, layoutCaption, fadeAt,
   insideSafe, frameProblems, parseVolume, parseDetect, findFlashes, mediaProblems,
-  rmsJumps, DIGITS, figureBoxes,
+  rmsJumps, DIGITS, figureBoxes, COPY, overlaySpecs, portugueseLeft,
 } from '../scripts/promo-video.mjs';
 import { MusicController, SONGS } from '../lounge/js/music.js';
+import { STRINGS } from '../lounge/js/i18n.js';
 
 // A stand-in for canvas measureText: every character 0.75 of the font size, wider than the pixel fonts average.
 const measure = (text, size) => text.length * size * 0.75;
@@ -212,4 +213,51 @@ test('a text lies wholly on an overlay or clear of it', () => {
   const url = y => ({ kind: 'text', text: 'url', x: 200, y, w: 400, h: 80 });
   for (const y of [400, 820]) assert.deepEqual(frameProblems([card, url(y)]), [], `${y}`);
   assert.match(frameProblems([card, url(760)]).join(), /"url" crosses the edge of "números"/);
+});
+
+test('--lang is pt-BR by default, takes en, and refuses anything else', () => {
+  assert.equal(parseFlags([]).lang, 'pt-BR');
+  assert.equal(parseFlags(['--lang', 'pt-BR']).smokeLine, DEFAULT_SMOKE_LINE);
+  const en = parseFlags(['--lang', 'en']);
+  assert.equal(en.lang, 'en');
+  assert.equal(en.smokeLine, 'Yes, they smoke. Just pixels: no lungs were harmed.');
+  assert.equal(parseFlags(['--lang=en', '--smoke-line', 'Smoke break.']).smokeLine, 'Smoke break.');
+  for (const argv of [['--lang', 'fr'], ['--lang', 'EN'], ['--lang', 'toString'], ['--lang']]) {
+    assert.throws(() => parseFlags(argv), /--lang/, argv.join(' '));
+  }
+});
+
+test('the English storyboard and numbers card, with only the numbers given', () => {
+  const flags = parseFlags(['--lang', 'en', '--merged', '50', '--issues-fixed', '7', '--days', '3']);
+  assert.deepEqual(numbersCard(flags), ['50 PRs verified and merged by the pass', '7 fixed after the verifier flagged issues', 'in 3 days']);
+  assert.deepEqual(numbersCard(parseFlags(['--lang', 'en', '--merged', '1', '--days', '1'])), ['1 PR verified and merged by the pass', 'in 1 day']);
+  const scenes = timeline(flags);
+  assert.equal(scenes[0].title, 'maître · your agents\' lounge');
+  assert.equal(scenes.find(s => s.id === 'hold').captions[0].text, 'anything that changes the rules waits for you');
+  const pt = timeline(parseFlags([]));
+  const shape = list => list.map(s => [s.id, s.start, s.dur, s.cuts, s.captions.map(c => [c.from, c.to])]);
+  assert.deepEqual(shape(scenes), shape(pt), 'same scenes, cuts and caption times');
+  assert.doesNotMatch(allTexts(parseFlags(['--lang', 'en'])).join(), /\d/);
+});
+
+test('every English caption fits the frame', () => {
+  for (const text of allTexts(parseFlags(['--lang', 'en'])).filter(t => !t.startsWith('maître'))) {
+    assert.ok(layoutCaption(text, measure).size >= 36, text);
+  }
+});
+
+test('no English text is Portuguese, and the detector sees the Portuguese one', () => {
+  const strings = v => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []);
+  const texts = lang => {
+    const flags = parseFlags(['--lang', lang, '--merged', '2', '--issues-fixed', '1', '--days', '2']);
+    const panels = Object.values(overlaySpecs(lang)).flatMap(s => [s.agent.label, s.agent.info.task, s.agent.info.where, ...(s.agent.info.steps ?? []), s.model?.pass]);
+    return [...strings(COPY[lang]), ...allTexts(flags), ...numbersCard(flags), ...panels.filter(Boolean)];
+  };
+  assert.deepEqual(portugueseLeft(texts('en')), []);
+  assert.ok(portugueseLeft(texts('pt-BR')).length > 20);
+  assert.deepEqual(portugueseLeft(['maître', 'no lungs were harmed', 'MERGE!']), []);
+  assert.deepEqual(portugueseLeft(Object.values(STRINGS.en)), [], 'nor is anything in the lounge\'s English');
+  for (const text of ['terraço', 'nota-fiscal', 'cadastro', '↳ leitor · login', '4 · loja', 'sala aberta']) {
+    assert.deepEqual(portugueseLeft([text]), [text]);
+  }
 });

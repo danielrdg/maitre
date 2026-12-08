@@ -51,6 +51,20 @@ export function numbersCard({ merged, issuesFixed, days }) {
   return lines;
 }
 
+// The card's own digits, 0 to 9: in the lounge's pixel fonts a 0 is an O and a 5 is close to an S.
+export const DIGITS = [
+  '.###. #...# #..## #.#.# ##..# #...# .###.',
+  '..#.. .##.. ..#.. ..#.. ..#.. ..#.. .###.',
+  '.###. #...# ....# ...#. ..#.. .#... #####',
+  '####. ....# ....# .###. ....# ....# ####.',
+  '...#. ..##. .#.#. #..#. ##### ...#. ...#.',
+  '##### #.... ####. ....# ....# #...# .###.',
+  '..##. .#... #.... ####. #...# #...# .###.',
+  '##### ....# ...#. ..#.. .#... .#... .#...',
+  '.###. #...# #...# .###. #...# #...# .###.',
+  '.###. #...# #...# .#### ....# ...#. .##..',
+].map(rows => rows.split(' '));
+
 // When each of the first `n` beats of the lounge music sounds. 0.06 is the music's own lead-in (LEAD_IN).
 export function beatTimes(n) {
   const beats = [];
@@ -134,6 +148,10 @@ export function frameProblems(boxes) {
     for (const b of tags.slice(i + 1)) if (hits(a, b)) problems.push(`tags "${a.text}" and "${b.text}" overlap`);
     for (const o of [...overlays, ...popups]) if (hits(a, o)) problems.push(`tag "${a.text}" is covered by "${o.text}"`);
   });
+  for (const t of boxes.filter(b => b.kind === 'text')) for (const o of overlays) {
+    const on = t.x >= o.x && t.y >= o.y && t.x + t.w <= o.x + o.w && t.y + t.h <= o.y + o.h;
+    if (!on && hits(t, o)) problems.push(`"${t.text}" crosses the edge of "${o.text}"`);
+  }
   for (const p of popups) for (const o of overlays) if (hits(p, o)) problems.push(`"${p.text}" is covered by "${o.text}"`);
   overlays.forEach((a, i) => {
     for (const b of overlays.slice(i + 1)) if (hits(a, b)) problems.push(`"${a.text}" and "${b.text}" overlap`);
@@ -224,7 +242,7 @@ async function buildOverlay({ spec, px, lang }) {
 // Builds window.__promo: frame(i) draws video frame i and returns it as a PNG with the boxes it drew, audio()
 // renders the sound the frames scheduled and returns a WAV. Frames must be asked for in order. Every module
 // comes from the lounge.
-async function installStage({ scenes, size, fps, safe, images, layoutSource, fadeSource }) {
+async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSource, fadeSource }) {
   const imp = p => import(new URL(p, location.href).href);
   const { mulberry32 } = await imp('js/rng.js');
   // music.js fills its noise buffer from Math.random.
@@ -293,8 +311,7 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
 
   // ---------- text; every box drawn is noted, for the checks ----------
   const pixelify = s => `700 ${s}px "Pixelify Sans"`, silk = s => `700 ${s}px Silkscreen`;
-  // The card's numbers: Pixelify draws a 5 like an S, and Silkscreen bold closes the 4 into a blot.
-  const digits = s => `400 ${s}px Silkscreen`;
+  const plain = s => `400 ${s}px Silkscreen`; // the card's words; its numbers are drawn from `glyphs`
   const measureIn = font => (text, s) => { g.font = font(s); return g.measureText(text).width; };
   let boxes = [];
   const note = (kind, text, r, extra) => { if (g.globalAlpha > 0.05) boxes.push({ kind, text, ...r, ...extra }); };
@@ -315,6 +332,19 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
   function line(text, y, color, maxSize, stroke = 10) {
     const fit = layoutCaption(text, measureIn(pixelify), { maxWidth: size - 2 * safe - stroke, maxSize, maxLines: 1 });
     outlined(text, size / 2, y, pixelify(fit.size), color, 'center', stroke);
+  }
+
+  // A whole number in the card's digits, `u` frame pixels to a cell, centred on `cx` with its top at `y`.
+  function number(text, cx, y, u, color) {
+    const w = (text.length * 6 - 1) * u, x = Math.round(cx - w / 2);
+    // The outline first, under every cell.
+    for (const [fill, pad] of [['#140b08', 3], [color, 0]]) {
+      g.fillStyle = fill;
+      [...text].forEach((d, n) => glyphs[d].forEach((row, ry) => [...row].forEach((c, rx) => {
+        if (c === '#') g.fillRect(x + (n * 6 + rx) * u - pad, y + ry * u - pad, u + 2 * pad, u + 2 * pad);
+      })));
+    }
+    note('text', text, { x: x - 3, y: y - 3, w: w + 6, h: 7 * u + 6 });
   }
 
   // 'maître' in Pixelify, with the logotype's pixel circumflex (see .circ in style.css): the font's own is a blob.
@@ -753,22 +783,41 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
           g.fillStyle = 'rgba(8,6,16,.72)'; g.fillRect(0, 0, size, size);
           logo(size / 2, sc.card ? 230 : 440, 190, '#ffe0ef', 1);
           if (sc.card) {
-            // The largest type that keeps the card above the URL, whatever flags filled it.
-            let items, high, max = 56;
+            // Each count stands large on a line of its own, apart from the words. The largest sizes that keep
+            // the card above the URL, whatever flags filled it.
+            const wrap = (text, max) => (text ? layoutCaption(text, measureIn(plain), { maxWidth: size - 260, maxSize: max, maxLines: 3 }) : { size: 0, lines: [] });
+            let items, high, step = 0;
             do {
-              items = sc.card.map(text => layoutCaption(text, measureIn(digits), { maxWidth: size - 260, maxSize: max, maxLines: 3 }));
-              high = items.reduce((h, it) => h + it.lines.length * it.size * 1.3 + 36, 0);
-              max -= 2;
-            } while (high > 530 && max >= 36);
+              const max = 48 - 2 * step, u = 14 - step;
+              items = sc.card.map(text => {
+                const [, before, count, after] = /^(\D*)(\d+) (.*)$/.exec(text);
+                // A count inside its words ("em 5 dias") reads as one row.
+                return { count, u, max, row: before ? [before.trim(), after] : null, under: wrap(before ? '' : after, max) };
+              });
+              high = items.reduce((h, it) => h + 7 * it.u + it.under.lines.length * it.under.size * 1.3 + 44, 0);
+              step++;
+            } while (high > 530 && step <= 6);
             let y = 340;
             box(100, y, size - 200, high, '#24100b', '#d9a441', 'números');
             items.forEach((it, i) => {
-              y += 18;
-              for (const l of it.lines) {
-                outlined(l, size / 2, y + it.size * 0.65, digits(it.size), i ? '#f7e7c6' : '#ffd45c');
-                y += it.size * 1.3;
+              const color = i ? '#f7e7c6' : '#ffd45c';
+              y = Math.round(y + 22);
+              const wide = (it.count.length * 6 - 1) * it.u;
+              let cx = size / 2;
+              if (it.row) {
+                const [left, right] = it.row.map(word => measureIn(plain)(word, it.max));
+                const x = size / 2 - (left + wide + right + 48) / 2, mid = y + 3.5 * it.u;
+                outlined(it.row[0], x, mid, plain(it.max), color, 'left');
+                outlined(it.row[1], x + left + wide + 48, mid, plain(it.max), color, 'left');
+                cx = x + left + 24 + wide / 2;
               }
-              y += 18;
+              number(it.count, cx, y, it.u, color);
+              y += 7 * it.u + 8;
+              for (const l of it.under.lines) {
+                outlined(l, size / 2, y + it.under.size * 0.65, plain(it.under.size), color);
+                y += it.under.size * 1.3;
+              }
+              y += 14;
             });
           }
           line(sc.url, sc.card ? 940 : 700, '#ffd45c', 72);
@@ -987,7 +1036,7 @@ async function main() {
       const shot = await (await page.$('[data-shot]')).screenshot({ encoding: 'base64', omitBackground: true });
       images[name] = `data:image/png;base64,${shot}`;
     }
-    const frames = await page.evaluate(installStage, { scenes, size: SIZE, fps: FPS, safe: SAFE, images,
+    const frames = await page.evaluate(installStage, { scenes, size: SIZE, fps: FPS, safe: SAFE, images, glyphs: DIGITS,
       layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString() });
 
     const silent = join(tmp, 'video.mp4');

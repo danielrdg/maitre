@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   FPS, SIZE, SAFE, DEFAULT_SMOKE_LINE, parseFlags, numbersCard, timeline, beatTimes, layoutCaption, fadeAt,
   insideSafe, frameProblems, parseVolume, parseDetect, findFlashes, mediaProblems,
-  rmsJumps,
+  rmsJumps, DIGITS,
 } from '../scripts/promo-video.mjs';
 import { MusicController, SONGS } from '../lounge/js/music.js';
 
@@ -183,4 +183,22 @@ test('a tagged figure is wholly inside the frame or wholly out of it', () => {
   const figure = x => ({ kind: 'figure', text: 'pix', x, y: 500, w: 100, h: 200 });
   for (const x of [0, 500, 980, -100, 1080]) assert.deepEqual(frameProblems([figure(x)]), [], `${x}`);
   for (const x of [-1, 981, 1079]) assert.match(frameProblems([figure(x)]).join(), /cut by the frame edge/, `${x}`);
+});
+
+test('every digit of the card has a shape of its own, apart from the letters it could pass for', () => {
+  assert.equal(DIGITS.length, 10);
+  for (const g of DIGITS) assert.match(g.join('/'), /^[#.]{5}(\/[#.]{5}){6}$/);
+  const differ = (a, b) => [...a.join('')].filter((c, i) => c !== b.join('')[i]).length;
+  DIGITS.forEach((a, i) => DIGITS.slice(i + 1).forEach((b, j) => assert.ok(differ(a, b) >= 4, `${i} and ${i + 1 + j}`)));
+  const O = ['.###.', '#...#', '#...#', '#...#', '#...#', '#...#', '.###.'];
+  const S = ['.####', '#....', '#....', '.###.', '....#', '....#', '####.'];
+  assert.ok(differ(DIGITS[0], O) >= 3, 'a zero is not an O');
+  assert.ok(differ(DIGITS[5], S) >= 7, 'a five is not an S');
+});
+
+test('a text lies wholly on an overlay or clear of it', () => {
+  const card = { kind: 'overlay', text: 'números', x: 100, y: 300, w: 800, h: 500 };
+  const url = y => ({ kind: 'text', text: 'url', x: 200, y, w: 400, h: 80 });
+  for (const y of [400, 820]) assert.deepEqual(frameProblems([card, url(y)]), [], `${y}`);
+  assert.match(frameProblems([card, url(760)]).join(), /"url" crosses the edge of "números"/);
 });

@@ -13,6 +13,7 @@ import {
   ReceptionQueue,
   TimeoutError,
   displayEnv,
+  handleReception,
   receptionRoutes,
   terminalCommand,
   type AnswerFn,
@@ -375,12 +376,62 @@ test('reception: an answer to a request with no usable stored route falls back t
   mkdirSync(requestsDir(), { recursive: true });
   writeFileSync(join(requestsDir(), '5.md'), 'typed in the terminal');
   mkdirSync(routesDir(), { recursive: true });
-  writeFileSync(join(routesDir(), '5.json'), JSON.stringify({ route: {}, requestIds: ['../x', '5'] }));
+  writeFileSync(join(routesDir(), '5.json'), JSON.stringify({ route: QUESTION_ROUTE, requestIds: ['../x', '5'] }));
   routerSays(QUESTION_ROUTE);
   const port = await start();
   const res = await post(port, { text: 'more', answers: '5' });
   assert.equal(res.status, 200, res.body);
   assert.deepEqual(JSON.parse(readFileSync(join(routesDir(), `${res.json.id}.json`), 'utf8')).requestIds, ['5', res.json.id]);
+});
+
+test('reception: an answer to a request that was never routed is accepted', async () => {
+  writeIndex([]);
+  mkdirSync(requestsDir(), { recursive: true });
+  writeFileSync(join(requestsDir(), '5.md'), 'typed in the terminal');
+  routerSays(QUESTION_ROUTE);
+  const port = await start();
+  assert.equal((await post(port, { text: 'more', answers: '5' })).status, 200);
+});
+
+test('reception: answering a route that was not a question is refused with 400 before anything is stored', async () => {
+  writeIndex([]);
+  routerSays(SCRATCH_ROUTE);
+  const port = await start();
+  assert.equal((await post(port, { text: 'what is a monad?' })).json.kind, 'dispatched');
+  const res = await post(port, { text: 'again', answers: '1' });
+  assert.equal(res.status, 400, res.body);
+  assert.equal(res.json.message, 'request 1 is not a question waiting for an answer');
+  assert.deepEqual(requestFiles(), ['1.md']);
+  assert.equal(claudeCalls(), 1);
+});
+
+test('reception: a conversation past the brief limit is refused with 400 before anything is stored; one at the limit dispatches', async () => {
+  writeIndex([]);
+  mkdirSync(requestsDir(), { recursive: true });
+  const max = 100_000 - 1024;
+  writeFileSync(join(requestsDir(), '5.md'), 'x'.repeat(max - 5 - 10));
+  routerSays(SCRATCH_ROUTE);
+  const port = await start();
+  const over = await post(port, { text: 'y'.repeat(11), answers: '5' });
+  assert.equal(over.status, 400, over.body);
+  assert.match(over.json.message, /^the conversation is too long/);
+  assert.deepEqual(requestFiles(), ['5.md']);
+  assert.equal(claudeCalls(), 0);
+  const fits = await post(port, { text: 'y'.repeat(10), answers: '5' });
+  assert.equal(fits.status, 200, fits.body);
+  assert.equal(fits.json.kind, 'dispatched');
+});
+
+test('reception: the router warning rides on a question and on a dispatch', async () => {
+  for (const found of [QUESTION_ROUTE, SCRATCH_ROUTE]) {
+    const warning = 'could not check open rooms (x) — routed as if none were open';
+    const r = await handleReception({ text: 'x' }, process.env, {
+      store: async () => '1',
+      route: async () => ({ id: '1', route: found as never, warning }),
+      dispatch: async () => ({ room: 'monads', lines: ['sent'], needsYou: false }),
+    });
+    assert.equal((r.json as { warning?: string }).warning, warning);
+  }
 });
 
 test('reception: hostile or odd text is stored byte for byte and never reaches a shell', async () => {

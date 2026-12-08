@@ -386,6 +386,19 @@ export function storedRequestIds(id: string, env: NodeJS.ProcessEnv = process.en
   return areRequestIds(ids) ? ids : undefined;
 }
 
+// False only for a stored route that is not a question (answering it would send its conversation again).
+// A request never routed has none.
+export function answerable(id: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  const file = routeFile(id, env);
+  if (!existsSync(file)) return true;
+  try {
+    const raw = readJson(file);
+    return isObject(raw) && isObject(raw.route) && typeof raw.route.question === 'string';
+  } catch {
+    return false;
+  }
+}
+
 const areRequestIds = (ids: unknown): ids is string[] => Array.isArray(ids) && ids.length > 0 && ids.every((x) => typeof x === 'string' && isRequestId(x));
 
 export function describeRoute(id: string, r: Route): string {
@@ -526,7 +539,7 @@ async function deliverOrSay(room: string, text: string, env: NodeJS.ProcessEnv, 
     if (err instanceof MaybeTyped) return { room, lines: [firstLine(err)], needsYou: true };
     return notSent(room, firstLine(err));
   }
-  return { room, lines: [describeDelivery(room, sent)], needsYou: sent.result === 'unsent' };
+  return { room, lines: [describeDelivery(room, sent)], needsYou: sent.result !== 'delivered' };
 }
 
 // Registered, not closed, its Claude gone, and a session to resume.
@@ -541,7 +554,8 @@ const position = (room: string, env: NodeJS.ProcessEnv) => queuedRooms(env).find
 
 const firstLine = (err: unknown): string => (err instanceof Error ? err.message : String(err)).split('\n')[0]!.trim();
 
-// needsYou: the room waits on the user (folder-trust question) or the dispatch produced a warning.
+// needsYou: the room waits on the user (folder-trust question), the delivery was not confirmed, or the dispatch
+// produced a warning.
 // A new room past capacity joins the queue; a follow-up to a queued room joins its entry.
 export async function dispatchRouteDetailed(id: string, env: NodeJS.ProcessEnv = process.env, opts: { confirmMs?: number } = {}): Promise<Dispatched> {
   if (!isRequestId(id)) throw new Error(`invalid request id ${JSON.stringify(id)}`);
@@ -584,7 +598,7 @@ export async function dispatchRouteDetailed(id: string, env: NodeJS.ProcessEnv =
         // The room is woken all the same: its line stays with the reason the request did not reach it.
         return { room, lines: [...woken.lines, `the request was not sent: ${firstLine(err)}`], needsYou: true };
       }
-      return { room, lines: [...woken.lines, describeDelivery(room, sent)], needsYou: sent.result === 'unsent' };
+      return { room, lines: [...woken.lines, describeDelivery(room, sent)], needsYou: sent.result !== 'delivered' };
     }
     return deliverOrSay(room, text, env, opts);
   }

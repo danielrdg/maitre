@@ -12,10 +12,10 @@ import { isClosing } from './closing.js';
 import { ANSWERED_EVENT } from './events.js';
 import { roomActivity } from './activity.js';
 import { conversationTurns } from './conversation.js';
-import { LOUNGE_LOCK_WAIT_MS, StaleDelivery, deliverToRoom, describeDelivery, isRecord, probeRoom, readEventsTail, roomEventsFile, roomLabel, type Delivered } from './room-open.js';
+import { LOUNGE_LOCK_WAIT_MS, StaleDelivery, deliverToRoom, describeDelivery, isRecord, probeRoom, readEventsTail, MAX_BRIEF_BYTES, roomEventsFile, roomLabel, type Delivered } from './room-open.js';
 import { DECLARED_TOOL, blockHidden, ownState, startingOnly, type Block, type RoomState } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
-import { dispatchRouteDetailed, isRequestId, readRequests, routeRequests, storedRequestIds } from './router.js';
+import { answerable, dispatchRouteDetailed, isRequestId, readRequests, routeRequests, storedRequestIds } from './router.js';
 import { storeRequest } from './requests.js';
 import { appendRoomLine } from './status.js';
 import { unsafeLine } from './text.js';
@@ -32,8 +32,8 @@ export type DeliverFn = (
 ) => Promise<Delivered>;
 
 export type ReceptionReply =
-  | { kind: 'question'; id: string; text: string }
-  | { kind: 'dispatched'; id: string; room: string; lines: string[]; needsYou: boolean; queued?: true }
+  | { kind: 'question'; id: string; text: string; warning?: string }
+  | { kind: 'dispatched'; id: string; room: string; lines: string[]; needsYou: boolean; queued?: true; warning?: string }
   | { kind: 'error'; message: string };
 
 export interface ReceptionDeps {
@@ -46,6 +46,8 @@ export type TerminalCommand = { cmd: string; args: string[] };
 export type SpawnTerminal = (c: TerminalCommand, env: NodeJS.ProcessEnv) => void | Promise<void>;
 
 const MAX_BODY_BYTES = 16 * 1024;
+// The whole conversation becomes one brief or message; the margin is what a wake adds around it.
+const MAX_CONVERSATION_BYTES = MAX_BRIEF_BYTES - 1024;
 const MAX_WAITING = 3;
 // A follow-up to a parked room runs the router, a wake and a delivery in one job: their worst cases add up
 // to about 190 s under load (188 s measured at worst). 240 s covers that with margin, so the reply (and its needsYou) still arrives.
@@ -127,7 +129,7 @@ export class ReceptionQueue {
   }
 }
 
-type Checked = { text: string; answers?: string } | { error: string };
+type Checked = { text: string; before: string[] } | { error: string };
 
 function checkReception(body: unknown, env: NodeJS.ProcessEnv): Checked {
   if (typeof body !== 'object' || body === null || Array.isArray(body)) return { error: 'the request must be a JSON object with a text string' };
@@ -135,14 +137,21 @@ function checkReception(body: unknown, env: NodeJS.ProcessEnv): Checked {
   if (typeof text !== 'string') return { error: 'the request must be a JSON object with a text string' };
   if (text.trim() === '') return { error: 'the request text is empty' };
   if (text.includes('\0')) return { error: 'the request text contains a NUL character' };
-  if (answers === undefined) return { text };
+  if (answers === undefined) return { text, before: [] };
   if (typeof answers !== 'string' || !isRequestId(answers)) return { error: `invalid request id ${JSON.stringify(answers)}` };
   try {
     readRequests([answers], env);
+    if (!answerable(answers, env)) return { error: `request ${answers} is not a question waiting for an answer` };
+    // An answer extends the conversation the question came from, so a second question keeps the first request.
+    const before = storedRequestIds(answers, env) ?? [answers];
+    // 5: the "\n---\n" readRequests puts between the conversation and this text.
+    if (Buffer.byteLength(readRequests(before, env)) + 5 + Buffer.byteLength(text) > MAX_CONVERSATION_BYTES) {
+      return { error: `the conversation is too long (at most ${MAX_CONVERSATION_BYTES} bytes): send a shorter answer, or press Esc and start again` };
+    }
+    return { text, before };
   } catch (err) {
     return { error: (err as Error).message };
   }
-  return { text, answers };
 }
 
 function confirmOpts(env: NodeJS.ProcessEnv): { confirmMs?: number } {
@@ -158,12 +167,11 @@ export async function handleReception(body: unknown, env: NodeJS.ProcessEnv, dep
   const dispatch = deps.dispatch ?? dispatchRouteDetailed;
   try {
     const id = await store(checked.text, env);
-    // An answer extends the conversation the question came from, so a second question keeps the first request.
-    const before = checked.answers === undefined ? [] : (storedRequestIds(checked.answers, env) ?? [checked.answers]);
-    const { route: found } = await route([...before, id], env);
-    if (found.question !== undefined) return { status: 200, json: { kind: 'question', id, text: found.question } };
+    const { route: found, warning } = await route([...checked.before, id], env);
+    const warned = warning === undefined ? {} : { warning };
+    if (found.question !== undefined) return { status: 200, json: { kind: 'question', id, text: found.question, ...warned } };
     const d = await dispatch(id, env, confirmOpts(env));
-    return { status: 200, json: { kind: 'dispatched', id, room: d.room, lines: d.lines, needsYou: d.needsYou, ...(d.queued === true ? { queued: true as const } : {}) } };
+    return { status: 200, json: { kind: 'dispatched', id, room: d.room, lines: d.lines, needsYou: d.needsYou, ...(d.queued === true ? { queued: true as const } : {}), ...warned } };
   } catch (err) {
     return { status: 500, json: { kind: 'error', message: (err as Error).message } };
   }

@@ -59,6 +59,20 @@ test('sendRequest turns a body that is not a reply into an error instead of thro
   assert.equal(r3.kind, 'error');
 });
 
+test('sendRequest treats a non-2xx response with a success shape as an error', async () => {
+  for (const body of [{ kind: 'dispatched', id: '1', room: 'r', lines: [], needsYou: false }, { kind: 'question', id: '1', text: 'q' }]) {
+    assert.deepEqual(await sendRequest('hi', undefined, fakeFetch(json(500, body))), { kind: 'error', message: t('reception.badReply', 'en', { status: 500 }) });
+  }
+});
+
+test('a reply warning is shown, and keeps a dispatched box open', async () => {
+  const warning = 'could not check open rooms (x) — routed as if none were open';
+  const d = await sendRequest('hi', undefined, fakeFetch(json(200, { kind: 'dispatched', id: '1', room: 'api', lines: ['sent'], needsYou: false, warning })));
+  assert.deepEqual(replyView(d), { balloon: `sent\n${warning}`, keepOpen: true });
+  const q = await sendRequest('hi', undefined, fakeFetch(json(200, { kind: 'question', id: '1', text: 'Which?', warning })));
+  assert.deepEqual(replyView(q), { balloon: `Which?\n${warning}`, keepOpen: true, answers: '1' });
+});
+
 test('replyView: a dispatched reply with nothing to look at closes after 3 s', () => {
   const v = replyView({ kind: 'dispatched', id: '3', room: 'api', lines: ['room api created', 'sent'], needsYou: false }, 'en');
   assert.deepEqual(v, { balloon: 'room api created\nsent', keepOpen: false, closeAfterMs: 3000 });

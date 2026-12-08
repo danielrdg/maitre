@@ -78,6 +78,9 @@ const EXPECTED: Record<string, ReturnType<typeof readPrompt>> = {
 // Long and multi-paragraph questions carry a "│ " bar; 2.1.339 draws another layout altogether.
 const ASKED: Record<string, typeof LONG> = {
   'ask-cc21337-long-60x60': LONG,
+  // The header scrolled out of view ("↑ N more lines"), the whole question still shown.
+  'ask-cc21337-long-80x24': LONG,
+  'ask-cc21339-long-80x22': LONG,
   // One row short: the box's top rule is scrolled off.
   'ask-cc21337-long-90x24': LONG,
   'ask-cc21337-long-90x50': LONG,
@@ -136,6 +139,15 @@ test('the focused field of 2.1.337 and 2.1.339 is empty with the cursor over its
   }
 });
 
+test('with the header scrolled off, a question cut at its top never reads as the whole one', () => {
+  for (const name of ['ask-cc21337-long-80x24', 'ask-cc21339-long-80x22']) {
+    const cut = screen(name).split('\n');
+    cut.splice(cut.findIndex((l) => l.includes('O verificador não consegue')), 1);
+    const p = readPrompt(cut.join('\n'));
+    assert.ok(p.kind !== 'question' || bare(p.question) !== bare(LONG.question), name);
+  }
+});
+
 test('a "│" bar on only some rows of the question stays part of its text', () => {
   const p = readPrompt(screen('ask-cc21337-long-90x50').replace(/│ (?=\x1b\[0m\x1b\[1me o CI)/, ''));
   assert.ok(p.kind === 'question' && p.question.startsWith('│'));
@@ -143,7 +155,7 @@ test('a "│" bar on only some rows of the question stays part of its text', () 
 
 test('every captured screen has an expectation', () => {
   const names = readdirSync(DIR).filter((f) => f.endsWith('.ansi')).map((f) => f.slice(0, -'.ansi'.length)).sort();
-  assert.equal(names.length, 42);
+  assert.equal(names.length, 44);
   assert.deepEqual(names, [...Object.keys(EXPECTED), ...Object.keys(ASKED), ...NOT_ANSWERABLE].sort());
 });
 

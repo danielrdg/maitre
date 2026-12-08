@@ -835,7 +835,7 @@ test("a question another session under the room's marker asks is never answered 
   assert.deepEqual(sent(), []);
 });
 
-for (const fixture of ['ask-cc21337-long-90x50', 'ask-cc21337-long-90x24', 'ask-cc21339-long-90x50', 'ask-cc21339-long-60x60']) {
+for (const fixture of ['ask-cc21337-long-90x50', 'ask-cc21337-long-90x24', 'ask-cc21339-long-90x50', 'ask-cc21339-long-60x60', 'ask-cc21337-long-80x24', 'ask-cc21339-long-80x22']) {
   test(`a long question is answered with its option's digit (${fixture})`, async () => {
     const input = { questions: [LONG] };
     await blocked('AskUserQuestion', input, fixture, { '4': { hook: hook('AskUserQuestion', input) } });

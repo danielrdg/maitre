@@ -68,7 +68,8 @@ interface Row {
   cells: Cell[];
 }
 
-type Box = { top: number; end: number };
+// top: the box's rule, -1 where it scrolled off. scrolled: its header went with it.
+type Box = { top: number; end: number; scrolled?: boolean };
 
 const OTHER: Prompt = { kind: 'other' };
 const RULE = /^─{40,}$/;
@@ -83,6 +84,8 @@ const CLASSIC = { indent: 0, footer: /^Enter to select · .*Esc to cancel$/, typ
 const ASK = { indent: 2, footer: /^↑\/↓ to navigate · Enter to (?:select|submit) · .*Esc to cancel$/, type: 'Type something else', chat: false };
 // The bar Claude Code draws beside a long or multi-paragraph question.
 const GUTTER = /^│(?: |$)/;
+// Claude Code's mark, right above the footer, for rows scrolled out of the top of a dialog.
+const MORE_ABOVE = /^ ↑ \d+ more lines?$/;
 const TAB_HEADER = /^←/;
 // The survey's own `<digit>: <label>` form, wherever it shows: a digit there rates the session.
 const SURVEY = /How is Claude doing this session|\b1: Bad\b/;
@@ -124,8 +127,10 @@ function box(rows: Row[]): Box | undefined {
     const h = rows[i + 1]!.text;
     if (PERMISSION_HEADERS[h] !== undefined || QUESTION_HEADER.test(h) || ASK_HEADER.test(h) || TAB_HEADER.test(h)) return { top: i, end };
   }
-  // A pane one row short scrolls the rule off and keeps the whole question under it.
-  return end > 0 && QUESTION_HEADER.test(rows[0]!.text) ? { top: -1, end } : undefined;
+  // A pane a few rows short scrolls the rule off, then the header, and may still show the whole question.
+  if (end > 0 && QUESTION_HEADER.test(rows[0]!.text)) return { top: -1, end };
+  const footer = end > 0 && [CLASSIC, ASK].some((f) => f.footer.test(rows[end]!.text.slice(f.indent)));
+  return footer && MORE_ABOVE.test(rows[end - 1]!.text) ? { top: -1, end, scrolled: true } : undefined;
 }
 
 // Any prompt box on screen, answerable here or not: its rule and header are still there.
@@ -138,7 +143,7 @@ export function readPrompt(screen: string): Prompt {
   if (rows.some((r) => SURVEY.test(r.text))) return OTHER;
   const b = box(rows);
   if (b === undefined) return OTHER;
-  const tool = PERMISSION_HEADERS[rows[b.top + 1]!.text];
+  const tool = b.scrolled ? undefined : PERMISSION_HEADERS[rows[b.top + 1]!.text];
   if (tool !== undefined) return permission(rows, b, tool);
   const q = question(rows, b);
   // The free-text field focused or holding a draft: a digit would be typed into it.
@@ -217,20 +222,25 @@ interface Parsed {
 // and blank rows up to the header.
 function question(rows: Row[], b: Box): Parsed | undefined {
   const head = rows[b.top + 1]!.text;
-  const form = QUESTION_HEADER.test(head) ? CLASSIC : ASK_ONE.test(head) ? ASK : undefined;
+  // With the header scrolled off, the footer tells the layout; the block's whole question must still be on screen.
+  const form = b.scrolled
+    ? [CLASSIC, ASK].find((f) => f.footer.test(rows[b.end]!.text.slice(f.indent)))
+    : QUESTION_HEADER.test(head) ? CLASSIC : ASK_ONE.test(head) ? ASK : undefined;
   if (form === undefined) return undefined;
   const at = (k: number): string => rows[k]!.text.slice(form.indent);
   // Every row of the box with text is indented as its layout says.
   const margin = ' '.repeat(form.indent);
-  const inner = rows.slice(b.top + 2, b.end + 1).filter((r) => !blank(r));
+  // The first row under the header, or of the screen without one.
+  const first = b.scrolled ? 0 : b.top + 2;
+  const inner = rows.slice(first, b.end + 1).filter((r) => !blank(r) && !MORE_ABOVE.test(r.text));
   if (form.indent > 0 && inner.some((r) => !r.text.startsWith(margin))) return undefined;
   if (!form.footer.test(at(b.end))) return undefined;
-  if (rows.slice(b.top + 1, b.end).some((r) => r.text.trim() === 'Review your answers')) return undefined;
+  if (rows.slice(Math.max(0, b.top + 1), b.end).some((r) => r.text.trim() === 'Review your answers')) return undefined;
   let i = b.end - 1;
-  while (i > b.top && blank(rows[i])) i--;
+  while (i > b.top && (blank(rows[i]) || (b.scrolled && MORE_ABOVE.test(rows[i]!.text)))) i--;
   let chat: RegExpExecArray | null = null;
-  // The box's rule, or the inner one where the box's own scrolled off.
-  let width = rows[b.top]?.text.length ?? 0;
+  // The box's rule; without it, the inner rule or the widest row, never more than the pane.
+  let width = rows[b.top]?.text.length ?? Math.max(...rows.map((r) => r.text.length));
   if (form.chat) {
     chat = QUESTION_OPTION.exec(rows[i]!.text);
     if (!chat || chat[3] !== CHAT_LABEL) return undefined;
@@ -241,7 +251,7 @@ function question(rows: Row[], b: Box): Parsed | undefined {
   }
   const groups: { at: number; m: RegExpExecArray; sub: Row[] }[] = [];
   let sub: Row[] = [];
-  for (; i > b.top + 1; i--) {
+  for (; i >= first; i--) {
     const m = QUESTION_OPTION.exec(at(i));
     if (m) {
       groups.unshift({ at: i, m, sub });
@@ -254,11 +264,11 @@ function question(rows: Row[], b: Box): Parsed | undefined {
   i--;
   if (form.chat) {
     if (!blank(rows[i])) return undefined;
-    while (i > b.top + 1 && blank(rows[i])) i--;
+    while (i > first && blank(rows[i])) i--;
   }
   const text: string[] = [];
-  for (; i > b.top + 1 && !blank(rows[i]); i--) text.unshift(rows[i]!.text.trim());
-  for (; i > b.top + 1; i--) if (!blank(rows[i])) return undefined;
+  for (; i >= first && !blank(rows[i]); i--) text.unshift(rows[i]!.text.trim());
+  for (; i >= first; i--) if (!blank(rows[i])) return undefined;
   if (text.length === 0) return undefined;
   const asked = text.every((t) => GUTTER.test(t)) ? text.map((t) => t.replace(GUTTER, '')) : text;
 

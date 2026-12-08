@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { VERSION } from './version.js';
 import { shellQuote } from './herdr.js';
 import { EventTail } from './event-tail.js';
@@ -58,7 +58,7 @@ export interface LoungeArgs {
 
 export type CliArgs =
   | LoungeArgs
-  | { cmd: 'room-run'; room: string; extra: string[]; briefFile?: string; run?: string }
+  | { cmd: 'room-run'; room: string; extra: string[]; home?: string; briefFile?: string; run?: string }
   | { cmd: 'room-open'; name: string; project?: string; model: string; taskType: string; brief?: string; briefFile?: string }
   | { cmd: 'room-send'; room: string; text: string }
   | { cmd: 'room-list' }
@@ -87,7 +87,7 @@ export type CliArgs =
   | { cmd: 'usage'; error: string }
   | { cmd: 'usage-help'; text: string };
 
-const ROOM_RUN_USAGE = 'usage: maitre room run <name> [--run <id>] [--brief-file <path>] [-- <claude args>]';
+const ROOM_RUN_USAGE = 'usage: maitre room run <name> [--home <dir>] [--run <id>] [--brief-file <path>] [-- <claude args>]';
 const RUN_ID = /^[A-Za-z0-9-]{1,64}$/;
 const ROOM_OPEN_USAGE = 'usage: maitre room open <name> [--project <p>] --model <m> --task <type> (--brief "<text>" | --brief-file <path>)';
 const ROOM_USAGE = 'usage: maitre room <open|send|list|close|wake|run> ...';
@@ -122,7 +122,14 @@ function parseRoomRun(argv: string[]): CliArgs {
   if (!isName(name)) return usage(ROOM_RUN_USAGE);
   let briefFile: string | undefined;
   let run: string | undefined;
+  let home: string | undefined;
   let more = rest;
+  // The terminal backend's: its window does not pass maître's environment on.
+  if (more[0] === '--home') {
+    if (more[1] === undefined || !isAbsolute(more[1])) return usage(ROOM_RUN_USAGE);
+    home = more[1];
+    more = more.slice(2);
+  }
   if (more[0] === '--run') {
     if (more[1] === undefined || !RUN_ID.test(more[1])) return usage(ROOM_RUN_USAGE);
     run = more[1];
@@ -137,7 +144,7 @@ function parseRoomRun(argv: string[]): CliArgs {
   const extra = more.slice(1);
   const reserved = reservedFlag(extra);
   if (reserved !== undefined) return usage(`${reserved.split('=')[0]} is set by maitre for every room and cannot be passed after --`);
-  return { cmd: 'room-run', room: name, extra, ...(briefFile !== undefined ? { briefFile } : {}), ...(run !== undefined ? { run } : {}) };
+  return { cmd: 'room-run', room: name, extra, ...(home !== undefined ? { home } : {}), ...(briefFile !== undefined ? { briefFile } : {}), ...(run !== undefined ? { run } : {}) };
 }
 
 const OPEN_FLAGS: Record<string, 'project' | 'model' | 'taskType' | 'brief' | 'briefFile'> = {
@@ -777,6 +784,7 @@ export async function main(argv: string[]): Promise<void> {
       process.exitCode = 2;
       return;
     }
+    if (args.home !== undefined) process.env.MAITRE_HOME = args.home;
     let brief: string | undefined;
     if (args.briefFile !== undefined) {
       try {
@@ -790,7 +798,7 @@ export async function main(argv: string[]): Promise<void> {
     }
     let code: number;
     try {
-      code = await runRoom(args.room, args.extra, process.env, brief, args.run);
+      code = await runRoom(args.room, args.extra, process.env, brief, args.run, args.home !== undefined);
     } catch (err) {
       console.error(`maitre: could not prepare the room: ${(err as Error).message}`);
       code = 1;

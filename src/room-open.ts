@@ -104,11 +104,11 @@ export function markRunning(rec: RoomRecord, env: NodeJS.ProcessEnv = process.en
 }
 
 // Every tab with this label except `keep`: herdr may have restored copies under new ids.
-export async function closeLabeledTabs(backend: RoomBackend, label: string, windows: Windows, keep?: string): Promise<void> {
+export async function closeLabeledTabs(backend: RoomBackend, label: string, windows: Windows, keep?: string, byUser?: boolean): Promise<void> {
   for (const w of windows) {
     if (w.label !== label || w.id === keep) continue;
     try {
-      await backend.close(w.id);
+      await backend.close(w.id, { byUser });
     } catch (e) {
       if (!(e instanceof BackendError && e.code === 'workspace_not_found')) throw e;
     }
@@ -118,10 +118,10 @@ export async function closeLabeledTabs(backend: RoomBackend, label: string, wind
 // The room's label, and its record's own tab under another label. herdr numbers tabs from w1 again after a
 // restart with none, so the id alone proves nothing: every pane must also sit in the room's directory, and a
 // tab that holds an agent is never closed this way.
-export async function closeRoomTabs(rec: RoomRecord, windows: Windows, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function closeRoomTabs(rec: RoomRecord, windows: Windows, env: NodeJS.ProcessEnv = process.env, byUser?: boolean): Promise<void> {
   const backend = backendFor(rec);
   const label = roomLabel(rec);
-  await closeLabeledTabs(backend, label, windows);
+  await closeLabeledTabs(backend, label, windows, undefined, byUser);
   if (handleOf(rec) === undefined || foreign(rec, env)) return;
   const own = windows.find((w) => w.id === windowOf(rec));
   if (own === undefined || own.label === label) return;
@@ -890,9 +890,12 @@ export async function unsentInput(rec: RoomRecord): Promise<string | undefined> 
 // not to close that tab. undefined: the tab is gone, its run ended, or it shows no input box.
 export async function lostClaude(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env, windows?: Windows): Promise<string | undefined> {
   if (handleOf(rec) === undefined || foreign(rec, env)) return undefined;
-  const list = windows ?? (await backendFor(rec).list());
+  const backend = backendFor(rec);
+  const list = windows ?? (await backend.list());
   if (!list.some((w) => w.id === windowOf(rec) && w.label === roomLabel(rec))) return undefined;
   if (typeof rec.run === 'string' && readEventsTail(rec.room, env).some((l) => l.event === 'MaitreExit' && l.run === rec.run)) return undefined;
+  // No screen to look at: the process the window runs is all there is.
+  if (!backend.canRead) return (await backend.holdsAgent(windowOf(rec)!)) ? 'its Claude still runs in its window' : undefined;
   let screen: string;
   try {
     screen = await readAnsi(paneOf(rec));
@@ -916,11 +919,14 @@ export async function closeRoomTab(
   const windows = await backend.list();
   const live = await probeRoom(rec, windows, env);
   if (opts.by === 'janitor' && live !== 'idle' && live !== 'not running') throw new CloseStopped(rec.room, 'active', 'room became active');
-  if (live === 'not running') {
+  const byUser = opts.by !== 'janitor';
+  // A window nothing can read: the user's close goes ahead (checkInput said so), the janitor's still stops.
+  const blind = byUser && !backend.canRead;
+  if (live === 'not running' && !blind) {
     const lost = await lostClaude(rec, env, windows);
     if (lost !== undefined) throw new CloseStopped(rec.room, 'input', lost);
   }
-  if (live === 'idle') {
+  if (live === 'idle' && !blind) {
     const unsent = await unsentInput(rec);
     if (unsent !== undefined) throw new CloseStopped(rec.room, 'input', unsent);
     try {
@@ -931,13 +937,18 @@ export async function closeRoomTab(
       // Closing the tab ends the session anyway.
     }
   }
-  await closeRoomTabs(rec, windows, env);
+  await closeRoomTabs(rec, windows, env, byUser);
   return live;
 }
 
 // For a close by hand, before its minutes are written: the same input check closeRoomTab makes again.
 export async function checkInput(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await backendFor(rec).ready(env);
+  const backend = backendFor(rec);
+  await backend.ready(env);
+  if (!backend.canRead) {
+    console.error(`maitre: warning: ${rec.room}: its input box could not be checked; anything typed and not sent is lost`);
+    return;
+  }
   const live = await probeRoom(rec, undefined, env);
   if (live === 'not running') {
     const lost = await lostClaude(rec, env);

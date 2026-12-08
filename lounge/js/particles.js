@@ -23,14 +23,19 @@ export function emitCurl(ps, frame, x, y, calm) {
   if (frame % (calm ? 8 : 4) === 0) ps.parts.push({ k: 'curl', x0: x, x, y, vy: calm ? -0.08 : -0.16, life: 0, max: calm ? 240 : 150 });
 }
 
-export function emitFirework(ps) {
+// A ring burst with a slower inner ring of a second colour around a bright flash. The angles are evenly spaced,
+// so a burst always opens all round; drag stops it at about 20 px, inside the 46 px window.
+export function emitFirework(ps, cx, cy) {
   const { rng } = ps;
-  const x = WIN.x + 8 + rng() * 30, y = WIN.y + 14 + rng() * 60;
-  const cols = ['#ff5fa2', '#ffd45c', '#5fd39a', '#5b9cf5', '#ffffff'];
-  const c = cols[rng() * cols.length | 0];
-  for (let i = 0; i < 26; i++) {
-    const an = rng() * Math.PI * 2, sp = 0.4 + rng() * 0.9;
-    ps.parts.push({ k: 'spark', x, y, vx: Math.cos(an) * sp, vy: Math.sin(an) * sp, life: 0, max: 50 + rng() * 30, c });
+  const x = cx ?? WIN.x + 16 + rng() * 14, y = cy ?? WIN.y + 24 + rng() * 80;
+  const cols = ['#ff5fa2', '#ffd45c', '#5fd39a', '#5b9cf5'];
+  const first = rng() * cols.length | 0, second = (first + 1 + (rng() * 3 | 0)) % cols.length;
+  ps.parts.push({ k: 'flash', x, y, life: 0, max: 9, c: cols[first] });
+  for (const [n, speed, c] of [[20, 2, cols[first]], [10, 1.1, cols[second]]]) {
+    for (let i = 0; i < n; i++) {
+      const an = (i + rng() * 0.3) / n * Math.PI * 2, sp = speed * (0.9 + rng() * 0.2);
+      ps.parts.push({ k: 'spark', x, y, vx: Math.cos(an) * sp, vy: Math.sin(an) * sp, life: 0, max: 36 + rng() * 14, c });
+    }
   }
 }
 
@@ -45,6 +50,7 @@ export function stepParticles(ps) {
     else if (p.k === 'note') { p.x += Math.sin(p.life / 10) * 0.3 + 0.15; p.y -= 0.35; }
     else if (p.k === 'zz') { p.x += 0.12; p.y -= 0.22; }
     else if (p.k === 'coin' || p.k === 'spark') {
+      if (p.k === 'spark') { p.vx *= 0.9; p.vy *= 0.9; }
       p.vy += p.k === 'coin' ? 0.12 : 0.02; p.x += p.vx; p.y += p.vy;
       if (p.k === 'coin' && p.y > p.floor) { p.y = p.floor; p.vy *= -0.45; p.vx *= 0.7; }
     } else if (p.k === 'card') {
@@ -87,7 +93,7 @@ export function drawParticles(g, ps) {
       g.fillStyle = `rgba(244,228,176,${1 - t})`; const x = Math.round(p.x), y = Math.round(p.y);
       g.fillRect(x, y, 4, 1); g.fillRect(x + 2, y + 1, 1, 1); g.fillRect(x + 1, y + 2, 1, 1); g.fillRect(x, y + 3, 4, 1);
     } else if (p.k === 'coin') { g.fillStyle = p.life % 6 < 3 ? '#ffd45c' : '#c8961e'; g.fillRect(Math.round(p.x), Math.round(p.y), 2, 2); }
-    else if (p.k === 'spark') { if (!inWin(p)) continue; g.fillStyle = p.c; g.globalAlpha = 1 - t; g.fillRect(Math.round(p.x), Math.round(p.y), 1, 1); g.globalAlpha = 1; }
+    else if (p.k === 'spark' || p.k === 'flash') { if (inWin(p)) drawBurst(g, p); }
     else if (p.k === 'card') {
       g.fillStyle = '#f2ede2'; g.fillRect(Math.round(p.x), Math.round(p.y), 3, 4);
       g.fillStyle = '#ffffff'; g.fillRect(Math.round(p.x), Math.round(p.y), 3, 1);
@@ -95,12 +101,24 @@ export function drawParticles(g, ps) {
   }
 }
 
-// Sparks drawn behind the terrace window frame, clipped to the glass.
+// One part of a firework, in whole stage pixels: the flash is a white cross in the burst's colour, a spark a
+// 2x2 head that turns from white to its colour, with a fading trail behind it.
+export function drawBurst(g, p) {
+  const x = Math.round(p.x), y = Math.round(p.y), fade = Math.min(1, 2 * (1 - p.life / p.max));
+  const dot = (dx, dy, w, h, c, a) => { g.globalAlpha = a; g.fillStyle = c; g.fillRect(dx, dy, w, h); };
+  if (p.k === 'flash') {
+    dot(x - 5, y - 1, 11, 3, p.c, fade); dot(x - 1, y - 5, 3, 11, p.c, fade); dot(x - 2, y - 2, 5, 5, '#ffffff', fade);
+  } else {
+    // The trail never reaches back past where the spark started.
+    for (let j = Math.min(4, p.life); j > 0; j--) dot(Math.round(p.x - p.vx * j * 1.3), Math.round(p.y - p.vy * j * 1.3), 1, 1, p.c, fade * (1 - j / 5));
+    dot(x, y, 2, 2, p.life < 6 ? '#ffffff' : p.c, fade);
+  }
+  g.globalAlpha = 1;
+}
+
+// Fireworks drawn behind the terrace window frame, clipped to the glass.
 export function drawFireworks(g, ps) {
   g.save(); g.beginPath(); g.rect(WIN.x, WIN.y, WIN.w, 148); g.clip();
-  for (const p of ps.parts) {
-    if (p.k !== 'spark') continue;
-    g.globalAlpha = 1 - p.life / p.max; g.fillStyle = p.c; g.fillRect(Math.round(p.x), Math.round(p.y), 1, 1);
-  }
-  g.globalAlpha = 1; g.restore();
+  for (const p of ps.parts) if (p.k === 'spark' || p.k === 'flash') drawBurst(g, p);
+  g.restore();
 }

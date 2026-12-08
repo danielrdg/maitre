@@ -45,11 +45,25 @@ export function parseFlags(argv) {
 // The closing's card, from the flags alone: null without them.
 export function numbersCard({ merged, issuesFixed, days }) {
   if (merged === null) return null;
-  const lines = [merged === 1 ? '1 PR mergeado' : `${merged} PRs mergeados`];
-  if (issuesFixed !== null) lines.push(issuesFixed === 1 ? '1 problema corrigido' : `${issuesFixed} problemas corrigidos`);
+  const lines = [merged === 1 ? '1 PR verificado e mesclado pela esteira' : `${merged} PRs verificados e mesclados pela esteira`];
+  if (issuesFixed !== null) lines.push(`${issuesFixed} ${issuesFixed === 1 ? 'corrigido' : 'corrigidos'} depois do verificador apontar problemas`);
   if (days !== null) lines.push(days === 1 ? 'em 1 dia' : `em ${days} dias`);
   return lines;
 }
+
+// The card's own digits, 0 to 9: in the lounge's pixel fonts a 0 is an O and a 5 is close to an S.
+export const DIGITS = [
+  '.###. #...# #..## #.#.# ##..# #...# .###.',
+  '..#.. .##.. ..#.. ..#.. ..#.. ..#.. .###.',
+  '.###. #...# ....# ...#. ..#.. .#... #####',
+  '####. ....# ....# .###. ....# ....# ####.',
+  '...#. ..##. .#.#. #..#. ##### ...#. ...#.',
+  '##### #.... ####. ....# ....# #...# .###.',
+  '..##. .#... #.... ####. #...# #...# .###.',
+  '##### ....# ...#. ..#.. .#... .#... .#...',
+  '.###. #...# #...# .###. #...# #...# .###.',
+  '.###. #...# #...# .#### ....# ...#. .##..',
+].map(rows => rows.split(' '));
 
 // When each of the first `n` beats of the lounge music sounds. 0.06 is the music's own lead-in (LEAD_IN).
 export function beatTimes(n) {
@@ -70,7 +84,7 @@ export function timeline(flags) {
     ['reception', 12, [7], [['peça em português: a recepção abre a sala', 0, 12]]],
     ['boss', 9, [4], [['com subagentes, a sala senta na poltrona e orquestra', 0, 9]]],
     ['smoke', 7, [], [[flags.smokeLine, 0, 7]]],
-    ['pass', 24, [5, 10, 13, 16, 19, 21], [['verificado por um agente que não escreveu o código', 0, 5],
+    ['pass', 24, [5, 10, 13, 16, 19], [['verificado por um agente que não escreveu o código', 0, 5],
       ['achou um problema: o PR volta para a sala', 5, 10], ['a sala corrige', 10, 13], ['nova rodada de verificação', 13, 16],
       ['passou: agora é merge', 16, 19]]],
     ['hold', 7, [4], [['o que muda as regras espera você', 0, 7]]],
@@ -107,13 +121,11 @@ export const fadeAt = (t, dur, fade = 0.4) => Math.max(0, Math.min(1, t / fade, 
 
 // ---------- checks ----------
 
-// The terrace window is the only place the lounge draws fireworks: the sky shot is as close as its width allows.
-export const skyCamera = (win, size) => ({ s: Math.floor(size / win.w), x: win.x + win.w / 2 });
-
 export const insideSafe = r => r.x >= SAFE && r.y >= SAFE && r.x + r.w <= SIZE - SAFE && r.y + r.h <= SIZE - SAFE;
 const hits = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-// What is wrong with one frame, from the boxes it drew: 'tag' (a name; `full` is how it reads whole), 'text',
+// What is wrong with one frame, from the boxes it drew: 'figure' (a named figure with its tag), 'tag' (a name;
+// `full` is how it reads whole), 'text',
 // 'popup', 'overlay' (a caption box, a panel, a banner) and 'missing' (a tag the shot is about and did not draw).
 export function frameProblems(boxes) {
   const problems = [];
@@ -122,6 +134,12 @@ export function frameProblems(boxes) {
   for (const b of boxes) {
     if (b.kind === 'missing') { problems.push(`"${b.text}" has no tag on screen`); continue; }
     if (/undefined|NaN|\{\w*\}/.test(b.text)) problems.push(`"${b.text}" has an unfilled value`);
+    if (b.kind === 'figure') {
+      // Wholly in or wholly out.
+      const inside = b.x >= 0 && b.y >= 0 && b.x + b.w <= SIZE && b.y + b.h <= SIZE;
+      if (!inside && hits(b, { x: 0, y: 0, w: SIZE, h: SIZE })) problems.push(`figure "${b.text}" is cut by the frame edge`);
+      continue;
+    }
     if (b.kind !== 'tag' && !insideSafe(b)) problems.push(`"${b.text}" leaves the safe margin`);
   }
   tags.forEach((a, i) => {
@@ -130,6 +148,10 @@ export function frameProblems(boxes) {
     for (const b of tags.slice(i + 1)) if (hits(a, b)) problems.push(`tags "${a.text}" and "${b.text}" overlap`);
     for (const o of [...overlays, ...popups]) if (hits(a, o)) problems.push(`tag "${a.text}" is covered by "${o.text}"`);
   });
+  for (const t of boxes.filter(b => b.kind === 'text')) for (const o of overlays) {
+    const on = t.x >= o.x && t.y >= o.y && t.x + t.w <= o.x + o.w && t.y + t.h <= o.y + o.h;
+    if (!on && hits(t, o)) problems.push(`"${t.text}" crosses the edge of "${o.text}"`);
+  }
   for (const p of popups) for (const o of overlays) if (hits(p, o)) problems.push(`"${p.text}" is covered by "${o.text}"`);
   overlays.forEach((a, i) => {
     for (const b of overlays.slice(i + 1)) if (hits(a, b)) problems.push(`"${a.text}" and "${b.text}" overlap`);
@@ -160,11 +182,23 @@ export function findFlashes(luma, jump = 25) {
   return found;
 }
 
-export function mediaProblems({ duration, peak, silences, blacks, freezes, luma }) {
+// The seconds whose RMS level is more than `max` dB away from the second before. The fade in and the fade out
+// at the ends are meant, so the first second and the last two are left out.
+export function rmsJumps(levels, max = 6) {
+  const found = [];
+  for (let i = 2; i < levels.length - 2; i++) {
+    const jump = Math.abs(levels[i] - levels[i - 1]);
+    if (!(jump <= max)) found.push({ at: i, jump });
+  }
+  return found;
+}
+
+export function mediaProblems({ duration, peak, silences, blacks, freezes, luma, rms }) {
   const span = s => `${s.start.toFixed(2)} s to ${s.end === null ? 'the end' : `${s.end.toFixed(2)} s`}`;
   return [
     ...(duration >= DURATION[0] && duration <= DURATION[1] ? [] : [`duration is ${duration} s, wanted ${DURATION.join(' to ')} s`]),
     ...(peak < -1 ? [] : [`audio peak is ${peak} dBFS, wanted under -1`]),
+    ...rmsJumps(rms).map(j => `audio level jumps ${j.jump.toFixed(1)} dB at ${j.at} s`),
     ...silences.map(s => `silence from ${span(s)}`),
     ...blacks.map(s => `black frames from ${span(s)}`),
     ...freezes.map(s => `frozen picture from ${span(s)}`),
@@ -208,7 +242,7 @@ async function buildOverlay({ spec, px, lang }) {
 // Builds window.__promo: frame(i) draws video frame i and returns it as a PNG with the boxes it drew, audio()
 // renders the sound the frames scheduled and returns a WAV. Frames must be asked for in order. Every module
 // comes from the lounge.
-async function installStage({ scenes, size, fps, safe, images, layoutSource, fadeSource, skySource }) {
+async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSource, fadeSource }) {
   const imp = p => import(new URL(p, location.href).href);
   const { mulberry32 } = await imp('js/rng.js');
   // music.js fills its noise buffer from Math.random.
@@ -217,11 +251,10 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
     ['sim', 'agents', 'demo', 'places', 'scene-facade', 'scene-lobby', 'scene', 'scene-static', 'themes', 'building', 'labels', 'i18n', 'sfx', 'music', 'slots', 'ambient', 'hud', 'panel', 'particles']
       .map(n => imp(`js/${n}.js`)));
   const layoutCaption = (0, eval)(`(${layoutSource})`), fadeAt = (0, eval)(`(${fadeSource})`);
-  const skyCamera = (0, eval)(`(${skySource})`);
   const art = {};
   for (const [name, url] of Object.entries(images)) { art[name] = new Image(); art[name].src = url; await art[name].decode(); }
   // The page asks for the regular weights only: a caption measured before the bold one arrives wraps too late.
-  await Promise.all(['700 16px Silkscreen', '700 16px "Pixelify Sans"'].map(f => document.fonts.load(f)));
+  await Promise.all(['700 16px Silkscreen', '700 16px "Pixelify Sans"', '400 16px Silkscreen'].map(f => document.fonts.load(f)));
   const { STEP } = sim;
   const { W, H } = statics;
   const total = scenes.reduce((s, x) => s + x.dur, 0);
@@ -247,7 +280,12 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
   let now = 0;
   const audio = { state: 'running', sampleRate: rate, destination: bus, get currentTime() { return now; } };
   for (const m of ['createGain', 'createOscillator', 'createBiquadFilter', 'createBuffer', 'createBufferSource']) audio[m] = off[m].bind(off);
-  const sfx = sfxJs.createSfx({ makeCtx: () => audio, rng: mulberry32(7) });
+  // The effects go through a gain of their own, to sit under the music.
+  const under = off.createGain();
+  under.gain.value = 0.5;
+  under.connect(bus);
+  const fx = Object.create(audio, { destination: { value: under } });
+  const sfx = sfxJs.createSfx({ makeCtx: () => fx, rng: mulberry32(7) });
   sfx.arm();
   const music = new musicJs.MusicController(() => audio, { rng: mulberry32(8), timers: { setInterval: () => 1, clearInterval() {}, setTimeout() {} } });
   music.pick('lounge');
@@ -273,6 +311,7 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
 
   // ---------- text; every box drawn is noted, for the checks ----------
   const pixelify = s => `700 ${s}px "Pixelify Sans"`, silk = s => `700 ${s}px Silkscreen`;
+  const plain = s => `400 ${s}px Silkscreen`; // the card's words; its numbers are drawn from `glyphs`
   const measureIn = font => (text, s) => { g.font = font(s); return g.measureText(text).width; };
   let boxes = [];
   const note = (kind, text, r, extra) => { if (g.globalAlpha > 0.05) boxes.push({ kind, text, ...r, ...extra }); };
@@ -293,6 +332,19 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
   function line(text, y, color, maxSize, stroke = 10) {
     const fit = layoutCaption(text, measureIn(pixelify), { maxWidth: size - 2 * safe - stroke, maxSize, maxLines: 1 });
     outlined(text, size / 2, y, pixelify(fit.size), color, 'center', stroke);
+  }
+
+  // A whole number in the card's digits, `u` frame pixels to a cell, centred on `cx` with its top at `y`.
+  function number(text, cx, y, u, color) {
+    const w = (text.length * 6 - 1) * u, x = Math.round(cx - w / 2);
+    // The outline first, under every cell.
+    for (const [fill, pad] of [['#140b08', 3], [color, 0]]) {
+      g.fillStyle = fill;
+      [...text].forEach((d, n) => glyphs[d].forEach((row, ry) => [...row].forEach((c, rx) => {
+        if (c === '#') g.fillRect(x + (n * 6 + rx) * u - pad, y + ry * u - pad, u + 2 * pad, u + 2 * pad);
+      })));
+    }
+    note('text', text, { x: x - 3, y: y - 3, w: w + 6, h: 7 * u + 6 });
   }
 
   // 'maître' in Pixelify, with the logotype's pixel circumflex (see .circ in style.css): the font's own is a blob.
@@ -387,6 +439,7 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
     if (w.view === 'lobby') {
       const here = w.agents.filter(a => a.place === 'lobby' || a.place === 'terrace');
       const r = lobby.drawLobby(sg, lobbyBg(), { t, world: w, floors, agents: here, npcs: w.npcs.filter(n => lobbyKinds.includes(n.kind)), tr, doors: { lobby: 0, terrace: 0 } });
+      w.hitboxes = r.hitboxes;
       return { neon: r.neon, terraceNeon: r.terraceNeon, agents: here };
     }
     const here = w.agents.filter(a => a.place === w.view), th = themeFor(w.view.slice(6));
@@ -413,7 +466,7 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
   const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
   // The lounge's own tag layout. A tag that would not be whole in the frame, or would sit under an overlay,
   // is not drawn at all; `must` names the ones the shot is about.
-  function drawTags(cam, shown, reserved, must) {
+  function drawTags(cam, w, shown, reserved, must) {
     const figures = shown.agents.filter(a => !a.info.hideTag).map(a => {
       const alert = agentsJs.calls(a) && !a.walking, balloon = scene.badgeFor(a, 0) !== null;
       const name = labels.tagName(a.label);
@@ -427,10 +480,11 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
     // The whole tag, or none of it.
     const free = r => r.x >= 0 && r.y >= 0 && r.x + r.w <= size && r.y + r.h <= size && !reserved.some(o => overlap(r, o));
     labels.layoutTags(figures, metrics).forEach((tag, i) => {
-      if (!tag) return;
       const f = figures[i];
-      const [x, y] = px(cam, tag.x, tag.y);
-      const r = textRect(tag.text, x, y - font / 2, silk(font), 'center', 7);
+      const [x, y] = tag ? px(cam, tag.x, tag.y) : [0, 0];
+      const r = tag && textRect(tag.text, x, y - font / 2, silk(font), 'center', 7);
+      noteFigure(cam, w, f, r);
+      if (!tag) return;
       if (!free(r)) return;
       outlined(tag.text, x, y - font / 2, silk(font), tagColor[f.cls] ?? '#f7e7c6', 'center', 7, 'tag', { full: f.full });
       drawn.add(f.full);
@@ -444,6 +498,17 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
       drawn.add(text);
     });
     for (const name of must) if (!drawn.has(name)) boxes.push({ kind: 'missing', text: name });
+  }
+
+  // A figure's sprite and its tag as one box: a pan that cuts either is a problem.
+  function noteFigure(cam, w, f, tag) {
+    const hit = w.hitboxes.find(h => h.ref === f.a);
+    if (!hit) return;
+    const [x, y] = px(cam, hit.x, hit.y);
+    const all = [{ x, y, w: hit.w * cam.s, h: hit.h * cam.s }, ...(tag ? [tag] : [])];
+    const left = Math.min(...all.map(r => r.x)), top = Math.min(...all.map(r => r.y));
+    boxes.push({ kind: 'figure', text: f.name, x: left, y: top,
+      w: Math.max(...all.map(r => r.x + r.w)) - left, h: Math.max(...all.map(r => r.y + r.h)) - top });
   }
 
   // Popups are at stage points, except those marked `screen`. All stay inside the safe margin.
@@ -461,16 +526,17 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
     }
   }
 
-  // The lounge's own sparks, redrawn above the night shade at full colour and with a glow.
+  // The lounge's own fireworks, redrawn above the night shade at full colour and with a glow.
   function drawSparks(cam, parts) {
     const win = statics.WIN;
     g.save();
-    g.beginPath(); g.rect(...px(cam, win.x, win.y), win.w * cam.s, 148 * cam.s); g.clip();
+    g.setTransform(cam.s, 0, 0, cam.s, cam.ox, cam.oy);
+    g.beginPath(); g.rect(win.x, win.y, win.w, 148); g.clip();
+    g.shadowBlur = cam.s;
     for (const p of parts) {
-      if (p.k !== 'spark') continue;
-      g.globalAlpha = Math.min(1, 2 * (1 - p.life / p.max));
-      g.fillStyle = g.shadowColor = p.c; g.shadowBlur = cam.s;
-      g.fillRect(...px(cam, Math.round(p.x), Math.round(p.y)), cam.s, cam.s);
+      if (p.k !== 'spark' && p.k !== 'flash') continue;
+      g.shadowColor = p.c;
+      particles.drawBurst(g, p);
     }
     g.restore();
   }
@@ -486,7 +552,7 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
       outlined(tr('neon.terrace'), x, y, pixelify(8 * cam.s), '#ffe0ef', 'center', 6, null);
     }
     if (cam.sparks) drawSparks(cam, w.particles.parts);
-    drawTags(cam, shown, reserved, must);
+    drawTags(cam, w, shown, reserved, must);
     drawPopups(cam, w, t);
   }
 
@@ -562,13 +628,13 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
             join(w, worker('login', LOOKS.b, 'api'));
             room = join(w, worker('nota-fiscal', LOOKS.f, 'api'));
             const [tx, ty] = [room.x, room.y];
-            const [dx, dy] = places.FLOOR.elevator.door;
-            Object.assign(room, { x: dx, y: dy, walking: true, path: [[dx, places.FLOOR.aisleY], [tx, places.FLOOR.aisleY], [tx, ty]] });
+            // It walks the last stretch from inside the frame, which holds still: no one crosses an edge.
+            Object.assign(room, { x: tx + 36, y: places.FLOOR.aisleY, walking: true, path: [[tx, places.FLOOR.aisleY], [tx, ty]] });
             setView(w, 'floor:api');
             shout(w, 'sala aberta · api', '#5fd39a', t, size / 2, 350, 1.8, 60);
           });
-          if (shot) return focus(7, room.x, 212, size / 2, 640);
-          return camera(5, pan(l, 130, 80, SEND, SEND + 1.2) - drift(l, CUT, 10), 108);
+          if (shot) return focus(6, 247 + drift(l - CUT, sc.dur - CUT, 2), 232, size / 2, 640);
+          return camera(5, pan(l, 130, 52, SEND - 0.8, OPEN) - drift(l, CUT, 10), 108);
         },
         // The floor's own pace, and a little more: the new room sits down before the scene ends.
         hurry: () => (room?.walking && w.view !== 'lobby' ? 1.4 : 0),
@@ -602,8 +668,8 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
         ['login', 'boss', boss, 'app', { orchestrating: 3 }],
         ...[['leitor', LOOKS.h], ['revisor', LOOKS.i], ['busca', LOOKS.j]].map(([type, lk]) => [`login/${type}`, 'slot', lk, 'app', {}, `login ↳ ${type}`]),
       ]);
-      // The floor has two slot places: the three stand before the machines, the outer two far enough apart to read.
-      w.agents.slice(1).forEach((a, i) => { a.x = [308, 336, 386][i]; });
+      // Gathered round the armchair as one group, the middle one a step forward so the three tags have room.
+      w.agents.slice(1).forEach((a, i) => Object.assign(a, { x: [455, 497, 541][i], y: [238, 276, 238][i] }));
       const done = new Set();
       const once = (key, when, l, fn) => { if (l >= when && !done.has(key)) { done.add(key); fn(); } };
       const state = panelJs.stateText(w.agents[0], 'pt-BR');
@@ -612,8 +678,9 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
         at(l, t, shot) {
           once('spin0', 0.6, l, () => { slots.startSpin(w.slots[0], t, true, w.rng); sfx.thunk(); });
           once('spin1', 1.6, l, () => { slots.startSpin(w.slots[1], t, true, w.rng); sfx.thunk(); });
-          if (shot) return focus(8, 496 + drift(l - sc.cuts[0], sc.dur - sc.cuts[0], -8), 168, 520, 640);
-          return camera(4, 262 + drift(l, sc.cuts[0]), 44);
+          // Close on the armchair: the three below are wholly out of this frame.
+          if (shot) return focus(8, 496 + drift(l - sc.cuts[0], sc.dur - sc.cuts[0], -8), 140, 520, 640);
+          return focus(5, 500, 205 + drift(l, sc.cuts[0]), 540, 640);
         },
         must: shot => (shot ? ['login', state] : ['login', state, '↳ leitor · login', '↳ revisor · login', '↳ busca · login']),
         captionTop: () => true,
@@ -632,7 +699,7 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
       ]);
       const star = w.agents[0];
       const once = onShot();
-      const VERIFY = 0, ISSUES = 1, FIX = 2, AGAIN = 3, PASSED = 4, MERGE = 5, SKY = 6;
+      const VERIFY = 0, ISSUES = 1, FIX = 2, AGAIN = 3, PASSED = 4, MERGE = 5;
       const place = (state, pass) => { star.state = state; star.info.pass = pass && { state: pass }; agentsJs.seat(w.agents, star, floors); };
       const close = () => focus(8, star.x, star.y - 30, size / 2, 640);
       const beside = (l, shot) => focus(8, star.x + drift(l - sc.cuts[shot - 1], sc.cuts[shot] - sc.cuts[shot - 1], 4), star.y - 30, 205, 700);
@@ -650,38 +717,35 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
             if (shot === MERGE) {
               star.info.pass = { state: 'merged' };
               sim.celebrate(w, w.view, t, hooks(w, t, false));
-              w.cheerUntil = t + 1.5;
-              star.state = 'dance';
+              w.cheerUntil = t + 4;
+              // Beside the terrace window, so the figure and its fireworks share the frame.
+              Object.assign(star, { state: 'dance', spot: 0, x: 524, y: 236, path: [], walking: false });
+              w.popups = [];
+              shout(w, tr('pop.merge'), '#ffd45c', t, 400, 300, 3.8, 120);
             }
-            // The same word as over the figure, so the sky reads as that merge.
-            if (shot === SKY) shout(w, tr('pop.merge'), '#ffd45c', t, size / 2, 200, 2.4, 120);
           });
-          if (shot >= MERGE) {
-            if (shot === MERGE) return focus(7, star.x, star.y - 34, size / 2, 620);
-            // A burst every half second, each at a spot inside the close frame.
-            const since = l - sc.cuts[SKY - 1], k = Math.floor(since * 2);
-            if (k >= burst) {
-              burst = k + 1;
-              const from = w.particles.parts.length, [x, y] = [[540, 62], [562, 72], [542, 80], [560, 58], [551, 70]][k % 5];
-              particles.emitFirework(w.particles);
-              for (const p of w.particles.parts.slice(from)) { p.x = x; p.y = y; }
+          if (shot === MERGE) {
+            // A burst every 0.6 s, low enough in the glass to stand over the figure.
+            const since = l - sc.cuts[MERGE - 1];
+            if (since * 1.7 >= burst) {
+              particles.emitFirework(w.particles, ...[[551, 128], [544, 108], [558, 142], [546, 140], [556, 112]][burst % 5]);
+              burst++;
               sfx.noise(0.2, 0.05);
             }
-            const sky = skyCamera(statics.WIN, size);
-            return { ...focus(sky.s, sky.x + drift(since, sc.dur - sc.cuts[SKY - 1], -1), 70), sparks: true };
+            return { ...focus(7, 500 + drift(since, sc.dur - sc.cuts[MERGE - 1], 2), 163), sparks: true };
           }
           if (shot === ISSUES || shot === PASSED) return beside(l, shot);
           return shot === FIX ? focus(7, 232 + drift(l - sc.cuts[FIX - 1], sc.cuts[FIX] - sc.cuts[FIX - 1], 8), 212, size / 2, 640) : close();
         },
         panel: shot => (shot === ISSUES ? 'issues' : shot === PASSED ? 'passed' : null),
-        must: shot => (shot === SKY ? [] : ['checkout']),
+        must: () => ['checkout'],
         captionTop: () => true,
       };
     },
 
     hold(sc) {
       const w = world('floor:site', [
-        ['relatorio', 'whisky', LOOKS.c, 'site', { pass: { state: 'held' } }],
+        ['cadastro', 'whisky', LOOKS.c, 'site', { pass: { state: 'held' } }],
         worker('pix', LOOKS.d, 'site'), worker('login', LOOKS.a, 'site'),
       ]);
       const held = w.agents[0];
@@ -701,7 +765,7 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
             : focus(7, held.x + drift(l, sc.cuts[0]), held.y - 28, size / 2, 600);
         },
         chip: true,
-        must: shot => (shot ? [] : [tr('tag.needsYou', { name: 'relatorio' })]),
+        must: shot => (shot ? [] : [tr('tag.needsYou', { name: 'cadastro' })]),
         captionTop: () => false,
       };
     },
@@ -719,13 +783,44 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
           g.fillStyle = 'rgba(8,6,16,.72)'; g.fillRect(0, 0, size, size);
           logo(size / 2, sc.card ? 230 : 440, 190, '#ffe0ef', 1);
           if (sc.card) {
-            box(110, 400, size - 220, 60 + sc.card.length * 100, '#24100b', '#d9a441', 'números');
-            sc.card.forEach((text, i) => {
-              const fit = layoutCaption(text, measureIn(pixelify), { maxWidth: size - 300, maxSize: 76, maxLines: 1 });
-              outlined(text, size / 2, 480 + i * 100, pixelify(fit.size), i ? '#f7e7c6' : '#ffd45c');
+            // Each count stands large on a line of its own, apart from the words. The largest sizes that keep
+            // the card above the URL, whatever flags filled it.
+            const wrap = (text, max) => (text ? layoutCaption(text, measureIn(plain), { maxWidth: size - 260, maxSize: max, maxLines: 3 }) : { size: 0, lines: [] });
+            let items, high, step = 0;
+            do {
+              const max = 48 - 2 * step, u = 14 - step;
+              items = sc.card.map(text => {
+                const [, before, count, after] = /^(\D*)(\d+) (.*)$/.exec(text);
+                // A count inside its words ("em 5 dias") reads as one row.
+                return { count, u, max, row: before ? [before.trim(), after] : null, under: wrap(before ? '' : after, max) };
+              });
+              high = items.reduce((h, it) => h + 7 * it.u + it.under.lines.length * it.under.size * 1.3 + 44, 0);
+              step++;
+            } while (high > 530 && step <= 6);
+            let y = 340;
+            box(100, y, size - 200, high, '#24100b', '#d9a441', 'números');
+            items.forEach((it, i) => {
+              const color = i ? '#f7e7c6' : '#ffd45c';
+              y = Math.round(y + 22);
+              const wide = (it.count.length * 6 - 1) * it.u;
+              let cx = size / 2;
+              if (it.row) {
+                const [left, right] = it.row.map(word => measureIn(plain)(word, it.max));
+                const x = size / 2 - (left + wide + right + 48) / 2, mid = y + 3.5 * it.u;
+                outlined(it.row[0], x, mid, plain(it.max), color, 'left');
+                outlined(it.row[1], x + left + wide + 48, mid, plain(it.max), color, 'left');
+                cx = x + left + 24 + wide / 2;
+              }
+              number(it.count, cx, y, it.u, color);
+              y += 7 * it.u + 8;
+              for (const l of it.under.lines) {
+                outlined(l, size / 2, y + it.under.size * 0.65, plain(it.under.size), color);
+                y += it.under.size * 1.3;
+              }
+              y += 14;
             });
           }
-          line(sc.url, sc.card ? 880 : 700, '#ffd45c', 72);
+          line(sc.url, sc.card ? 940 : 700, '#ffd45c', 72);
         },
       };
     },
@@ -811,22 +906,25 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
 // The panels and the banner of the story, as the lounge draws them in Portuguese.
 function overlaySpecs() {
   const now = 1_800_000_000_000;
-  const checkout = (state, steps, pass) => ({
+  const checkout = (state, minutes, steps, pass) => ({
     id: 'checkout', label: 'checkout', state, look: { model: 'sonnet', skin: 3, hair: 0, hs: 'short', outfit: 'shirt', accent: '#f0c050' },
-    info: { live: true, since: now - 3 * 60000, task: 'Calcular o frete no checkout', where: 'api · maitre/checkout', steps, pass },
+    info: { live: true, since: now - minutes * 60000, task: 'Calcular o frete no checkout', where: 'api · maitre/checkout', steps, pass },
   });
   return {
-    issues: { px: 1.4, now, agent: checkout('work', ['Abriu o PR do frete', 'Verificador testou com cupom', 'Frete zerado quando há cupom'],
+    issues: { px: 1.4, now, agent: checkout('work', 4, ['Abriu o PR do frete', 'Verificador testou com cupom', 'Frete zerado quando há cupom'],
       { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
-    passed: { px: 1.4, now, agent: checkout('whisky', ['Corrigiu o frete com cupom', 'Teste novo passou', 'Segunda rodada aprovada'],
+    passed: { px: 1.4, now, agent: checkout('whisky', 1, ['Corrigiu o frete com cupom', 'Teste novo passou', 'Segunda rodada aprovada'],
       { state: 'merging', round: 2, maxRounds: 3, sha: '9c1d7e4' }) },
-    chip: { px: 2.6, chip: true, agent: { id: 'relatorio', label: 'relatorio', state: 'whisky', info: { project: 'site', pass: { state: 'held' } } } },
+    chip: { px: 2.6, chip: true, agent: { id: 'cadastro', label: 'cadastro', state: 'whisky', info: { project: 'site', pass: { state: 'held' } } } },
   };
 }
 
 // ---------- the run ----------
 
 const bytes = dataUrl => Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
+// The music has sparse bars and the effects stack on it: a compressor keeps each second close to the one before,
+// and the limiter holds the peak under -1 dBFS through the AAC overshoot.
+const LEVEL = 'acompressor=threshold=0.04:ratio=6:attack=20:release=300:makeup=4,alimiter=limit=0.72:level=false';
 const BITEXACT = ['-map_metadata', '-1', '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact'];
 
 function ff(args, cmd = 'ffmpeg') {
@@ -842,7 +940,11 @@ function qa(file, drawn, tmpDir) {
   const lumaFile = join(tmpDir, 'luma.txt');
   const seen = ff(['-nostats', '-i', file, '-an', '-vf',
     `blackdetect=d=0.01,freezedetect=n=-60dB:d=0.5,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=${lumaFile}`, '-f', 'null', '-']).stderr;
+  const rmsFile = join(tmpDir, 'rms.txt');
+  ff(['-nostats', '-i', file, '-vn', '-af',
+    `aresample=48000,asetnsamples=n=48000:p=0,astats=metadata=1:reset=1,ametadata=print:key=lavfi.astats.Overall.RMS_level:file=${rmsFile}`, '-f', 'null', '-']);
   const media = {
+    rms: [...readFileSync(rmsFile, 'utf8').matchAll(/RMS_level=(\S+)/g)].map(m => Number(m[1])),
     duration, peak: parseVolume(heard),
     // The sound fades in and out on purpose.
     silences: parseDetect(heard, 'silence').filter(s => s.start > 0.5 && s.start < duration - 1.5),
@@ -874,11 +976,13 @@ function qa(file, drawn, tmpDir) {
     '| Check | Measured | Result |', '| --- | --- | --- |',
     row(`duration ${DURATION.join('-')} s`, `${duration.toFixed(2)} s`, duration >= DURATION[0] && duration <= DURATION[1]),
     row('audio peak under -1 dBFS', `${media.peak} dBFS`, media.peak < -1),
+    row('per-second RMS jumps up to 6 dB', `largest ${Math.max(...media.rms.slice(2, -2).map((v, i) => Math.abs(v - media.rms[i + 1]))).toFixed(1)} dB`, !rmsJumps(media.rms).length),
     row('silence gaps (-50 dB, 0.4 s)', media.silences.length, !media.silences.length),
     row('black frames', media.blacks.length, !media.blacks.length),
     row('frozen stretches (0.5 s)', media.freezes.length, !media.freezes.length),
     row('flashes', findFlashes(media.luma).length, !findFlashes(media.luma).length),
-    row('text and overlays inside the 6% safe margin', `${count('text') + count('popup') + count('overlay')} boxes`, none(/safe margin/)),
+    row('text and overlays inside the 6% safe margin, none across a panel edge', `${count('text') + count('popup') + count('overlay')} boxes`, none(/safe margin|crosses/)),
+    row('figures with a tag wholly in or out of the frame', `${count('figure')} boxes`, none(/frame edge/)),
     row('name tags whole', `${count('tag')} tags, ${names.length} names`, none(/is cut|runs off|has no tag/)),
     row('name tags not overlapping or covered', `${count('tag')} tags`, none(/overlap|covered/)),
     row('no unfilled values', '', none(/unfilled/)),
@@ -932,8 +1036,8 @@ async function main() {
       const shot = await (await page.$('[data-shot]')).screenshot({ encoding: 'base64', omitBackground: true });
       images[name] = `data:image/png;base64,${shot}`;
     }
-    const frames = await page.evaluate(installStage, { scenes, size: SIZE, fps: FPS, safe: SAFE, images,
-      layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString(), skySource: skyCamera.toString() });
+    const frames = await page.evaluate(installStage, { scenes, size: SIZE, fps: FPS, safe: SAFE, images, glyphs: DIGITS,
+      layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString() });
 
     const silent = join(tmp, 'video.mp4');
     // Frames go straight to ffmpeg: a few thousand PNGs would not need to touch the disk.
@@ -956,7 +1060,7 @@ async function main() {
 
     const wav = join(tmp, 'audio.wav');
     writeFileSync(wav, bytes(await page.evaluate(() => window.__promo.audio())));
-    ff(['-v', 'error', '-y', '-i', silent, '-i', wav, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', ...BITEXACT, '-movflags', '+faststart', '-shortest', file]);
+    ff(['-v', 'error', '-y', '-i', silent, '-i', wav, '-c:v', 'copy', '-af', LEVEL, '-c:a', 'aac', '-b:a', '192k', ...BITEXACT, '-movflags', '+faststart', '-shortest', file]);
     if (errors.length) throw new CaptureError(`page error: ${errors.join('; ')}`);
     if (strays.length) throw new CaptureError(`the page requested non-local URLs: ${strays.join(', ')}`);
     console.log(`  ${file}  ${statSync(file).size} bytes, ${frames} frames @ ${FPS} fps`);

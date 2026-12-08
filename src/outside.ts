@@ -1,4 +1,4 @@
-import { closeSync, constants, fstatSync, lstatSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, statSync, type Dirent } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { roomActivity } from './activity.js';
@@ -85,7 +85,11 @@ export interface ScanDeps {
   // Which registry files are read at all; the others are skipped unread.
   onlyFiles?: (name: string) => boolean;
   readTranscript?: (path: string) => Iterable<string>;
+  listDir?: ListDir;
 }
+
+type ListDir = (dir: string) => Dirent[];
+const listEntries: ListDir = (dir) => readdirSync(dir, { withFileTypes: true });
 
 export interface OutsideScan {
   sessions: OutsideSession[];
@@ -271,13 +275,13 @@ const isFileAt = (path: string): boolean => {
 
 // The session's transcript: in the folder its cwd names when given, and the only one of that name. A second
 // <session>.jsonl in another folder makes it ambiguous: undefined.
-export function findTranscript(projectsDir: string, session: string, cwd?: string): string | undefined {
+export function findTranscript(projectsDir: string, session: string, cwd?: string, listDir: ListDir = listEntries): string | undefined {
   if (!isSessionId(session)) return undefined;
   const name = `${session}.jsonl`;
   const own = cwd !== undefined && isAbsolute(cwd) ? join(projectsDir, projectFolder(cwd), name) : undefined;
   let folders;
   try {
-    folders = readdirSync(projectsDir, { withFileTypes: true });
+    folders = listDir(projectsDir);
   } catch {
     return undefined;
   }
@@ -351,8 +355,31 @@ export function transcriptFacts(projectsDir: string, session: string, read: (pat
 // A transcript with no model yet is remembered too.
 const modelCache = new Map<string, string | undefined>();
 
-function cachedModel(projectsDir: string, session: string, read: (path: string) => Iterable<string>): string | undefined {
-  const path = findTranscript(projectsDir, session);
+const pathCache = new Map<string, { path: string; mtime: number }>();
+
+// The scan asks every few seconds. A miss is not cached: a transcript first written into an existing folder leaves
+// the projects folder's mtime as it was.
+// shortcut: a second copy written into an existing folder is not seen until the projects folder changes; stat every
+// folder if the model shown for such a session ever matters.
+function cachedTranscript(projectsDir: string, session: string, cwd: string, listDir?: ListDir): string | undefined {
+  let mtime: number;
+  try {
+    mtime = statSync(projectsDir).mtimeMs;
+  } catch {
+    return undefined;
+  }
+  const key = JSON.stringify([projectsDir, session, cwd]);
+  const hit = pathCache.get(key);
+  if (hit !== undefined && hit.mtime === mtime && isFileAt(hit.path)) return hit.path;
+  pathCache.delete(key);
+  const path = findTranscript(projectsDir, session, cwd, listDir);
+  if (path === undefined) return undefined;
+  if (pathCache.size >= MODEL_CACHE) pathCache.delete(pathCache.keys().next().value!);
+  pathCache.set(key, { path, mtime });
+  return path;
+}
+
+function cachedModel(path: string | undefined, session: string, read: (path: string) => Iterable<string>): string | undefined {
   if (path === undefined) return undefined;
   let key: string;
   try {
@@ -479,7 +506,7 @@ export function scanOutside(env: NodeJS.ProcessEnv, deps: ScanDeps): OutsideScan
     const { e, p, host } = [...group].sort((a, b) => newest(a.e, b.e))[0]!;
     const status: OutsideStatus = e.status !== undefined && STATUSES.includes(e.status) ? (e.status as OutsideStatus) : 'unknown';
     const flags = launchFlags(p.cmdline);
-    const model = flags.model ?? cachedModel(deps.projectsDir, e.sessionId, read);
+    const model = flags.model ?? cachedModel(cachedTranscript(deps.projectsDir, e.sessionId, e.cwd, deps.listDir), e.sessionId, read);
     sessions.push({
       session: e.sessionId,
       pid: e.pid,

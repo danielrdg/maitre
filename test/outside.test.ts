@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, readdirSync, renameSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -426,6 +426,45 @@ test('model from the transcript is read again only when the transcript changes (
   assert.equal(statSync(file).mtimeMs, pinnedMtime);
   assert.equal(modelNow(), 'claude-z-1', 'the size alone changed');
   assert.equal(reads, 4);
+}));
+
+test('the scan lists the projects folder again only once it changed or the transcript is gone', withWorld((w) => {
+  writeEntry(w.sessionsDir, { pid: 63, sessionId: 'ls-63', cwd: w.work });
+  const procs = { 63: info({ cmdline: ['claude'] }) };
+  let lists = 0;
+  const listDir = (dir: string) => {
+    lists++;
+    return readdirSync(dir, { withFileTypes: true });
+  };
+  const modelNow = () => scanOutside(w.env, deps(w, procs, { listDir })).sessions[0]?.model;
+  // Set by hand: two changes within the filesystem's timestamp step would leave the same mtime.
+  let mtime = 1_000_000;
+  const touch = () => utimesSync(w.projectsDir, mtime, ++mtime);
+
+  mkdirSync(join(w.projectsDir, '-some-folder'), { recursive: true });
+  touch();
+  assert.equal(modelNow(), undefined);
+  transcript(w, 'ls-63', [assistant('claude-x-1')]);
+  assert.equal(modelNow(), 'claude-x-1', 'a miss is not cached: the projects folder did not change');
+  assert.equal(lists, 2);
+  assert.equal(modelNow(), 'claude-x-1');
+  assert.equal(lists, 2, 'nothing changed: not listed again');
+
+  const second = join(w.projectsDir, '-second');
+  mkdirSync(second);
+  writeFileSync(join(second, 'ls-63.jsonl'), '{}\n');
+  touch();
+  assert.equal(modelNow(), undefined, 'the new copy is seen: ambiguous');
+  assert.equal(lists, 3);
+
+  rmSync(second, { recursive: true });
+  touch();
+  assert.equal(modelNow(), 'claude-x-1');
+  assert.equal(lists, 4);
+
+  renameSync(join(w.projectsDir, '-some-folder', 'ls-63.jsonl'), join(w.projectsDir, '-some-folder', 'gone'));
+  assert.equal(modelNow(), undefined, 'the file is missing: looked for again');
+  assert.equal(lists, 5);
 }));
 
 test('the transcript cache holds 256 entries and drops the oldest', withWorld((w) => {

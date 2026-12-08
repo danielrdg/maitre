@@ -6,7 +6,9 @@ import { createInterface } from 'node:readline/promises';
 import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, writeJsonAtomic } from './config.js';
+import { HERDR_INSTALL } from './herdr.js';
 import { findBinary, unitFile } from './open-app.js';
+import { scanProjects } from './projects.js';
 import { runtimeContent, runtimeFile } from './runtime-pointer.js';
 
 export const MARKER = '# Managed by maitre setup';
@@ -30,6 +32,14 @@ const RUN_MS = 120_000;
 const PLUGIN_LISTED = new RegExp(`(^|[^\\w@.-])${PLUGIN_ID}(?![\\w@.-])`, 'm');
 const PLUGIN_LATER = `install it later with: claude plugin marketplace add ${MARKETPLACE} && claude plugin install ${PLUGIN_ID} --scope user`;
 const PLUGIN_QUESTION = `Install maître's Claude Code plugin? It shows every Claude Code session you start from now on in the lounge, and lets you answer its prompts there. It runs: claude plugin marketplace add ${MARKETPLACE}, claude plugin install ${PLUGIN_ID} --scope user [y/N] `;
+// What maître cannot run without, each with the line that installs it.
+const NEEDED: [string, string][] = [
+  ['herdr', HERDR_INSTALL],
+  ['claude', 'claude was not found on PATH; install it with: curl -fsSL https://claude.ai/install.sh | bash'],
+  ['git', 'git was not found on PATH; install it with your package manager (on Ubuntu: sudo apt install git)'],
+];
+// Where repos usually live, under HOME: the default roots are the ones that exist.
+const DEV_DIRS = ['code', 'src', 'projects', 'dev', 'git'];
 const SETUP_USAGE = 'usage: maitre setup [--roots <a,b>] [--shortcut <accel>] [--no-shortcut] [--no-service] [--plugin | --no-plugin] [--yes] [--dry-run] [--uninstall]';
 
 export interface SetupOptions {
@@ -660,12 +670,12 @@ const isDir = (p: string): boolean => {
 async function chooseRoots(opts: SetupOptions, env: NodeJS.ProcessEnv): Promise<string[]> {
   const home = env.HOME || homedir();
   const configured = loadConfig(env).roots;
-  const fallback = configured.length > 0 ? configured : [dirname(REPO)];
+  const fallback = configured.length > 0 ? configured : DEV_DIRS.map((d) => join(home, d)).filter(isDir);
   let roots = opts.roots;
   if (roots === undefined && !opts.yes && process.stdin.isTTY && process.stdout.isTTY) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
     try {
-      const answer = splitRoots(await rl.question(`Where do your repos live? Comma-separated [${fallback.join(', ')}]: `));
+      const answer = splitRoots(await rl.question(`Where do your repos live? Comma-separated ${fallback.length > 0 ? `[${fallback.join(', ')}]` : '(Enter to skip)'}: `));
       if (answer.length > 0) roots = answer;
     } finally {
       rl.close();
@@ -677,6 +687,26 @@ async function chooseRoots(opts: SetupOptions, env: NodeJS.ProcessEnv): Promise<
   if (roots !== undefined && missing.length > 0) throw new Error(`root not found: ${missing[0]}`);
   for (const r of missing) console.error(`maitre: skipping a configured root that does not exist: ${r}`);
   return chosen.filter((r) => !missing.includes(r));
+}
+
+// Printed ahead of the plan, so the folders and the count are seen before anything is written.
+function showIndex(roots: string[], env: NodeJS.ProcessEnv): void {
+  if (roots.length === 0) {
+    console.log('maitre: no repo folder to index; add one with: maitre index --root <dir>');
+    return;
+  }
+  // `maitre index` adds the chosen roots to the configured ones and scans them all.
+  const cfg = loadConfig(env);
+  const all = [...new Set([...cfg.roots, ...roots])].filter(isDir);
+  console.log(`maitre: would index ${scanProjects(all, cfg).length} project(s) under ${all.join(', ')}`);
+}
+
+function nextSteps(env: NodeJS.ProcessEnv, probe: Probe): string[] {
+  const p = setupPaths(env);
+  // A file at ~/.local/bin/maitre that setup left alone is not maître: point at the wrapper instead.
+  const text = probe.read(p.local);
+  if (text === undefined || !hasMarker(text)) return [shellWord(p.wrapper)];
+  return [...(onPath(dirname(p.local), env.PATH) ? [] : ['export PATH="$HOME/.local/bin:$PATH"  # add it to your shell profile too']), 'maitre'];
 }
 
 async function askPlugin(opts: SetupOptions, probe: Probe): Promise<boolean | undefined> {
@@ -703,7 +733,14 @@ export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = proc
       }
       actions = planUninstall(parseManifest(text), env, probe, opts.plugin);
     } else {
+      const missing = NEEDED.filter(([name]) => probe.which(name) === undefined);
+      for (const [, line] of missing) console.error(`maitre: ${line}`);
+      if (missing.length > 0 && !opts.yes && !opts.dryRun) {
+        console.error('maitre: nothing was set up; install the above and run setup again, or pass --yes to go on without it');
+        return 1;
+      }
       const roots = await chooseRoots(opts, env);
+      showIndex(roots, env);
       actions = planSetup({ ...opts, roots }, env, probe, await askPlugin(opts, probe));
     }
     if (opts.dryRun) {
@@ -713,8 +750,7 @@ export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = proc
       applyUninstall(actions, env);
     } else {
       applySetup(actions, env);
-      const shortcut = actions.some((a) => a.kind === 'gset' && a.key === 'binding');
-      console.log(`maitre: set up; open maître from the app grid${shortcut ? ` or press ${opts.shortcut}` : ''}`);
+      console.log(['maitre: set up', '', 'Next:', ...nextSteps(env, probe).map((l) => `  ${l}`)].join('\n'));
     }
     return 0;
   } catch (err) {

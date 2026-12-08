@@ -1,7 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,7 @@ import {
   focusWorkspace,
   herdrSession,
   listWorkspaces,
+  paneEnter,
   paneProcess,
   prompt,
   readPane,
@@ -40,6 +41,7 @@ beforeEach(() => {
   log = join(dir, 'argv.log');
   process.env.PATH = `${bin}${delimiter}${SAVED.PATH}`;
   process.env.FAKE_HERDR_LOG = log;
+  process.env.MAITRE_HOME = join(dir, 'home');
   delete process.env.MAITRE_HERDR_SESSION;
 });
 
@@ -96,23 +98,23 @@ test('sendText types the text as one argv item after the pane, and refuses contr
   assert.equal(calls().length, 1);
 });
 
-test('prompt waits by default and reports idle; --timeout is passed through', async () => {
-  assert.equal(await prompt('w1:p1', 'hello', { timeoutMs: 90000 }), 'idle');
+test('prompt with wait:true reports idle; --timeout is passed through', async () => {
+  assert.equal(await prompt('w1:p1', 'hello', { wait: true, timeoutMs: 90000 }), 'idle');
   assert.deepEqual(calls(), [['--session', 'maitre', 'agent', 'prompt', 'w1:p1', 'hello', '--wait', '--timeout', '90000']]);
 });
 
 test('prompt reports blocked when the wait settles blocked', async () => {
   process.env.FAKE_HERDR_REPLY_agent_prompt = JSON.stringify({ id: 'x', result: { type: 'agent_prompted', agent: { agent_status: 'blocked' } } });
-  assert.equal(await prompt('w1:p1', 'go'), 'blocked');
+  assert.equal(await prompt('w1:p1', 'go', { wait: true }), 'blocked');
 });
 
-test('prompt with wait:false sends without --wait and returns sent', async () => {
-  assert.equal(await prompt('w1:p1', 'go', { wait: false }), 'sent');
+test('prompt does not wait unless asked: no --wait, returns sent', async () => {
+  assert.equal(await prompt('w1:p1', 'go'), 'sent');
   assert.deepEqual(calls(), [['--session', 'maitre', 'agent', 'prompt', 'w1:p1', 'go']]);
 });
 
 test('prompt keeps dash-leading text positional, before the options', async () => {
-  assert.equal(await prompt('w1:p1', '-x --wait', { timeoutMs: 5 }), 'idle');
+  assert.equal(await prompt('w1:p1', '-x --wait', { wait: true, timeoutMs: 5 }), 'idle');
   assert.deepEqual(calls(), [['--session', 'maitre', 'agent', 'prompt', 'w1:p1', '-x --wait', '--wait', '--timeout', '5']]);
 });
 
@@ -147,7 +149,7 @@ test('a bare shell pane (agent_not_found, pane exists) is unknown without an age
 test('the done agent state is idle, both from agent get and from a prompt wait', async () => {
   process.env.FAKE_HERDR_AGENT_STATUS = 'done';
   assert.deepEqual(await agentInfo('w1:p1'), { status: 'idle', agent: 'claude' });
-  assert.equal(await prompt('w1:p1', 'go'), 'idle');
+  assert.equal(await prompt('w1:p1', 'go', { wait: true }), 'idle');
 });
 
 test('a reply without what the call needs is bad_response', async () => {
@@ -157,7 +159,7 @@ test('a reply without what the call needs is bad_response', async () => {
   process.env.FAKE_HERDR_REPLY_pane_process_info = JSON.stringify({ id: 'x', result: { process_info: {} } });
   await assert.rejects(paneProcess('w1:p1', process.env), bad);
   process.env.FAKE_HERDR_AGENT_STATUS = 'unknown';
-  await assert.rejects(prompt('w1:p1', 'go'), bad);
+  await assert.rejects(prompt('w1:p1', 'go', { wait: true }), bad);
 });
 
 test('agentStatus is gone when herdr reports the pane missing', async () => {
@@ -203,7 +205,9 @@ test('ensureServer starts the server without session markers, keeping auth and t
     DISPLAY: ':0',
     DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/bus',
   };
-  await ensureServer(env);
+  await ensureServer({ ...env, HOME: dir });
+  assert.equal(readFileSync(`${log}.servercwd`, 'utf8'), realpathSync(dir), 'the server runs in the home directory');
+  assert.equal(readFileSync(join(dir, 'home', 'herdr-server.log'), 'utf8'), 'fake-herdr server\n');
   const argvs = calls().map((c) => c.join(' '));
   assert.equal(argvs[0], '--session maitre status server --json');
   assert.ok(argvs.includes('--session maitre server'));
@@ -308,4 +312,22 @@ test('focusPaneTab: a missing pane keeps herdr’s code, a reply without a tab i
   for (const bad of ['-x', '', 'a b', 'w1:p1;x']) await assert.rejects(focusPaneTab(bad, 'other'), (e: unknown) => e instanceof HerdrError && e.code === 'bad_target');
   await assert.rejects(focusPaneTab('w1:p1', '-x'), (e: unknown) => e instanceof HerdrError && e.code === 'bad_target');
   assert.equal(calls().length, n);
+});
+
+test('a call that exits 0 with something that is not JSON is bad_response, never an empty answer', async () => {
+  for (const out of ['usage: herdr workspace list', '']) {
+    process.env.FAKE_HERDR_REPLY_workspace_list = out;
+    await assert.rejects(listWorkspaces(), { code: 'bad_response', message: 'herdr workspace list returned an unexpected response (not JSON)' });
+  }
+});
+
+test('the calls herdr 0.8.2 answers with nothing still succeed', async () => {
+  process.env.FAKE_HERDR_REPLY_agent_send_keys = '';
+  process.env.FAKE_HERDR_REPLY_pane_send_text = '';
+  process.env.FAKE_HERDR_REPLY_pane_send_keys = '';
+  await runInPane('w1:p1', 'true');
+  await sendKeys('w1:p1', 'enter');
+  await sendText('w1:p1', 'x');
+  await paneEnter('w1:p1', process.env);
+  assert.equal(calls().length, 4);
 });

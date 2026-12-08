@@ -414,7 +414,7 @@ export async function wakeRoom(name: string, env: NodeJS.ProcessEnv = process.en
     if (typeof rec.model !== 'string' || !MODEL.test(rec.model)) throw new Error(`${room} has an invalid model ${JSON.stringify(rec.model)}`);
     ownedDir(rec, env);
     // Copies herdr restored as bare shells: the room's label must name only the woken tab.
-    await closeRoomTabs(rec, workspaces);
+    await closeRoomTabs(rec, workspaces, env);
 
     let reason: string;
     const ws = await createRoomTab(rec, env);

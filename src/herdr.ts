@@ -1,5 +1,9 @@
 import { execFile, spawn } from 'node:child_process';
+import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { cleanEnv } from './env.js';
+import { maitreHome } from './paths.js';
 import { unsafeLine } from './text.js';
 
 export type PaneStatus = 'working' | 'blocked' | 'idle' | 'unknown' | 'gone';
@@ -102,7 +106,15 @@ async function herdr(args: string[], env: NodeJS.ProcessEnv = process.env, timeo
   const raw = await rawHerdr(args, env, timeoutMs);
   const json = parseJson(raw.stdout);
   if (raw.code !== 0 || json?.error) throw toError(raw, json);
+  if (json === undefined) throw new HerdrError('bad_response', `herdr ${args.slice(0, 2).join(' ')} returned an unexpected response (not JSON)`, raw.argv);
   return json;
+}
+
+// For calls whose reply is not read: herdr 0.8.2 prints nothing when `pane run`, `send-text` or `send-keys` work.
+async function herdrAction(args: string[], env?: NodeJS.ProcessEnv): Promise<void> {
+  const raw = await rawHerdr(args, env);
+  const json = parseJson(raw.stdout);
+  if (raw.code !== 0 || json?.error) throw toError(raw, json);
 }
 
 async function serverRunning(env: NodeJS.ProcessEnv): Promise<boolean> {
@@ -117,14 +129,21 @@ async function serverRunning(env: NodeJS.ProcessEnv): Promise<boolean> {
 export async function ensureServer(env: NodeJS.ProcessEnv = process.env): Promise<void> {
   if (await serverRunning(env)) return;
   const argv = ['--session', herdrSession(env), 'server'];
-  await new Promise<void>((resolve, reject) => {
-    const child = spawn('herdr', argv, { detached: true, stdio: 'ignore', env: cleanEnv(env) });
-    child.once('error', (e) => reject(new HerdrError('exec_failed', `herdr server: ${e.message}`, argv)));
-    child.once('spawn', () => {
-      child.unref();
-      resolve();
+  mkdirSync(maitreHome(env), { recursive: true, mode: 0o700 });
+  const log = openSync(join(maitreHome(env), 'herdr-server.log'), 'a', 0o600);
+  try {
+    await new Promise<void>((resolve, reject) => {
+      // The home directory: the caller's own may be a worktree that is removed while the server lives.
+      const child = spawn('herdr', argv, { cwd: env.HOME || homedir(), detached: true, stdio: ['ignore', 'ignore', log], env: cleanEnv(env) });
+      child.once('error', (e) => reject(new HerdrError('exec_failed', `herdr server: ${e.message}`, argv)));
+      child.once('spawn', () => {
+        child.unref();
+        resolve();
+      });
     });
-  });
+  } finally {
+    closeSync(log);
+  }
   const deadline = Date.now() + SERVER_START_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (await serverRunning(env)) return;
@@ -216,7 +235,7 @@ export async function holdsAgent(workspaceId: string): Promise<boolean> {
 }
 
 export async function runInPane(paneId: string, command: string): Promise<void> {
-  await herdr(['pane', 'run', paneId, command]);
+  await herdrAction(['pane', 'run', paneId, command]);
 }
 
 // ansi: keeps the escape codes, e.g. to tell Claude Code's dim placeholder from typed text.
@@ -229,8 +248,9 @@ export async function readPane(paneId: string, lines?: number, opts: { ansi?: bo
   return raw.stdout;
 }
 
+// Needs an agent herdr detects in the pane: a bare shell answers agent_not_found.
 export async function sendKeys(paneId: string, ...keys: string[]): Promise<void> {
-  await herdr(['agent', 'send-keys', paneId, ...keys]);
+  await herdrAction(['agent', 'send-keys', paneId, ...keys]);
 }
 
 // Types text into the pane without pressing Enter. The text is one argv item, right after the pane id.
@@ -239,12 +259,12 @@ export async function sendText(paneId: string, text: string, opts: { env?: NodeJ
   const args = ['pane', 'send-text', paneId, text];
   // A newline may reach Claude Code as Enter and submit half the text; bidi and invisible characters hide it.
   if (unsafeLine(opts.newlines === true ? text.replace(/\n/g, '') : text)) throw new HerdrError('bad_text', 'pane send-text: the text holds control or invisible characters', args);
-  await herdr(args, opts.env);
+  await herdrAction(args, opts.env);
 }
 
 // `pane send-keys <pane> enter` writes a CR to the pane (measured), the key Claude Code submits on.
 export async function paneEnter(paneId: string, env: NodeJS.ProcessEnv): Promise<void> {
-  await herdr(['pane', 'send-keys', paneId, 'enter'], env);
+  await herdrAction(['pane', 'send-keys', paneId, 'enter'], env);
 }
 
 // Which process a pane runs and which process group holds its terminal. Only the pids: `foreground_processes`
@@ -263,7 +283,7 @@ export async function prompt(
   text: string,
   opts: { wait?: boolean; timeoutMs?: number; session?: string } = {},
 ): Promise<'idle' | 'blocked' | 'sent'> {
-  const wait = opts.wait ?? true;
+  const wait = opts.wait === true;
   const env = opts.session !== undefined ? sessionEnv(opts.session, paneId, 'agent prompt') : process.env;
   // herdr's parser takes the first two positionals as target and text, so a dash-leading text is safe
   // only before the options; `--` is rejected ("unknown option") by herdr 0.8.2.

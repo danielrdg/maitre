@@ -120,8 +120,21 @@ export async function closeLabeledTabs(label: string, workspaces: Workspaces, ke
   }
 }
 
-export async function closeRoomTabs(rec: RoomRecord, workspaces: Workspaces): Promise<void> {
-  await closeLabeledTabs(roomLabel(rec), workspaces);
+// The room's label, and its record's own tab under another label. herdr numbers tabs from w1 again after a
+// restart with none, so that id alone proves little: only an open record's, never the reception, the lounge
+// or a tab that holds an agent.
+export async function closeRoomTabs(rec: RoomRecord, workspaces: Workspaces, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const label = roomLabel(rec);
+  await closeLabeledTabs(label, workspaces);
+  const h = rec.herdr;
+  if (h === undefined || h.session !== herdrSession(env) || rec.closedAt !== undefined) return;
+  const own = workspaces.find((w) => w.id === h.workspaceId);
+  if (own === undefined || own.label === label || own.label === 'reception' || own.label === 'lounge') return;
+  try {
+    if (!(await holdsAgent(own.id))) await closeWorkspace(own.id);
+  } catch (e) {
+    if (!(e instanceof HerdrError && e.code === 'workspace_not_found')) throw e;
+  }
 }
 
 function findProject(name: string, env: NodeJS.ProcessEnv): Project {
@@ -728,8 +741,11 @@ export async function listRoomRows(env: NodeJS.ProcessEnv = process.env, opts: {
   const recs = listRooms(env).filter(isRecord);
   const rows: RoomRow[] = [];
   if (recs.length > 0) {
-    await ensureServer(env);
-    const workspaces = await listWorkspaces();
+    // Listing never starts herdr: with no server there are no tabs.
+    const workspaces = await listWorkspaces(env).catch((e: unknown) => {
+      if (e instanceof HerdrError && e.code === 'server_not_running') return [];
+      throw e;
+    });
     for (const rec of recs) {
       const herdr = await probeRoom(rec, workspaces, env);
       const starting = herdr === 'not running' && stillStarting(rec, workspaces, env);
@@ -894,7 +910,7 @@ export async function closeRoomTab(
       // Closing the tab ends the session anyway.
     }
   }
-  await closeRoomTabs(rec, workspaces);
+  await closeRoomTabs(rec, workspaces, env);
   return live;
 }
 

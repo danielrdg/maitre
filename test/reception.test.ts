@@ -335,6 +335,17 @@ test('maitre: a lounge that stopped answering is replaced', async () => {
   assert.deepEqual(r.created, ['lounge']);
 });
 
+test('maitre: a lounge that misses one ping is asked again, not replaced', async () => {
+  await startMaitre(process.env, { ...FAST, open: () => {} });
+  const answer = server.listeners('request')[0] as (...a: unknown[]) => void;
+  let pings = 0;
+  server.removeAllListeners('request');
+  server.on('request', (req, res) => (pings++ === 0 ? req.socket.destroy() : answer(req, res)));
+  const r = await startMaitre(process.env, { ...FAST, open: () => {} });
+  assert.deepEqual(r.created, []);
+  assert.equal(pings, 2);
+});
+
 test('maitre: the lounge URL is read even when the pane wraps it', async () => {
   process.env.FAKE_HERDR_WRAP = '37';
   const r = await startMaitre(process.env, { ...FAST, open: () => {} });
@@ -482,6 +493,14 @@ test('bin/maitre with no arguments sets everything up, then attaches and exits w
   const calls = sb.calls();
   assert.deepEqual(calls.at(-1), []);
   assert.deepEqual(labels(), ['lounge', 'reception']);
+});
+
+test('bin/maitre inside herdr sets everything up and does not attach', () => {
+  // No lounge server is needed: the ping fails at once and the run only warns.
+  const r = spawnSync(process.execPath, [MAITRE], { env: { ...sb.env, HERDR_ENV: '1', FAKE_HERDR_LOUNGE_URL: loungeUrl }, encoding: 'utf8', timeout: 60_000 });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'already inside herdr, not attaching; from outside it run: herdr --session maitre-test\n');
+  assert.ok(!sb.calls().some((c) => c.length === 0), 'never attached');
 });
 
 // The window opener, with a display and a fake google-chrome as the only browser on PATH.

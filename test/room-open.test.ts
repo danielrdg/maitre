@@ -11,7 +11,7 @@ import { readPr, writePr } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
 import { closeRoom, closeWithMinutes, forTests } from '../src/janitor.js';
 import { closingFile, releaseClosing, takeClosing } from '../src/closing.js';
-import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
+import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, closeRoomTabs, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
 import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
@@ -1182,4 +1182,43 @@ test("opening again a room whose tab still shows Claude's box (herdr lost it) is
   await assert.rejects(openScratch(), /was not opened: its tab shows a Claude herdr does not detect/);
   assert.ok(sb.state().workspaces.w1);
   assert.equal(herdrCalls('workspace', 'create').length, before);
+});
+
+test('room list with no herdr server starts none and shows the rooms as not running', async () => {
+  await openScratch();
+  const before = sb.calls().length;
+  process.env.FAKE_HERDR_FAIL_workspace_list = 'server_not_running';
+  assert.deepEqual((await listRoomRows(process.env, { queue: false })).map((r) => [r.room, r.herdr]), [['x', 'not running']]);
+  assert.deepEqual(sb.calls().slice(before), [['workspace', 'list']]);
+  process.env.FAKE_HERDR_FAIL_workspace_list = 'boom';
+  await assert.rejects(listRoomRows(), { code: 'boom' }, 'any other failure is not "no tabs"');
+});
+
+test("room close closes the record's own tab under another label, only when it is a bare shell", async () => {
+  for (const [agent, label, left] of [
+    ['shell', 'renamed', []],
+    ['idle', 'renamed', ['w1']],
+    ['shell', 'lounge', ['w1']],
+    ['shell', 'reception', ['w1']],
+  ] as const) {
+    const name = `${agent}-${label}`;
+    sb.setState({ next: 1, workspaces: {}, panes: {} });
+    await openScratch(name);
+    const s = sb.state();
+    s.workspaces.w1!.label = label;
+    s.panes['w1:p1']!.agent = agent;
+    sb.setState(s);
+    await closeRoom(name, process.env, { exitTimeoutMs: 200 });
+    assert.deepEqual(Object.keys(sb.state().workspaces), left, name);
+  }
+});
+
+test("a record already closed no longer owns its tab id", async () => {
+  const rec = await openScratch();
+  const s = sb.state();
+  s.workspaces.w1!.label = 'mine';
+  s.panes['w1:p1']!.agent = 'shell';
+  sb.setState(s);
+  await closeRoomTabs({ ...rec, closedAt: 1 }, [{ id: 'w1', label: 'mine' }]);
+  assert.deepEqual(Object.keys(sb.state().workspaces), ['w1']);
 });

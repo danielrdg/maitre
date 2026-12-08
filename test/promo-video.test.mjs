@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   FPS, SIZE, SAFE, DEFAULT_SMOKE_LINE, parseFlags, numbersCard, timeline, beatTimes, layoutCaption, fadeAt,
   insideSafe, frameProblems, parseVolume, parseDetect, findFlashes, mediaProblems,
-  rmsJumps, DIGITS, figureBoxes, COPY, overlaySpecs, portugueseLeft,
+  rmsJumps, DIGITS, figureBoxes, COPY, overlaySpecs, portugueseLeft, MIN_CAP,
 } from '../scripts/promo-video.mjs';
 import { MusicController, SONGS } from '../lounge/js/music.js';
 import { STRINGS } from '../lounge/js/i18n.js';
@@ -260,4 +260,32 @@ test('no English text is Portuguese, and the detector sees the Portuguese one', 
   for (const text of ['terraço', 'nota-fiscal', 'cadastro', '↳ leitor · login', '4 · loja', 'sala aberta']) {
     assert.deepEqual(portugueseLeft([text]), [text]);
   }
+});
+
+test('a name tag outside the safe margin is a problem, though still on the frame', () => {
+  assert.match(frameProblems([tag('↳ search · login', SIZE - 100, 500)]).join(), /tag "↳ search · login" leaves the safe margin/);
+});
+
+test('card and overlay text too small for a phone is a problem', () => {
+  const card = texts => [{ kind: 'overlay', text: 'painel', x: 100, y: 300, w: 800, h: 500, texts }];
+  const line = (text, role, cap) => ({ text, role, cap });
+  assert.deepEqual(frameProblems(card([line('api', 'body', MIN_CAP.body), line('WHERE', 'label', MIN_CAP.label)])), []);
+  assert.match(frameProblems(card([line('api', 'body', 15)])).join(), /"api" is too small: capitals of 15\.0 px, wanted 28/);
+  assert.match(frameProblems(card([line('WHERE', 'label', 16)])).join(), /"WHERE" is too small/);
+  const caption = cap => ({ kind: 'text', text: 'oi', x: 100, y: 500, w: 100, h: 40, cap });
+  assert.deepEqual(frameProblems([caption(MIN_CAP.overlay)]), []);
+  assert.match(frameProblems([caption(12)]).join(), /"oi" is too small/);
+});
+
+test('once the room has fixed it, the card says round 2 is next, in both languages', () => {
+  for (const [lang, re] of [['en', /round 2 of 3/], ['pt-BR', /rodada 2 de 3/]]) {
+    const { fixing, passed } = overlaySpecs(lang);
+    assert.match(fixing.model.pass, re);
+    assert.ok(fixing.model.pass.endsWith(passed.agent.info.pass.sha), 'the commit round 2 verifies');
+  }
+});
+
+test('the held banner says the PR changes the code that judges PRs', () => {
+  assert.equal(COPY.en.stage.held.join(' '), 'PR held: it changes the code that judges PRs');
+  assert.equal(COPY['pt-BR'].stage.held.join(' '), 'PR retido: ele muda o código que julga os PRs');
 });

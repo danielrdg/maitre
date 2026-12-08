@@ -834,7 +834,7 @@ export function inputText(screen: string): string | undefined {
   const first = lines[top + 1]!;
   let rest = first.slice(first.findIndex((x) => x.c === PROMPT_MARK) + 1);
   if (rest[0]?.c === '\u00a0' || rest[0]?.c === ' ') rest = rest.slice(1);
-  for (const l of lines.slice(top + 2, bottom)) rest = [...rest, { c: '\n', dim: false }, ...l];
+  for (const l of lines.slice(top + 2, bottom)) rest = [...rest, { c: '\n', dim: false, inverse: false }, ...l];
   const text = plainOf(rest);
   const shown = rest.filter((x) => x.c !== '\n');
   // Claude Code 2.1.337 draws an idle box as the ❯ line and one empty line; that exact shape holds nothing.

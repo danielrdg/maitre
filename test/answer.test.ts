@@ -12,6 +12,7 @@ import { openRoom } from '../src/room-open.js';
 import { ownState, type RoomState } from '../src/room-state.js';
 import { readRoom, type RoomRecord } from '../src/rooms.js';
 import { herdrSandbox, type FakeReact, type HerdrSandbox } from './herdr-sandbox.js';
+import { LONG, SHORT } from './prompt-blocks.js';
 
 const DIR = fileURLToPath(new URL('../../test/fixtures/prompts/', import.meta.url));
 const screen = (name: string): string => readFileSync(`${DIR}${name}.ansi`, 'utf8');
@@ -833,3 +834,40 @@ test("a question another session under the room's marker asks is never answered 
   assert.equal((await answerRoom('x', { toolUseId: ID, choice: 'A' }, process.env, QUICK)).ok, false);
   assert.deepEqual(sent(), []);
 });
+
+for (const fixture of ['ask-cc21337-long-90x50', 'ask-cc21337-long-90x24', 'ask-cc21339-long-90x50', 'ask-cc21339-long-60x60']) {
+  test(`a long question is answered with its option's digit (${fixture})`, async () => {
+    const input = { questions: [LONG] };
+    await blocked('AskUserQuestion', input, fixture, { '4': { hook: hook('AskUserQuestion', input) } });
+    const r = await answerRoom('x', { toolUseId: ID, choice: 'Pausar até resolver disco/CI' }, process.env, QUICK);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(keys(), ['4']);
+  });
+}
+
+for (const [name, input, fixture] of [
+  ['another question in the 2.1.339 layout', { questions: [{ ...LONG, question: 'Outra pergunta?' }] }, 'ask-cc21339-long-90x50'],
+  ['another question under the bar', { questions: [{ ...LONG, question: 'Outra pergunta?' }] }, 'ask-cc21337-long-90x50'],
+  ['other options in the 2.1.339 layout', { questions: [{ ...LONG, options: [...LONG.options].reverse() }] }, 'ask-cc21339-long-90x50'],
+  ['a dialog scrolled past its question', { questions: [LONG] }, 'ask-cc21339-long-90x16'],
+] as const) {
+  test(`refused, sending nothing: ${name}`, async () => {
+    await blocked('AskUserQuestion', input, fixture);
+    assert.deepEqual(await answerRoom('x', { toolUseId: ID, choice: 'Pausar até resolver disco/CI' }, process.env, QUICK), refused);
+    assert.deepEqual(sent(), []);
+  });
+}
+
+for (const v of ['21337', '21339']) {
+  test(`free text goes through the field as ${v} draws it`, async () => {
+    const input = { questions: [SHORT] };
+    await blocked('AskUserQuestion', input, `ask-cc${v}-short-90x40`, {
+      '3': { screen: screen(`ask-cc${v}-short-focused-90x40`) },
+      text: { screen: screen(`ask-cc${v}-short-typed-90x40`) },
+      enter: { agent: 'working', screen: screen('bash-sleep-running'), hook: hook('AskUserQuestion', input) },
+    });
+    const r = await answerRoom('x', { toolUseId: ID, text: 'roxo, por favor' }, process.env, QUICK);
+    assert.equal(r.ok, true, JSON.stringify(r));
+    assert.deepEqual(keys(), ['3', 'text:roxo, por favor', 'enter']);
+  });
+}

@@ -342,6 +342,11 @@ export async function listPanes(workspaceId: string): Promise<string[]> {
   return list.map((p) => String(p.pane_id));
 }
 
+export async function paneCwd(paneId: string): Promise<string | undefined> {
+  const cwd = (await herdr(['pane', 'get', paneId]))?.result?.pane?.cwd;
+  return typeof cwd === 'string' ? cwd : undefined;
+}
+
 export async function listWorkspaces(env: NodeJS.ProcessEnv = process.env): Promise<{ id: string; label: string }[]> {
   const json = await herdr(['workspace', 'list'], env);
   const list: any[] = json?.result?.workspaces ?? [];

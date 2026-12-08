@@ -11,7 +11,7 @@ import { readPr, writePr } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
 import { closeRoom, closeWithMinutes, forTests } from '../src/janitor.js';
 import { closingFile, releaseClosing, takeClosing } from '../src/closing.js';
-import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, closeRoomTabs, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
+import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, deliverToRoom, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, sendToRoom, unwrapPasted } from '../src/room-open.js';
 import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
@@ -1194,31 +1194,24 @@ test('room list with no herdr server starts none and shows the rooms as not runn
   await assert.rejects(listRoomRows(), { code: 'boom' }, 'any other failure is not "no tabs"');
 });
 
-test("room close closes the record's own tab under another label, only when it is a bare shell", async () => {
-  for (const [agent, label, left] of [
-    ['shell', 'renamed', []],
-    ['idle', 'renamed', ['w1']],
-    ['shell', 'lounge', ['w1']],
-    ['shell', 'reception', ['w1']],
+test("room close closes the record's own tab under another label: a bare shell in the room's directory only", async () => {
+  for (const [name, agent, moved, left] of [
+    ['bare', 'shell', false, []],
+    ['live', 'idle', false, ['w1']],
+    ['elsewhere', 'shell', true, ['w1']],
   ] as const) {
-    const name = `${agent}-${label}`;
     sb.setState({ next: 1, workspaces: {}, panes: {} });
     await openScratch(name);
     const s = sb.state();
-    s.workspaces.w1!.label = label;
+    s.workspaces.w1!.label = 'renamed';
+    // The id handed to another tab after a restart: its directory is not the room's.
+    if (moved) s.workspaces.w1!.cwd = sb.home;
     s.panes['w1:p1']!.agent = agent;
     sb.setState(s);
+    // A listing stamps closedAt on a renamed room: the close must still find its tab.
+    await listRoomRows();
+    assert.equal(typeof readRoom(name)?.closedAt, 'number');
     await closeRoom(name, process.env, { exitTimeoutMs: 200 });
     assert.deepEqual(Object.keys(sb.state().workspaces), left, name);
   }
-});
-
-test("a record already closed no longer owns its tab id", async () => {
-  const rec = await openScratch();
-  const s = sb.state();
-  s.workspaces.w1!.label = 'mine';
-  s.panes['w1:p1']!.agent = 'shell';
-  sb.setState(s);
-  await closeRoomTabs({ ...rec, closedAt: 1 }, [{ id: 'w1', label: 'mine' }]);
-  assert.deepEqual(Object.keys(sb.state().workspaces), ['w1']);
 });

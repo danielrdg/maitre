@@ -262,7 +262,7 @@ function stateful(file) {
   const watched = process.env.FAKE_HERDR_FAIL_WHILE;
   if (watched && existsSync(watched)) return fail('called_while_locked', `fake-herdr: called while ${watched} exists`);
   const wsJson = (id) => ({ ...ws, workspace_id: id, label: st.workspaces[id].label });
-  const paneJson = (id) => ({ ...pane, pane_id: id, workspace_id: st.panes[id].ws, tab_id: `${st.panes[id].ws}:t1` });
+  const paneJson = (id) => ({ ...pane, cwd: st.workspaces[st.panes[id].ws]?.cwd ?? pane.cwd, pane_id: id, workspace_id: st.panes[id].ws, tab_id: `${st.panes[id].ws}:t1` });
   const agentJson = (id) => ({ ...agent, pane_id: id, workspace_id: st.panes[id].ws, agent_status: st.panes[id].agent });
   const id = rest[2];
   switch (key) {

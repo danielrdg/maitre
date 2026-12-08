@@ -1,4 +1,4 @@
-import './as-linux.js';
+import { CHILD_ENV } from './as-linux.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
@@ -141,6 +141,7 @@ function newcomer(): { dir: string; fake: FakeBin; env: NodeJS.ProcessEnv; run: 
   const home = join(dir, 'user');
   mkdirSync(home);
   const env: NodeJS.ProcessEnv = {
+    ...CHILD_ENV,
     HOME: home,
     MAITRE_HOME: join(dir, 'maitre'),
     XDG_CONFIG_HOME: join(home, '.config'),

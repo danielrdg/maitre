@@ -38,10 +38,8 @@ if (process.platform === 'darwin') env.TMPDIR = realpathSync(tmpdir());
 if (process.platform === 'win32') {
   env.TEMP = env.TMP = realpathSync.native(tmpdir());
   // The stand-in programs of the tests (test/fake-exe.ts).
-  env.MAITRE_TEST_SHIM = join(env.TEMP, 'maitre-test-shim.exe');
-  env.MAITRE_TEST_SH = join(env.ProgramFiles, 'Git', 'bin', 'sh.exe');
   const csc = join(env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-  const built = spawnSync(csc, ['/nologo', `/out:${env.MAITRE_TEST_SHIM}`, 'test\\fixtures\\win32-shim.cs'], { stdio: 'inherit' });
+  const built = spawnSync(csc, ['/nologo', '/out:dist\\win32-shim.exe', 'test\\fixtures\\win32-shim.cs'], { stdio: 'inherit' });
   if (built.status !== 0) console.error('could not build the stand-in launcher: tests that fake a program will fail');
 }
 // A hang on a new platform fails by name instead of running into the job's limit.

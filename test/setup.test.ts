@@ -1,4 +1,4 @@
-import { REAL_PLATFORM } from './as-linux.js';
+import { CHILD_ENV, REAL_PLATFORM } from './as-linux.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
@@ -89,7 +89,7 @@ function sandbox(opts: { db?: Db; xdg?: boolean; claude?: boolean; herdr?: boole
   fake('systemctl', FAKE_SYSTEMCTL, [join(logs, 'systemctl.log')]);
   for (const name of ['claude', 'herdr', 'git'] as const) if (opts[name] !== false) fake(name, FAKE_BIN, [logs, name]);
   const claudeConfig = join(root, 'claude-config');
-  const env: NodeJS.ProcessEnv = { HOME: home, MAITRE_HOME: mh, PATH: fakes, XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', LANG: 'C.UTF-8', CLAUDE_CONFIG_DIR: claudeConfig, DISABLE_AUTOUPDATER: '1' };
+  const env: NodeJS.ProcessEnv = { ...CHILD_ENV, HOME: home, MAITRE_HOME: mh, PATH: fakes, XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', LANG: 'C.UTF-8', CLAUDE_CONFIG_DIR: claudeConfig, DISABLE_AUTOUPDATER: '1' };
   if (opts.xdg !== false) {
     env.XDG_CONFIG_HOME = config;
     env.XDG_DATA_HOME = data;

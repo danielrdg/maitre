@@ -1,4 +1,4 @@
-import './as-linux.js';
+import { CHILD_ENV } from './as-linux.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
@@ -724,7 +724,7 @@ test('maitre serve notifies a block raised after it started, once, never one fro
   mkdirSync(home);
   const pids = join(fb.dir, 'pids');
   writeLines(home, 'old', blockedLines('old', 'toolu_old', 1000));
-  const env = { ...fb.env({ FAKE_NOTIFY_HANG: '1', FAKE_NOTIFY_PIDS: pids }), MAITRE_HOME: home, HOME: home, XDG_CONFIG_HOME: join(home, 'config') };
+  const env = { ...CHILD_ENV, ...fb.env({ FAKE_NOTIFY_HANG: '1', FAKE_NOTIFY_PIDS: pids }), MAITRE_HOME: home, HOME: home, XDG_CONFIG_HOME: join(home, 'config') };
   const serve = spawnChild(process.execPath, [MAITRE, 'serve', '--port', '0'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
   const exited = new Promise<number | null>((r) => serve.on('exit', (c) => r(c)));
   try {

@@ -1,5 +1,10 @@
 import { chmodSync, copyFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { findBinary } from '../src/open-app.js';
+
+// Not from the environment: the sandboxes clear and rebuild it. scripts/run-tests.mjs builds the launcher.
+const LAUNCHER = fileURLToPath(new URL('../win32-shim.exe', import.meta.url));
+const SH = 'C:\\Program Files\\Git\\bin\\sh.exe';
 
 // A stand-in program at `path`, written as a #! script (sh or node). On Windows it becomes <path>.exe (see
 // test/fixtures/win32-shim.cs): a node script and a plain `exec "program" args "$@"` runs that program directly, anything
@@ -18,11 +23,11 @@ export function writeExe(path: string, script: string): void {
   const direct = /^#!\/bin\/sh\nexec ["']([^"'\n]+)["'] ((?:(?:"[^"\n]*"|'[^'\n]*') )*)"\$@"\n$/.exec(script);
   if (direct) return shim(path, direct[1]!, direct[2]!.replaceAll("'", '"'));
   writeFileSync(path, script);
-  shim(path, process.env.MAITRE_TEST_SH!, `"${path}" `);
+  shim(path, SH, `"${path}" `);
 }
 
 function shim(path: string, program: string, args: string): void {
-  copyFileSync(process.env.MAITRE_TEST_SHIM!, `${path}.exe`);
+  copyFileSync(LAUNCHER, `${path}.exe`);
   writeFileSync(`${path}.shim`, `${program}\n${args}\n`);
 }
 

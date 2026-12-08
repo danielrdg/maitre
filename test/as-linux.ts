@@ -8,3 +8,6 @@ if (process.platform === 'darwin') {
   process.env.NODE_OPTIONS = `--import data:text/javascript,${encodeURIComponent(fake)}`;
   Object.defineProperty(process, 'platform', { value: 'linux' });
 }
+
+// For a sandbox that builds a child's environment from nothing.
+export const CHILD_ENV: NodeJS.ProcessEnv = process.env.NODE_OPTIONS === undefined || REAL_PLATFORM !== 'darwin' ? {} : { NODE_OPTIONS: process.env.NODE_OPTIONS };

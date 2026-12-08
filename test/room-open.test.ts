@@ -1184,3 +1184,35 @@ test("opening again a room whose tab still shows Claude's box (herdr lost it) is
   assert.ok(sb.state().workspaces.w1);
   assert.equal(herdrCalls('workspace', 'create').length, before);
 });
+
+test('room list with no herdr server starts none and shows the rooms as not running', async () => {
+  await openScratch();
+  const before = sb.calls().length;
+  process.env.FAKE_HERDR_FAIL_workspace_list = 'server_not_running';
+  assert.deepEqual((await listRoomRows(process.env, { queue: false })).map((r) => [r.room, r.herdr]), [['x', 'not running']]);
+  assert.deepEqual(sb.calls().slice(before), [['workspace', 'list']]);
+  process.env.FAKE_HERDR_FAIL_workspace_list = 'boom';
+  await assert.rejects(listRoomRows(), { code: 'boom' }, 'any other failure is not "no tabs"');
+});
+
+test("room close closes the record's own tab under another label: a bare shell in the room's directory only", async () => {
+  for (const [name, agent, moved, left] of [
+    ['bare', 'shell', false, []],
+    ['live', 'idle', false, ['w1']],
+    ['elsewhere', 'shell', true, ['w1']],
+  ] as const) {
+    sb.setState({ next: 1, workspaces: {}, panes: {} });
+    await openScratch(name);
+    const s = sb.state();
+    s.workspaces.w1!.label = 'renamed';
+    // The id handed to another tab after a restart: its directory is not the room's.
+    if (moved) s.workspaces.w1!.cwd = sb.home;
+    s.panes['w1:p1']!.agent = agent;
+    sb.setState(s);
+    // A listing stamps closedAt on a renamed room: the close must still find its tab.
+    await listRoomRows();
+    assert.equal(typeof readRoom(name)?.closedAt, 'number');
+    await closeRoom(name, process.env, { exitTimeoutMs: 200 });
+    assert.deepEqual(Object.keys(sb.state().workspaces), left, name);
+  }
+});

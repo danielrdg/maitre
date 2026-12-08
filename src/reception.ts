@@ -99,6 +99,10 @@ export function runReception(env: NodeJS.ProcessEnv = process.env): Promise<numb
 }
 
 export function attach(env: NodeJS.ProcessEnv = process.env): Promise<number> {
+  if (env.HERDR_ENV) {
+    console.log(`already inside herdr, not attaching; from outside it run: herdr --session ${herdrSession(env)}`);
+    return Promise.resolve(0);
+  }
   return runForeground('herdr', ['--session', herdrSession(env)], { env: cleanEnv(env) });
 }
 
@@ -191,7 +195,7 @@ async function sweepRooms(env: NodeJS.ProcessEnv, warnings: string[]): Promise<s
       if ((await probeRoom(rec, workspaces, env)) !== 'not running' || stillStarting(rec, workspaces, env)) continue;
       if ((await lostClaude(rec, env, workspaces)) !== undefined) continue;
       const hadTab = workspaces.some((w) => w.label === roomLabel(rec));
-      await closeRoomTabs(rec, workspaces);
+      await closeRoomTabs(rec, workspaces, env);
       if (hadTab || rec.closedAt === undefined) closed.push(rec.room);
       markNotRunning(rec, env);
     } catch (err) {
@@ -273,7 +277,8 @@ export async function startMaitre(
     result.created.push('reception');
   }
 
-  const running = await liveLounge(env);
+  // Asked twice: one slow answer must not replace a lounge that runs.
+  const running = (await liveLounge(env)) ?? (await liveLounge(env));
   if (running !== undefined) {
     await keepLiveLounge(running, tabs, workspaces, result);
     save();

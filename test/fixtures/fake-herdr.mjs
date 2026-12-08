@@ -3,7 +3,7 @@
 // FAKE_HERDR_AGENT_STATUS: the agent_status that `agent get` and `agent prompt` report (without FAKE_HERDR_STATE).
 // Per-subcommand overrides: FAKE_HERDR_REPLY_<cmd>_<sub> (the output), FAKE_HERDR_EXIT_<cmd>_<sub> (exit code).
 // Like herdr 0.8.2, a failure prints on stderr (FAKE_HERDR_ERRORS_ON_STDOUT=1 puts it on stdout).
-// `server` records its env to $FAKE_HERDR_LOG.serverenv and flips status to running (state file $FAKE_HERDR_LOG.running).
+// `server` writes a line to stderr, records its env and cwd to $FAKE_HERDR_LOG.serverenv/.servercwd and flips status to running (state file $FAKE_HERDR_LOG.running).
 // With $FAKE_HERDR_STATE set, workspaces, panes and agents live in that JSON file instead (see stateful()).
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -48,7 +48,9 @@ if (process.env[`FAKE_HERDR_HANG_${key}`] === '1') await new Promise(() => setIn
 if (rest.length === 0) process.exit(Number(process.env.FAKE_HERDR_ATTACH_EXIT ?? 0));
 
 if (rest[0] === 'server') {
+  process.stderr.write('fake-herdr server\n');
   if (log) {
+    writeFileSync(`${log}.servercwd`, process.cwd());
     writeFileSync(`${log}.serverenv`, JSON.stringify(process.env));
     writeFileSync(`${log}.running`, '1');
   }
@@ -260,7 +262,7 @@ function stateful(file) {
   const watched = process.env.FAKE_HERDR_FAIL_WHILE;
   if (watched && existsSync(watched)) return fail('called_while_locked', `fake-herdr: called while ${watched} exists`);
   const wsJson = (id) => ({ ...ws, workspace_id: id, label: st.workspaces[id].label });
-  const paneJson = (id) => ({ ...pane, pane_id: id, workspace_id: st.panes[id].ws, tab_id: `${st.panes[id].ws}:t1` });
+  const paneJson = (id) => ({ ...pane, cwd: st.workspaces[st.panes[id].ws]?.cwd ?? pane.cwd, pane_id: id, workspace_id: st.panes[id].ws, tab_id: `${st.panes[id].ws}:t1` });
   const agentJson = (id) => ({ ...agent, pane_id: id, workspace_id: st.panes[id].ws, agent_status: st.panes[id].agent });
   const id = rest[2];
   switch (key) {

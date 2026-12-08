@@ -15,7 +15,8 @@
     "build": "tsc -p .",
     "test": "npm run build && node scripts/run-tests.mjs",
     "demo": "node bin/maitre lounge --demo",
-    "assets": "npm run build && node scripts/capture-assets.mjs"
+    "assets": "npm run build && node scripts/capture-assets.mjs",
+    "promo": "npm run build && node scripts/promo-video.mjs"
   },
   "devDependencies": {
     "@types/node": "^20",

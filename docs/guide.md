@@ -435,6 +435,21 @@ The lounge is the point. It is pixel art drawn entirely by code: no sprite sheet
 
 The interface stays out of the way. The stage fills the window; one corner holds **Sound** and **Names** buttons and a **?** that opens the model color legend, the other the view switcher (**building**, **floor**, **lobby + terrace**) and the lift panel. The **demo** menu shows up only with `--demo`. The lounge also speaks Portuguese: `--lang pt-BR`.
 
+## The promotional video
+
+`npm run promo` renders a 46-second square video (1080x1080, 60 fps, H.264 with AAC audio) from the lounge's own scenes, music and sound effects. The captions are in Portuguese and every room in it is made up. It needs Chrome or Chromium (`CHROME_PATH` overrides the lookup) and ffmpeg, takes a few minutes, and writes `dist/promo/maitre-promo.mp4`.
+
+```bash
+npm run promo
+npm run promo -- --merged <N> --days <N> --out ~/maitre-promo.mp4
+```
+
+- `--merged N` adds a numbers card to the closing, and `--days N` adds the period to it. Pass figures you can back up: without `--merged` there is no card.
+- `--smoke-line "text"` replaces the caption of the smoking terrace.
+- `--out file.mp4` changes where the video is written.
+
+All random sources are seeded, so two renders on one machine produce the same file.
+
 ## Configuration
 
 **Today** the settings are the CLI flags in [Run the demo lounge](#run-the-demo-lounge-works-today), a few environment variables and one config file:

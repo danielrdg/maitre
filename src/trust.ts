@@ -1,7 +1,7 @@
 import { realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { agentInfo, readPane, sendKeys } from './herdr.js';
 import { maitreHome } from './paths.js';
+import { backendFor, type RoomBackend, type RoomHandle } from './room-backend.js';
 
 // no-agent: no Claude in the pane at the deadline (never started, or exited); unresolved: an agent
 // is there, but neither the dialog went away nor SessionStart was seen in time; needs-you: the
@@ -45,41 +45,44 @@ export function trustScope(dir: string, env: NodeJS.ProcessEnv = process.env): T
 // `started` says whether this launch's SessionStart hook has run: it fires only once trust has
 // passed or was never needed.
 export async function handleTrust(
-  paneId: string,
+  // A string is a herdr pane id.
+  target: string | RoomHandle,
   dir: string,
-  opts: { timeoutMs?: number; pollMs?: number; env?: NodeJS.ProcessEnv; started?: () => boolean } = {},
+  opts: { timeoutMs?: number; pollMs?: number; env?: NodeJS.ProcessEnv; started?: () => boolean; backend?: RoomBackend } = {},
 ): Promise<TrustResult> {
   const scope = trustScope(dir, opts.env);
   if (scope === 'outside') return 'not-shown';
   const timeoutMs = opts.timeoutMs ?? 30_000;
   const pollMs = opts.pollMs ?? 500;
   const deadline = Date.now() + timeoutMs;
+  const backend = opts.backend ?? backendFor({});
+  const pane = typeof target === 'string' ? { session: backend.instance(opts.env ?? process.env), workspaceId: '', paneId: target } : target;
   let sent = false;
   let checkedAfterSend = false;
   let seenAgent = false;
   let missing = 0;
   for (;;) {
-    const info = await agentInfo(paneId);
-    if (info.status === 'gone') return 'no-agent';
-    const hasAgent = info.agent !== undefined || info.status !== 'unknown';
+    const live = await backend.alive(pane);
+    if (live === 'gone') return 'no-agent';
+    const hasAgent = live !== 'not running';
     // An agent missing twice in a row before anything was answered has exited; once may be herdr catching up.
     missing = seenAgent && !hasAgent ? missing + 1 : 0;
     if (!sent && missing >= 2) return 'no-agent';
     seenAgent ||= hasAgent;
     if (sent) {
-      const screen = await readPane(paneId);
-      if (!trustDialogShown(screen) && info.status !== 'unknown') return 'accepted';
+      const screen = await backend.read(pane);
+      if (!trustDialogShown(screen) && (live === 'idle' || live === 'working' || live === 'blocked')) return 'accepted';
       checkedAfterSend = true;
-    } else if (info.status === 'working') {
+    } else if (live === 'working') {
       // The dialog only comes before the first turn, so a later prompt is never answered here.
       return 'not-shown';
     } else if (opts.started?.() === true) {
       return 'not-shown';
-    } else if (info.status === 'blocked') {
-      const screen = await readPane(paneId);
+    } else if (live === 'blocked') {
+      const screen = await backend.read(pane);
       if (trustDialogShown(screen)) {
         if (scope === 'ask') return 'needs-you';
-        await sendKeys(paneId, 'down', 'enter');
+        await backend.keys(pane, 'down', 'enter');
         sent = true;
       }
     }

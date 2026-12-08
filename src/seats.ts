@@ -2,7 +2,7 @@ import { isQuiet, roomActivity, type RoomActivity } from './activity.js';
 import { ownsClosing, releaseClosing, takeClosing } from './closing.js';
 import { settings } from './config.js';
 import { warnOnce } from './floors.js';
-import { ensureServer } from './herdr.js';
+import { backendFor } from './room-backend.js';
 import { message } from './pending.js';
 import { roomPr, type PrState } from './pr-state.js';
 import { isOpening } from './queue.js';
@@ -35,7 +35,7 @@ const withoutSeat = ({ seat: _s, ...r }: RoomRecord): RoomRecord => r;
 // or a draft in its input box (closeRoomTab checks it again right before /exit).
 export async function parkBlocker(rec: RoomRecord, activity: RoomActivity): Promise<string | undefined> {
   if (activity.session === undefined) return 'no session id';
-  return unsentInput(rec.herdr!.paneId);
+  return unsentInput(rec);
 }
 
 export async function parkRoom(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env, deps: ParkDeps = {}): Promise<'parked' | 'skip'> {
@@ -69,7 +69,7 @@ export async function park(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env
     const current = readRoom(room, env);
     if (current === undefined || current.closedBy !== undefined || !sameRoom(current, rec)) return skip('the room changed');
     target = current;
-    await ensureServer(env);
+    await backendFor(current).ready(env);
     const live = await probeRoom(current, undefined, env);
     // A seat on a room whose Claude runs was left by a park that died half-way: it is written again.
     if (current.seat !== undefined && live === 'not running') return skip('already parked');

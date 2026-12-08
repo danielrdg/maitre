@@ -4,6 +4,7 @@ import { readJson, writeJsonAtomic } from './config.js';
 import { withFileLock } from './file-lock.js';
 import { roomDir, roomsRoot } from './paths.js';
 import type { PrState } from './pr-state.js';
+import type { HerdrHandle, TerminalHandle, TmuxHandle } from './room-backend.js';
 
 export interface Tally {
   parks: number;
@@ -32,7 +33,10 @@ export interface RoomRecord {
   branch?: string;
   model: string;
   taskType: string;
-  herdr?: { session: string; workspaceId: string; paneId: string };
+  // Where the room runs: at most one of the three (backendFor). None of them reads as herdr.
+  herdr?: HerdrHandle;
+  tmux?: TmuxHandle;
+  terminal?: TerminalHandle;
   createdAt: number;
   closedAt?: number;
   closedFinalAt?: number;
@@ -106,7 +110,7 @@ export function listRooms(env: NodeJS.ProcessEnv = process.env): RoomRecord[] {
 
 // The record still names the same opening of the room: a reopen writes a new createdAt and tab.
 export function sameRoom(a: RoomRecord | undefined, b: RoomRecord): a is RoomRecord {
-  return a !== undefined && a.createdAt === b.createdAt && a.herdr?.workspaceId === b.herdr?.workspaceId;
+  return a !== undefined && a.createdAt === b.createdAt && a.herdr?.workspaceId === b.herdr?.workspaceId && a.tmux?.windowId === b.tmux?.windowId && a.terminal?.run === b.terminal?.run;
 }
 
 // Read-modify-write against the record on disk, so a close or reopen in between is never overwritten.

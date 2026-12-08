@@ -8,7 +8,7 @@ import { tryFileLock } from './file-lock.js';
 import { maitreHome, roomDir, roomSlug } from './paths.js';
 import { NO_PROJECTS, readIndex, type Project } from './projects.js';
 import { BRIEF_HEADER, deliverToRoom, describeDelivery, describeOpen, isRecord, listRoomRows, MaybeTyped, openRoom, probeRoom, type Delivered } from './room-open.js';
-import { ensureServer } from './herdr.js';
+import { backendFor } from './room-backend.js';
 import { uiLang } from './open-app.js';
 import { admit, appendToQueued, queuedEntry, queuedRooms, readFailed, readQueue, RoomOpening, runningHead, type QueueEntry } from './doorman.js';
 import { liveLounge } from './lounge-file.js';
@@ -545,7 +545,7 @@ async function openOutsideQueue(room: string, env: NodeJS.ProcessEnv): Promise<b
   const rec = readRoom(room, env);
   if (typeof rec !== 'object' || rec === null || !isRecord(rec) || rec.closedBy !== undefined) return false;
   try {
-    await ensureServer(env);
+    await backendFor(rec).ready(env);
     return (await probeRoom(rec, undefined, env)) !== 'not running';
   } catch {
     return false;
@@ -575,7 +575,7 @@ async function deliverOrSay(room: string, text: string, env: NodeJS.ProcessEnv, 
 async function wakeable(room: string, env: NodeJS.ProcessEnv): Promise<boolean> {
   const rec = readRoom(room, env);
   if (rec === undefined || parkedState(rec, env) === undefined) return false;
-  await ensureServer(env);
+  await backendFor(rec).ready(env);
   return (await probeRoom(rec, undefined, env)) === 'not running';
 }
 

@@ -2,7 +2,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { isClosing } from './closing.js';
 import { ANSWERED_EVENT, type HookLine } from './events.js';
-import { agentInfo, readPane, sendKeys, sendText } from './herdr.js';
+import { backendFor, handleOf, type RoomBackend, type RoomHandle } from './room-backend.js';
 import { roomSlug, sleep } from './paths.js';
 import { shownText } from './pending.js';
 import { freeTextField, promptShown, readPrompt, sameOptions, showsOption, type Prompt, type ShownOption } from './prompt-screen.js';
@@ -221,17 +221,22 @@ function sameQuestion(p: { question: string; options: ShownOption[] } | undefine
   return bare(p.question) === bare(q.question) && sameOptions(p.options, q.options);
 }
 
-async function readScreen(paneId: string): Promise<string | undefined> {
+interface Pane {
+  backend: RoomBackend;
+  handle: RoomHandle;
+}
+
+async function readScreen({ backend, handle }: Pane): Promise<string | undefined> {
   try {
-    return await readPane(paneId, undefined, { ansi: true });
+    return await backend.read(handle, { ansi: true });
   } catch {
     return undefined;
   }
 }
 
-async function stillBlocked(paneId: string): Promise<boolean> {
+async function stillBlocked({ backend, handle }: Pane): Promise<boolean> {
   try {
-    return (await agentInfo(paneId)).status === 'blocked';
+    return (await backend.alive(handle)) === 'blocked';
   } catch {
     return false;
   }
@@ -249,7 +254,7 @@ async function until(ms: number, every: number, check: () => Promise<boolean>): 
 interface Ctx {
   room: string;
   env: NodeJS.ProcessEnv;
-  paneId: string;
+  pane: Pane;
   id: string;
   block: Block;
   pollMs: number;
@@ -294,9 +299,9 @@ const failed = (p: Progress): string => (p.typed ? TYPED_NOT_SENT : p.sent ? MAY
 
 async function answerLocked(room: string, answer: Answer, env: NodeJS.ProcessEnv, deps: AnswerDeps, progress: Progress): Promise<AnswerResult> {
   const raw: unknown = readRoom(room, env);
-  if (typeof raw !== 'object' || raw === null || !isRecord(raw as RoomRecord) || (raw as RoomRecord).herdr === undefined) return refuse(`no running room named ${room}`);
+  if (typeof raw !== 'object' || raw === null || !isRecord(raw as RoomRecord) || handleOf(raw as RoomRecord) === undefined) return refuse(`no running room named ${room}`);
   const rec = raw as RoomRecord;
-  const paneId = rec.herdr!.paneId;
+  const pane: Pane = { backend: backendFor(rec), handle: handleOf(rec)! };
   if (isClosing(room, env)) return refuse(`${room} is closing`);
   const id = answer.toolUseId;
   const block = blockNow(room, env);
@@ -306,9 +311,9 @@ async function answerLocked(room: string, answer: Answer, env: NodeJS.ProcessEnv
   const p = plan(block, answer);
   if (typeof p === 'string') return refuse(p);
   if ((await probeRoom(rec, undefined, env)) !== 'blocked') return refuse(NO_MATCH);
-  const prompt = readPrompt(await readPane(paneId, undefined, { ansi: true }));
+  const prompt = readPrompt(await pane.backend.read(pane.handle, { ansi: true }));
   if (!sameAsBlock(prompt, block, rec, p)) return refuse(NO_MATCH);
-  const c: Ctx = { room, env, paneId, id, block, pollMs: deps.pollMs ?? ANSWER_POLL_MS, stepMs: deps.stepMs ?? STEP_MS };
+  const c: Ctx = { room, env, pane, id, block, pollMs: deps.pollMs ?? ANSWER_POLL_MS, stepMs: deps.stepMs ?? STEP_MS };
   // Again right before the key: a hook line or a close since the reads above wins.
   if (!stillOurs(c)) return refuse(openRequests(readEventsTail(room, env)) > 1 ? SEVERAL : NO_MATCH);
 
@@ -334,7 +339,7 @@ async function send(c: Ctx, prompt: Prompt, p: Plan, progress: Progress): Promis
   const key = async (...keys: string[]) => {
     progress.sent = true;
     progress.typed = false;
-    await sendKeys(c.paneId, ...keys);
+    await c.pane.backend.keys(c.pane.handle, ...keys);
   };
   if (p.kind === 'permission') {
     if (prompt.kind !== 'permission') return false;
@@ -353,14 +358,14 @@ async function send(c: Ctx, prompt: Prompt, p: Plan, progress: Progress): Promis
   await key(prompt.typeDigit!);
   // The same question in the field's box, focused and holding `want`, and still the block's alone, while blocked.
   const field = async (want: (typed: string) => boolean) => {
-    const s = await readScreen(c.paneId);
+    const s = await readScreen(c.pane);
     const f = s === undefined ? undefined : freeTextField(s);
     return f !== undefined && f.focused && want(f.typed) && sameQuestion(f, c.block);
   };
-  const ready = async (want: (typed: string) => boolean) => (await until(c.stepMs, c.pollMs, () => field(want))) && stillOurs(c) && (await stillBlocked(c.paneId)) && (await field(want));
+  const ready = async (want: (typed: string) => boolean) => (await until(c.stepMs, c.pollMs, () => field(want))) && stillOurs(c) && (await stillBlocked(c.pane)) && (await field(want));
   if (!(await ready((t) => t === ''))) return false;
   try {
-    await sendText(c.paneId, text);
+    await c.pane.backend.text(c.pane.handle, text);
   } finally {
     // herdr may have typed it before failing.
     progress.typed = true;
@@ -377,12 +382,12 @@ async function confirmed(c: Ctx, file: string, offset: number, approving: boolea
     if (linesSince(file, offset).some((l) => (l.event === 'PostToolUse' || l.event === 'PostToolUseFailure') && l.tool_use_id === c.id)) return true;
     let status: string;
     try {
-      status = (await agentInfo(c.paneId)).status;
+      status = await c.pane.backend.alive(c.pane.handle);
     } catch {
       return false;
     }
     if (status !== 'working' && (approving || status !== 'idle')) return false;
-    const s = await readScreen(c.paneId);
+    const s = await readScreen(c.pane);
     return s !== undefined && !promptShown(s);
   });
 }

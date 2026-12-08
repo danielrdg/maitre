@@ -3,7 +3,7 @@ import { isClosing } from './closing.js';
 import { bootId, countsAsActivity, type HookLine } from './events.js';
 import { DEFAULTS, loadConfig, passSettings } from './config.js';
 import { SCRATCH, openFloors, warnOnce, type Floor, type Warn } from './floors.js';
-import { herdrSession } from './herdr.js';
+import { foreign } from './room-backend.js';
 import type { LoungeAuth, TicketStore } from './lounge-server.js';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -185,7 +185,11 @@ export class LiveRooms {
     const seat: unknown = rec.seat;
     if (typeof seat === 'object' && seat !== null && isSessionId((seat as { session?: unknown }).session)) return true;
     if (!isSessionId(state.session)) return false;
-    if (rec.herdr !== undefined && rec.herdr.session !== herdrSession(this.env)) return false;
+    try {
+      if (foreign(rec, this.env)) return false;
+    } catch {
+      return false;
+    }
     return !isClosing(state.room, this.env);
   }
 

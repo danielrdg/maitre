@@ -7,7 +7,6 @@ import { settings } from './config.js';
 import { cleanEnv } from './env.js';
 import { tryFileLock } from './file-lock.js';
 import { warnOnce } from './floors.js';
-import { ensureServer, herdrSession, listWorkspaces, type Workspaces } from './herdr.js';
 import { writeMinutes } from './minutes.js';
 import { appendOutcomeLine, buildCloseLine, countBlocks, finalClose, type CloseFacts, type CloseHow } from './outcomes.js';
 import { maitreHome, roomDir, roomSlug, roomsRoot } from './paths.js';
@@ -16,6 +15,7 @@ import { roomPr, type PrState } from './pr-state.js';
 import { isOpening, removeQueued } from './queue.js';
 import { readIndex } from './projects.js';
 import { checkInput, CloseStopped, closeRoomTab, isRecord, lostClaude, markRunning, probeRoom, unsentInput, type RoomLiveness } from './room-open.js';
+import { backendFor, foreign, windowOf, windowsFor, type Windows } from './room-backend.js';
 import { listRooms, patchRoom, readRoom, sameRoom, type RoomRecord } from './rooms.js';
 import { park, parkBlocker, whyPark, type ParkDeps } from './seats.js';
 import { stillStarting } from './wake.js';
@@ -392,7 +392,9 @@ interface Tick {
   idleMs: number;
   releaseMs: number;
   dryRun: boolean;
-  workspaces: Workspaces;
+  windows: Windows;
+  // The tick's records: whose backends a new list asks.
+  recs: RoomRecord[];
   close: CloseDeps;
   park: ParkDeps;
   hooks: Hooks;
@@ -455,7 +457,7 @@ async function closeIfClean(s: Seen, t: Tick, why: string, opts: { waitDead: boo
     const pending = await checkPending(rec, activity, env, { running, fetch: !dryRun });
     // `/exit` would be typed after a draft the user left in the room's input; a tab herdr lost its Claude in
     // may still hold one.
-    const unsent = running ? await unsentInput(rec.herdr!.paneId) : await lostClaude(rec, env, t.workspaces);
+    const unsent = running ? await unsentInput(rec) : await lostClaude(rec, env, t.windows);
     const reasons = unsent !== undefined ? [...pending.reasons, unsent] : pending.reasons;
     if (!running && !dryRun) rec = notePending(rec, reasons, t);
     if (reasons.length > 0) {
@@ -468,7 +470,7 @@ async function closeIfClean(s: Seen, t: Tick, why: string, opts: { waitDead: boo
   } else {
     gone(rec, env);
     if (running) throw new Error(`room ${room}: ${rec.dir} does not exist`);
-    const lost = await lostClaude(rec, env, t.workspaces);
+    const lost = await lostClaude(rec, env, t.windows);
     if (lost !== undefined) return out('skip', [...notes, lost]);
     // A close that died half-way is past the point of no return; anything else waits like a live room.
     if (marker === undefined && opts.waitDead && !deadLongEnough(rec, activity, t)) return out('skip', [...notes, 'not idle yet']);
@@ -499,7 +501,7 @@ async function prEnded(s: Seen, pr: PrState, t: Tick): Promise<JanitorDecision |
   if (pr.state === 'MERGED' && pr.dance !== undefined && t.now < pr.dance.until) return out('skip', [...notes, 'dancing']);
   if (running && (live !== 'idle' || !restsAfterPr(activity) || activity.othersBusy === true)) return out('skip', [...notes, 'not idle']);
   // A wake's tab still starting is not running for herdr, and may show no input box yet.
-  if (!running && stillStarting(rec, t.workspaces, t.env)) return out('skip', [...notes, 'still starting']);
+  if (!running && stillStarting(rec, t.windows, t.env)) return out('skip', [...notes, 'still starting']);
   const label = pr.state === 'MERGED' ? 'PR merged' : 'PR closed without merge';
   const cause = pr.state === 'MERGED' ? 'merged' : 'pr-closed';
   return closeIfClean(s, t, `${label}: ${pr.url}`, { waitDead: pr.state !== 'MERGED' && rec.seat === undefined, minutes: `${label}: ${pr.url}`, cause });
@@ -520,12 +522,12 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
   if (isOpening(room, env)) return out('skip', ['being opened']);
 
   // Another session's tabs are invisible from here: that is not the same as the room being dead.
-  if (rec.herdr !== undefined && rec.herdr.session !== herdrSession(env)) return out('skip', ['could not check: the room belongs to another herdr session']);
+  if (foreign(rec, env)) return out('skip', ['could not check: the room belongs to another herdr session']);
   let live: RoomLiveness;
   try {
     // A record that changed since the tick's list (a wake that ended meanwhile) may name a tab newer than the tabs listed.
-    if (rec.herdr?.workspaceId !== listed.herdr?.workspaceId) t.workspaces = await listWorkspaces();
-    live = await probeRoom(rec, t.workspaces, env);
+    if (windowOf(rec) !== windowOf(listed)) t.windows = await windowsFor([...t.recs, rec], (backend) => backend.list());
+    live = await probeRoom(rec, t.windows, env);
   } catch (err) {
     return out('skip', [`could not check: herdr: ${message(err)}`]);
   }
@@ -557,7 +559,7 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
     notes.push('couch cleared: the room is active again');
   }
   // A wake left its tab still starting: not running for herdr, but no dead room's closedAt (it would show parked).
-  if (!running && !dryRun && !stillStarting(rec, t.workspaces, env)) rec = patchRoom(rec, (r) => (r.closedAt !== undefined ? r : { ...r, closedAt: Date.now() }), env);
+  if (!running && !dryRun && !stillStarting(rec, t.windows, env)) rec = patchRoom(rec, (r) => (r.closedAt !== undefined ? r : { ...r, closedAt: Date.now() }), env);
   if (running && !dryRun) rec = markRunning(rec, env);
   const why = running ? whyPark(rec, activity, pr) : undefined;
   const parkWhy = why !== undefined && isQuiet(activity, live, now, t.releaseMs) ? why : undefined;
@@ -643,10 +645,12 @@ async function tick(env: NodeJS.ProcessEnv, deps: TickDeps, hooks: Hooks): Promi
   const recs = listRooms(env).filter((r) => isRecord(r) && r.closedBy === undefined);
   if (recs.length === 0) return [];
   let herdrError: string | undefined;
-  let workspaces: Workspaces = [];
+  let windows: Windows = [];
   try {
-    await ensureServer(env);
-    workspaces = await listWorkspaces();
+    windows = await windowsFor(recs, async (backend) => {
+      await backend.ready(env);
+      return backend.list();
+    });
   } catch (err) {
     herdrError = `could not check: herdr: ${message(err)}`;
   }
@@ -658,7 +662,7 @@ async function tick(env: NodeJS.ProcessEnv, deps: TickDeps, hooks: Hooks): Promi
   } catch (err) {
     tickError = `could not read the settings: ${message(err)}`;
   }
-  const t: Tick = { env, now: clock(), idleMs, releaseMs, dryRun, workspaces, close: deps.close ?? {}, park: { releaseMs, now: clock, ...deps.park }, hooks };
+  const t: Tick = { env, now: clock(), idleMs, releaseMs, dryRun, windows, recs, close: deps.close ?? {}, park: { releaseMs, now: clock, ...deps.park }, hooks };
   const decisions: JanitorDecision[] = [];
   for (const rec of recs) {
     if (deps.stopped?.() === true) break;

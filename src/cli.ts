@@ -30,6 +30,7 @@ import { interactive, sessionRoutes } from './session-routes.js';
 import { LiveSessions } from './sessions.js';
 import { warnOnce } from './floors.js';
 import { wakeRoom } from './wake.js';
+import { wakeAllDead } from './doorman.js';
 import { describeRoute, dispatchRoute, isRequestId, routeRequests } from './router.js';
 import { loadTable } from './routing-table.js';
 import { PR_URL, repoOf, runVerify, type VerifyResult } from './verify.js';
@@ -63,6 +64,7 @@ export type CliArgs =
   | { cmd: 'room-list' }
   | { cmd: 'room-close'; room: string }
   | { cmd: 'room-wake'; room: string }
+  | { cmd: 'room-wake-dead' }
   | { cmd: 'janitor'; dryRun: boolean }
   | { cmd: 'stats'; days: number }
   | { cmd: 'correct'; project: string; days: number; max: number; dryRun: boolean }
@@ -177,7 +179,8 @@ function parseRoom(argv: string[]): CliArgs {
   }
   if (sub === 'list') return rest.length === 0 ? { cmd: 'room-list' } : usage('usage: maitre room list');
   if (sub === 'close') return rest.length === 1 && isName(rest[0]) ? { cmd: 'room-close', room: rest[0] } : usage('usage: maitre room close <room>');
-  if (sub === 'wake') return rest.length === 1 && isName(rest[0]) ? { cmd: 'room-wake', room: rest[0] } : usage('usage: maitre room wake <room>');
+  if (sub === 'wake' && rest.length === 1 && rest[0] === '--all-dead') return { cmd: 'room-wake-dead' };
+  if (sub === 'wake') return rest.length === 1 && isName(rest[0]) ? { cmd: 'room-wake', room: rest[0] } : usage('usage: maitre room wake <room> | --all-dead');
   return usage(ROOM_USAGE);
 }
 
@@ -376,6 +379,7 @@ Usage:
   maitre room list
   maitre room close <room>
   maitre room wake <room>
+  maitre room wake --all-dead
   maitre room run <name> [--run <id>] [--brief-file <path>] [-- <claude args>]
   maitre status <working|waiting|blocked> "<text>" [--option <o>]...
   maitre index [--root <dir>]...
@@ -404,7 +408,7 @@ Commands:
   room send     Send a message to a running room without waiting for its turn (exit 3 not confirmed, may sit typed in its input; 4 busy room took it, not confirmed)
   room list     List rooms with their herdr status and lounge state
   room close    Write a room's minutes, exit it and close its tab (its directory is kept)
-  room wake     Bring back a parked room (or one whose Claude died) by resuming its session in a new tab
+  room wake     Bring back a parked room (or one whose Claude died) by resuming its session in a new tab (--all-dead: every room that died without being closed, one at a time while memory allows)
   room run      Start Claude Code in a named room the lounge can see
   index         Scan roots for git repos and write the project index
   projects      List indexed projects
@@ -470,7 +474,7 @@ async function openDoor(cmd: 'open' | 'prompt', env: NodeJS.ProcessEnv = process
   return 1;
 }
 
-async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-send' | 'room-list' | 'room-close' | 'room-wake' }>): Promise<void> {
+async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-send' | 'room-list' | 'room-close' | 'room-wake' | 'room-wake-dead' }>): Promise<void> {
   if (args.cmd === 'room-open') {
     let brief = args.brief;
     if (brief === undefined) {
@@ -504,6 +508,8 @@ async function roomCommand(args: Extract<CliArgs, { cmd: 'room-open' | 'room-sen
     // A script (or a room sending to another) must not take a request that may sit unsent for delivered.
     if (sent.result === 'unsent') process.exitCode = 3;
     if (sent.result === 'unconfirmed') process.exitCode = 4;
+  } else if (args.cmd === 'room-wake-dead') {
+    if (!(await wakeAllDead(process.env))) process.exitCode = 1;
   } else if (args.cmd === 'room-wake') {
     for (const line of (await wakeRoom(args.room)).lines) console.log(line);
   } else if (args.cmd === 'room-list') {
@@ -707,7 +713,7 @@ export async function main(argv: string[]): Promise<void> {
     return;
   }
   if (args.cmd === 'pass-status') {
-    for (const line of formatStatus(listJobs(process.env))) console.log(line);
+    for (const line of formatStatus(listJobs(process.env), process.env)) console.log(line);
     try {
       const cfg = loadConfig(process.env);
       const { verifiers } = settings(process.env);
@@ -726,7 +732,7 @@ export async function main(argv: string[]): Promise<void> {
   if (args.cmd === 'pass-hold' || args.cmd === 'pass-release') {
     try {
       const j = args.cmd === 'pass-hold' ? holdJob(args.url, process.env) : releaseJob(args.url, process.env);
-      for (const line of formatStatus([j])) console.log(line);
+      for (const line of formatStatus([j], process.env)) console.log(line);
     } catch (err) {
       console.error(`maitre: ${(err as Error).message}`);
       process.exitCode = 1;
@@ -753,7 +759,7 @@ export async function main(argv: string[]): Promise<void> {
     process.exitCode = runStatus(args.status, args.text, args.options);
     return;
   }
-  if (args.cmd === 'room-open' || args.cmd === 'room-send' || args.cmd === 'room-list' || args.cmd === 'room-close' || args.cmd === 'room-wake') {
+  if (args.cmd === 'room-open' || args.cmd === 'room-send' || args.cmd === 'room-list' || args.cmd === 'room-close' || args.cmd === 'room-wake' || args.cmd === 'room-wake-dead') {
     try {
       await roomCommand(args);
     } catch (err) {

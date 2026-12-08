@@ -204,6 +204,7 @@ test('fresh install writes every file with the marker, the unit runs an absolute
     'Restart=on-failure',
     'RestartSec=2',
     'KillMode=process',
+    'OOMPolicy=continue',
     `Environment=PATH=${b.fakes}`,
     `Environment=MAITRE_HOME=${b.mh}`,
     'After=graphical-session.target',

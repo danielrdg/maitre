@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from '../src/cli.js';
@@ -482,6 +482,42 @@ test('a job left verifying with no live run (the lounge restarted) is queued aga
     await t1.stop();
     await t2.stop();
     assert.ok(w.runs.every((r) => r.signal.aborted), 'stop cancels the running verifiers');
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('an orphaned verifying job (no verifier process) is shown as such and release queues it with its round kept', () => {
+  const w = world();
+  try {
+    const job: Job = { url: URL1, project: 'app', repo: 'acme/app', number: 7, headSha: SHA1, state: 'verifying', round: 1, onHold: false, verdicts: [], updatedAt: 1 };
+    writeJob(job, w.env);
+    assert.match(formatStatus([job], w.env)[0]!, /verifying round 1 aaaaaaa no verifier process/);
+    const dir = join(w.home, 'state', 'pass', 'runs', 'app', `7-${SHA1.slice(0, 7)}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, '.pid'), JSON.stringify({ pid: process.pid }));
+    assert.match(formatStatus([job], w.env)[0]!, new RegExp(`verifier running \\(pid ${process.pid}\\)$`));
+    assert.equal(releaseJob(URL1, w.env).state, 'verifying', 'a live verifier is left alone');
+    rmSync(dir, { recursive: true });
+    const after = releaseJob(URL1, w.env);
+    assert.equal(after.state, 'queued');
+    assert.equal(after.round, 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('pass status says a passed job waits at the gate, since when and on what', async () => {
+  const w = world();
+  try {
+    w.setGate({ ok: false, failures: [{ fact: 'draft', reason: 'draft', hard: false }] });
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    w.runs[0]!.resolve('PASS');
+    await t.settled();
+    await t.tick(w.env);
+    const j = w.job();
+    assert.match(formatStatus([j], w.env, j.gateWaitSince! + 5 * 60_000)[0]!, /PASS, at the gate for 5 min: draft: draft$/);
   } finally {
     w.cleanup();
   }

@@ -1,9 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
-import { closeSync, mkdirSync, openSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { cleanEnv } from './env.js';
 import { maitreHome } from './paths.js';
+import { scopePrefix } from './scope.js';
 import { unsafeLine } from './text.js';
 
 export type PaneStatus = 'working' | 'blocked' | 'idle' | 'unknown' | 'gone';
@@ -134,8 +135,12 @@ export async function ensureServer(env: NodeJS.ProcessEnv = process.env): Promis
   const log = openSync(join(maitreHome(env), 'herdr-server.log'), 'a', 0o600);
   try {
     await new Promise<void>((resolve, reject) => {
+      // Without herdr on PATH the plain spawn fails with ENOENT, which says how to install it.
+      const found = (env.PATH ?? '').split(delimiter).some((d) => existsSync(join(d, 'herdr')));
+      // Its own scope: a kill of the lounge's service must not take the server and every room with it.
+      const [cmd, ...args] = [...((found && scopePrefix(`maitre-herdr-${herdrSession(env)}-${Date.now()}`, ['ManagedOOMPreference=avoid', 'OOMPolicy=continue'], env)) || []), 'herdr', ...argv];
       // The home directory: the caller's own may be a worktree that is removed while the server lives.
-      const child = spawn('herdr', argv, { cwd: env.HOME || homedir(), detached: true, stdio: ['ignore', 'ignore', log], env: cleanEnv(env) });
+      const child = spawn(cmd!, args, { cwd: env.HOME || homedir(), detached: true, stdio: ['ignore', 'ignore', log], env: cleanEnv(env) });
       child.once('error', (e: NodeJS.ErrnoException) => reject(e.code === 'ENOENT' ? execFailed(['server'], argv, e) : new HerdrError('exec_failed', `herdr server: ${e.message}`, argv)));
       child.once('spawn', () => {
         child.unref();

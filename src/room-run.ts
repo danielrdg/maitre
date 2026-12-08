@@ -70,9 +70,10 @@ export function runForeground(
 }
 
 // The room's exit line, however its run ended (a wake waiting on it reads `run` to know it is its own).
-export function recordRoomExit(name: string, env: NodeJS.ProcessEnv, run?: string): void {
+// `code` is kept when it is not 0: such a room died, and `room wake --all-dead` brings it back.
+export function recordRoomExit(name: string, env: NodeJS.ProcessEnv, run?: string, code?: number): void {
   try {
-    appendRoomLine(roomSlug(name), 'MaitreExit', run !== undefined ? { run } : {}, { ...env, MAITRE_HOME: maitreHome(env) });
+    appendRoomLine(roomSlug(name), 'MaitreExit', { ...(run !== undefined ? { run } : {}), ...(code ? { code } : {}) }, { ...env, MAITRE_HOME: maitreHome(env) });
   } catch (err) {
     console.error(`maitre: could not record the room exit: ${(err as Error).message}`);
   }
@@ -92,6 +93,6 @@ export async function runRoom(name: string, extra: string[], env: NodeJS.Process
     console.error(`maitre: could not record the room start: ${(err as Error).message}`);
   }
   const code = await runForeground(command.cmd, command.args, { env: command.env, notFound: agent.notFoundMessage });
-  recordRoomExit(name, env, run);
+  recordRoomExit(name, env, run, code);
   return code;
 }

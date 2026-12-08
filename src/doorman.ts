@@ -2,6 +2,7 @@ import { isActive, roomActivity } from './activity.js';
 import { settings } from './config.js';
 import { ensureServer, listWorkspaces } from './herdr.js';
 import { logDecision } from './janitor.js';
+import { memoryHold } from './memory.js';
 import { roomSlug } from './paths.js';
 import { roomPr } from './pr-state.js';
 import {
@@ -19,7 +20,8 @@ import {
   type Reservation,
 } from './queue.js';
 import { readRequests } from './requests.js';
-import { isRecord, openRoom, probeRoom } from './room-open.js';
+import { deliverToRoom, isRecord, openRoom, probeRoom, readEventsTail } from './room-open.js';
+import { canWake, stillStarting, wakeRoom } from './wake.js';
 import { listRooms, readRoom, type RoomRecord } from './rooms.js';
 import { withMinutes } from './minutes.js';
 import type { Route } from './router.js';
@@ -83,6 +85,10 @@ export async function activeCount(env: NodeJS.ProcessEnv = process.env): Promise
 
 const opening = (room: string) => new RoomOpening(room);
 
+// With no seat taken the room is seated whatever the memory says: nothing of maître's would free any, and the
+// queue would wait for good.
+const seatHold = (taken: number, env: NodeJS.ProcessEnv): string | undefined => (taken === 0 ? undefined : memoryHold(env));
+
 // A free seat → the `opening` reservation is written and the caller opens the room outside the lock,
 // then calls `release`, on success and on failure. No seat → the room joins the queue.
 export async function admit(
@@ -120,8 +126,10 @@ export async function admit(
       return { kind: 'queued', position: i + 1 };
     }
     // FIFO: with anyone waiting, a newcomer waits behind them and the doorman opens the head first.
-    if (queue.length === 0 && seatsTaken(probe, live, env) < capacity) return { kind: 'open', release: reserveUnderLock(room, env) };
-    queue.push({ room, requestIds: [...requestIds], route, queuedAt: Date.now(), attempts: 0 });
+    const taken = seatsTaken(probe, live, env);
+    const hold = seatHold(taken, env);
+    if (queue.length === 0 && taken < capacity && hold === undefined) return { kind: 'open', release: reserveUnderLock(room, env) };
+    queue.push({ room, requestIds: [...requestIds], route, queuedAt: Date.now(), attempts: 0, ...(hold !== undefined ? { waiting: hold } : {}) });
     writeQueue(queue, env);
     return { kind: 'queued', position: queue.length };
   });
@@ -266,7 +274,11 @@ async function tick(
       const head = readQueue(env)[0];
       if (head === undefined || backingOff(head, now())) return undefined;
       const live = pruneReservations(env);
-      if (live.some((r) => r.room === head.room) || seatsTaken(probe, live, env) >= capacity) return undefined;
+      const taken = seatsTaken(probe, live, env);
+      const hold = seatHold(taken, env);
+      const queue = readQueue(env);
+      if (queue.some((e) => e.waiting !== hold)) writeQueue(queue.map(({ waiting: _w, ...e }) => ({ ...e, ...(hold !== undefined ? { waiting: hold } : {}) })), env);
+      if (hold !== undefined || live.some((r) => r.room === head.room) || taken >= capacity) return undefined;
       return { entry: head, release: reserveUnderLock(head.room, env) };
     });
     if (pick === undefined) return;
@@ -286,4 +298,55 @@ async function tick(
     else if (outcome === 'retry') return;
     else gaveUp(outcome, `left the queue after ${MAX_ATTEMPTS} failed opens: ${error}`);
   }
+}
+
+export const INTERRUPTED = 'maître: this room was interrupted: its Claude was killed while it worked (out of memory, a crash or a restart). Check what was left half done, then go on.';
+
+export interface WakeAllDeps {
+  wake?: typeof wakeRoom;
+  deliver?: (room: string, text: string, env: NodeJS.ProcessEnv) => Promise<unknown>;
+}
+
+// Its run left no exit line (killed with it), or one with a failing code. A parked or closed room has none to tell.
+function died(rec: RoomRecord, env: NodeJS.ProcessEnv): boolean {
+  if (rec.closedBy !== undefined || rec.seat !== undefined || rec.run === undefined || !canWake(rec, env)) return false;
+  const exit = [...readEventsTail(rec.room, env)].reverse().find((l) => l.event === 'MaitreExit' && l.run === rec.run);
+  return exit === undefined || exit.code !== undefined;
+}
+
+// `maitre room wake --all-dead`: one at a time, under the same memory guard as the seats.
+export async function wakeAllDead(env: NodeJS.ProcessEnv = process.env, say: (line: string) => void = console.log, deps: WakeAllDeps = {}): Promise<boolean> {
+  const wake = deps.wake ?? wakeRoom;
+  const deliver = deps.deliver ?? deliverToRoom;
+  const dead: string[] = [];
+  const candidates = listRooms(env).filter((rec) => isRecord(rec) && died(rec, env));
+  if (candidates.length > 0) {
+    await ensureServer(env);
+    const workspaces = await listWorkspaces(env);
+    for (const rec of candidates) {
+      if ((await probeRoom(rec, workspaces, env)) === 'not running' && !stillStarting(rec, workspaces, env)) dead.push(rec.room);
+    }
+  }
+  if (dead.length === 0) {
+    say('no dead rooms');
+    return true;
+  }
+  let ok = true;
+  for (const [i, room] of dead.entries()) {
+    const hold = seatHold(await activeCount(env), env);
+    if (hold !== undefined) {
+      say(`stopped: ${hold}; not woken: ${dead.slice(i).join(', ')} (run it again later)`);
+      return false;
+    }
+    try {
+      const woken = await wake(room, env, { request: INTERRUPTED });
+      for (const line of woken.lines) say(line);
+      // A fresh Claude has the note in its brief already; one waiting on you cannot take it.
+      if (woken.resumed && !woken.needsYou) await deliver(room, INTERRUPTED, env);
+    } catch (err) {
+      ok = false;
+      say(`${room}: ${message(err)}`);
+    }
+  }
+  return ok;
 }

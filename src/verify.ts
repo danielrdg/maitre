@@ -363,21 +363,25 @@ export class VerifyLive extends Error {}
 const CLEANUP_MS = 5 * 60_000;
 
 // A run folder whose pid file names a process still running (the same one: its start time matches).
-function liveRun(pidFile: string): boolean {
+export function liveRun(pidFile: string): number | undefined {
   let o: unknown;
   try {
     o = JSON.parse(readFileSync(pidFile, 'utf8'));
   } catch {
-    return false;
+    return undefined;
   }
-  if (!isObject(o) || !Number.isInteger(o.pid) || (o.pid as number) <= 0) return false;
+  if (!isObject(o) || !Number.isInteger(o.pid) || (o.pid as number) <= 0) return undefined;
   const pid = o.pid as number;
   try {
     process.kill(pid, 0);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'EPERM') return false;
+    if ((err as NodeJS.ErrnoException).code !== 'EPERM') return undefined;
   }
-  return !(str(o.start) && processStart(pid) !== undefined && processStart(pid) !== o.start);
+  return str(o.start) && processStart(pid) !== undefined && processStart(pid) !== o.start ? undefined : pid;
+}
+
+export function runDirOf(home: string, project: string, number: number, sha: string): string {
+  return join(home, 'state', 'pass', 'runs', project, `${number}-${sha.slice(0, 7)}`);
 }
 
 // The one folder the pass may force-remove: a detached checkout of a pushed SHA, with commits denied, so
@@ -450,7 +454,7 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
     const r = await run0('git', ['worktree', 'remove', '--force', worktree], { cwd: project.path, env: gitEnv, timeout: 120_000 });
     return r.code === 0 ? undefined : firstLine(r.stderr) || `exit ${String(r.code)}`;
   };
-  const runDir = join(home, 'state', 'pass', 'runs', project.name, leaf);
+  const runDir = runDirOf(home, project.name, pr.number, sha);
   const pidFile = join(runDir, '.pid');
   // MAITRE_ROUTER keeps this headless run out of the lounge and the plugin's hooks, as for the router.
   // MAITRE_VERIFY_RUN marks every process the run starts, and MAITRE_HOME keeps maitre itself, run by
@@ -463,7 +467,7 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
     const r = await run0('/bin/sh', ['-c', `${cleanupCmd} "$1"`, 'sh', runDir], { cwd: worktree, env: verifierEnv, timeout: CLEANUP_MS });
     if (r.code !== 0) warnings.push(`the cleanup command failed (${r.killed ? 'timed out' : `exit ${String(r.code)}`})${firstLine(r.stderr) === '' ? '' : `: ${firstLine(r.stderr)}`}`);
   };
-  if (liveRun(pidFile)) throw new VerifyLive(`a run is live for ${prUrl} at ${sha7}`);
+  if (liveRun(pidFile) !== undefined) throw new VerifyLive(`a run is live for ${prUrl} at ${sha7}`);
   if (existsSync(worktree)) {
     const list = await git(['worktree', 'list', '--porcelain']);
     if (list.code !== 0 || registeredHead(list.stdout, worktree) !== sha) {

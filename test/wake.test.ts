@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { wakeAllDead } from '../src/doorman.js';
 import { isClosing, releaseClosing, takeClosing } from '../src/closing.js';
 import { janitorTick } from '../src/janitor.js';
 import { shellQuote } from '../src/herdr.js';
@@ -1183,4 +1184,36 @@ test("a wake of a room whose old tab still shows Claude's box (herdr lost it) is
   assert.deepEqual(tabs(), kept);
   assert.equal(creates().length, before);
   assert.deepEqual(reservations(), []);
+});
+
+test('wake --all-dead: wakes only the rooms that died, tells each it was interrupted, and stops on low memory', async () => {
+  for (const name of ['killed', 'failed', 'quit', 'parked']) {
+    await open(name);
+    event(name, 'SessionStart');
+  }
+  event('failed', 'MaitreExit', { run: readRoom('failed')!.run, code: 137 });
+  event('quit', 'MaitreExit', { run: readRoom('quit')!.run });
+  parkByHand('parked');
+  killTabs();
+  const woken: string[] = [];
+  const told: string[] = [];
+  const said: string[] = [];
+  const deps = {
+    wake: async (room: string) => {
+      woken.push(room);
+      return { resumed: true, lines: [`woke ${room}`], needsYou: false };
+    },
+    deliver: async (room: string, text: string) => void told.push(`${room}: ${text.split(':').slice(0, 2).join(':')}`),
+  };
+  assert.equal(await wakeAllDead(process.env, (l) => said.push(l), deps), true);
+  assert.deepEqual(woken.sort(), ['failed', 'killed']);
+  assert.deepEqual(told.sort(), ['failed: maître: this room was interrupted', 'killed: maître: this room was interrupted']);
+
+  writeFileSync(join(process.env.MAITRE_PROC!, 'meminfo'), 'MemTotal: 33554432 kB\nMemAvailable: 1048576 kB\n');
+  await open('alive');
+  woken.length = 0;
+  said.length = 0;
+  assert.equal(await wakeAllDead(process.env, (l) => said.push(l), deps), false);
+  assert.deepEqual(woken, []);
+  assert.match(said[0]!, /^stopped: low memory .*not woken: /);
 });

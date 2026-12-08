@@ -79,6 +79,7 @@ export function roomToAgents(room) {
   if (typeof room.waitingOn === 'string' && room.waitingOn) info.waitingOn = room.waitingOn;
   if (typeof room.prUrl === 'string' && PR_LINK.test(room.prUrl)) info.prUrl = room.prUrl;
   if (Number.isInteger(room.queuePosition)) info.queuePosition = room.queuePosition;
+  if (typeof room.queueReason === 'string') info.queueReason = room.queueReason;
   if (Array.isArray(room.couchReasons)) info.couchReasons = room.couchReasons.filter(r => typeof r === 'string');
   if (room.state === 'parked' || room.parked === true) info.parked = true;
   if (room.registered === true) info.registered = true;

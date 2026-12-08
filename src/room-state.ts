@@ -120,6 +120,7 @@ export interface RoomState {
   kind?: 'code' | 'scratch';
   couchReasons?: string[];
   queuePosition?: number;
+  queueReason?: string;
   // A parked room shown in another state (dancing): it is still woken, it has no tab.
   parked?: true;
   // A room maître opened, still open: only such a room is answered or written to from the lounge.

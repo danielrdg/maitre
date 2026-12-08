@@ -10,7 +10,7 @@ import { ghRunner, limiter, type Gh } from './pr-watch.js';
 import { readIndex } from './projects.js';
 import { listRooms } from './rooms.js';
 import { safeLine } from './text.js';
-import { PR_URL, repoOf, runVerify, VerifyCancelled, VerifyLive, type Issue, type VerdictValue, type VerifyResult } from './verify.js';
+import { liveRun, PR_URL, repoOf, runDirOf, runVerify, VerifyCancelled, VerifyLive, type Issue, type VerdictValue, type VerifyResult } from './verify.js';
 
 import { evaluateGate, mergePr, readGateFacts, type GateResult } from './gate.js';
 
@@ -54,6 +54,8 @@ export interface Job {
   tellSince?: number;
   // With a PASS at its head: since when the gate has waited on soft facts, and how many gate runs in a row threw.
   gateWaitSince?: number;
+  // What it waited on at the last gate run.
+  gateWaitFor?: string;
   // The head SHA whose room was asked to rebase on a conflict with the base.
   rebaseToldFor?: string;
   gateErrors?: number;
@@ -203,6 +205,8 @@ const passAtHead = (j: Job): boolean => {
   return last !== undefined && last.verdict === 'PASS' && last.sha === j.headSha;
 };
 
+const verifierPid = (j: Job, env: NodeJS.ProcessEnv) => liveRun(join(runDirOf(maitreHome(env), j.project, j.number, j.headSha), '.pid'));
+
 export function holdJob(url: string, env: NodeJS.ProcessEnv = process.env): Job {
   const job = findJob(url, env);
   const after = patchJob(
@@ -233,7 +237,7 @@ export function releaseJob(url: string, env: NodeJS.ProcessEnv = process.env): J
         next.state = passAtHead(j) ? 'verifying' : 'queued';
         next.round = 0;
         delete next.holdReason;
-      }
+      } else if (j.state === 'verifying' && !passAtHead(j) && verifierPid(j, env) === undefined) next.state = 'queued';
       return next;
     },
     env,
@@ -242,11 +246,23 @@ export function releaseJob(url: string, env: NodeJS.ProcessEnv = process.env): J
   return after ?? job;
 }
 
-// One line per open job: project, number, state, round, short SHA and the hold reason.
-export function formatStatus(jobs: Job[]): string[] {
+// `verifying` covers a running verifier and a PASS waiting at the gate: the record is checked against the
+// processes, so a job nothing works on shows as such.
+function verifyingDetail(j: Job, env: NodeJS.ProcessEnv, now: number): string {
+  if (passAtHead(j)) {
+    if (j.gateWaitSince === undefined) return 'PASS, at the gate';
+    const waited = `PASS, at the gate for ${Math.round((now - j.gateWaitSince) / 60_000)} min`;
+    return j.gateWaitFor === undefined ? waited : `${waited}: ${shownText(j.gateWaitFor, 200)}`;
+  }
+  const pid = verifierPid(j, env);
+  return pid === undefined ? 'no verifier process: the lounge queues it again on its next tick' : `verifier running (pid ${pid})`;
+}
+
+// One line per open job: project, number, state, round, short SHA and why it is where it is.
+export function formatStatus(jobs: Job[], env: NodeJS.ProcessEnv = process.env, now = Date.now()): string[] {
   const open = jobs.filter((j) => !ENDED.includes(j.state)).sort((a, b) => a.project.localeCompare(b.project) || a.number - b.number);
   if (open.length === 0) return ['no open pass jobs'];
-  return open.map((j) => [safeLine(j.project), `#${j.number}`, j.state, `round ${j.round}`, sha7(safeLine(j.headSha)), ...(j.state === 'held' && j.holdReason !== undefined ? [safeLine(j.holdReason)] : [])].join(' '));
+  return open.map((j) => [safeLine(j.project), `#${j.number}`, j.state, `round ${j.round}`, sha7(safeLine(j.headSha)), ...(j.state === 'held' && j.holdReason !== undefined ? [safeLine(j.holdReason)] : []), ...(j.state === 'verifying' ? [verifyingDetail(j, env, now)] : [])].join(' '));
 }
 
 function issuesLine(job: Job, v: JobVerdict, maxRounds: number): string {
@@ -456,6 +472,7 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
           // A correct job is on hold for good, yet each push is verified again.
           const next: Job = { ...j, headSha: head.headRefOid, ...(j.onHold && j.origin !== 'correct' ? {} : { state: 'queued' as const }) };
           delete next.gateWaitSince;
+          delete next.gateWaitFor;
           delete next.gateErrors;
           return next;
         });
@@ -512,7 +529,7 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
         else once(`maitre: pass: could not ask ${job.room} to rebase yet: ${failed.why}`);
       }
       if (!result.ok && hard.length === 0) {
-        const after = patch(job, (j) => (j.state === 'verifying' && j.headSha === job.headSha ? { ...j, gateWaitSince: j.gateWaitSince ?? now, gateErrors: 0 } : undefined));
+        const after = patch(job, (j) => (j.state === 'verifying' && j.headSha === job.headSha ? { ...j, gateWaitSince: j.gateWaitSince ?? now, gateWaitFor: result.failures.map((x) => `${x.fact}: ${x.reason}`).join('; '), gateErrors: 0 } : undefined));
         if (after !== undefined && now - (after.gateWaitSince ?? now) >= s.gateWaitMs) {
           const waiting = `the gate is still waiting after ${Math.round(s.gateWaitMs / 60_000)} minutes`;
           const line = ringFor(after, waiting, `${waiting}: ${result.failures.map((x) => `${x.fact}: ${x.reason}`).join('; ')}`);

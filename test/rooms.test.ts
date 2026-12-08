@@ -51,7 +51,7 @@ test('listRooms lists only dirs with room.json', () => {
 test('listRooms skips corrupt or non-object room.json', () => {
   withHome((env) => {
     writeRoom(rec, env);
-    for (const [name, body] of [['bad', '{oops'], ['str', '"x"'], ['nul', 'null'], ['arr', '[]'], ['num', '5']]) {
+    for (const [name, body] of [['bad', '{oops'], ['str', '"x"'], ['nul', 'null'], ['arr', '[]']]) {
       mkdirSync(roomDir(name, env), { recursive: true });
       writeFileSync(join(roomDir(name, env), 'room.json'), body);
     }

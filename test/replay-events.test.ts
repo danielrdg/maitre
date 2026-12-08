@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { STOPPED } from './win32.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -45,7 +46,7 @@ async function loungeRooms(home: string): Promise<RoomState[]> {
     return ((await res.json()) as { rooms: RoomState[] }).rooms;
   } finally {
     child.kill('SIGTERM');
-    assert.equal(await exited, 0);
+    assert.equal(await exited, STOPPED);
   }
 }
 

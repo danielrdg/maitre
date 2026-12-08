@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -9,6 +9,8 @@ import type { HookLine } from '../src/events.js';
 import { roomDir, roomSlug } from '../src/paths.js';
 import { LiveRooms } from '../src/live-api.js';
 import { hookSettings } from '../src/hook-settings.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const HOOK = join(ROOT, 'hooks', 'maitre-hook.mjs');

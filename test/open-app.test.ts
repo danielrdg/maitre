@@ -1,8 +1,8 @@
 import './as-linux.js';
-import { after, test } from 'node:test';
+import { after } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
-import { mode } from './win32.js';
 import { createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { loungeFile, readLoungeInfo, type LoungeInfo } from '../src/lounge-file.js';
 import { ensureLounge, hasDisplay, noWindowReason, notifyDesktop, openWindow, screenSize, ticketUrl, uiLang } from '../src/open-app.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
+
+const test = testOn(import.meta.url);
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 const TOKEN = 'ab'.repeat(32);
@@ -40,7 +42,7 @@ function sandbox(): { fb: FakeBin; home: string; env: NodeJS.ProcessEnv } {
   const home = mkdtempSync(join(tmpdir(), 'maitre-open-'));
   cleanups.push(() => {
     fb.cleanup();
-    rmSync(home, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
   return { fb, home, env: { PATH: fb.bin, DISPLAY: ':99', MAITRE_HOME: home, HOME: home, XDG_CONFIG_HOME: join(home, 'config'), MAITRE_TOOL_TIMEOUT_MS: '30000' } };
 }
@@ -356,7 +358,7 @@ test('uiLang follows the config, else the locale, else English', () => {
     writeFileSync(join(home, 'config.json'), JSON.stringify({ roots: [], projects: {}, lang: 'fr' }));
     assert.equal(uiLang(env), 'pt-BR');
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 

@@ -1,11 +1,12 @@
-import { test } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
-import { mode } from './win32.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { closeSync, constants, existsSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { appendJsonLine, openRegular, readJsonLines, type SkipReason } from '../src/jsonl-file.js';
+
+const test = testOn(import.meta.url);
 
 const NAMES = { line: 'x', file: 'x' };
 

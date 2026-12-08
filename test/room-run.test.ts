@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { basePath } from './herdr-sandbox.js';
 import { writeExe } from './fake-exe.js';
@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import type { HookLine } from '../src/events.js';
 import { roomDir } from '../src/paths.js';
 import { ROOM_AGENTS, ROOM_PROMPT, buildRoomCommand } from '../src/room-run.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const BIN = join(ROOT, 'bin');

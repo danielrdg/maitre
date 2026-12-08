@@ -1,6 +1,5 @@
-import { test } from 'node:test';
+import { testOn, mode, STOPPED } from './win32.js';
 import assert from 'node:assert/strict';
-import { mode } from './win32.js';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
@@ -16,6 +15,8 @@ import { openRoom } from '../src/room-open.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
 import { herdrSandbox } from './herdr-sandbox.js';
 import { CLAUDE_EXE, writeEntry } from './outside-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 
@@ -466,11 +467,11 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
     await demo.line(/maitre lounge: \S+demo=1/);
     assert.deepEqual(readInfo(home), info);
     demo.child.kill('SIGTERM');
-    assert.equal(await demo.exited, 0);
+    assert.equal(await demo.exited, STOPPED);
     assert.deepEqual(readInfo(home), info);
 
     first.child.kill('SIGTERM');
-    assert.equal(await first.exited, 0);
+    assert.equal(await first.exited, STOPPED);
     assert.deepEqual(readInfo(home), { ...info, pid: 0 });
     const again = run(home, ['serve', '--port', String(port)]);
     try {
@@ -480,7 +481,7 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
       assert.equal(reuse.status, 200);
     } finally {
       again.child.kill('SIGTERM');
-      assert.equal(await again.exited, 0);
+      assert.equal(await again.exited, STOPPED);
     }
   } finally {
     first.child.kill('SIGTERM');
@@ -498,7 +499,7 @@ test('a serve that loses the claim to a lounge started alongside it reports that
   const s = run(home, ['serve', '--port', '0'], { NODE_OPTIONS: `--require ${preload}` });
   try {
     const deadline = setTimeout(() => s.child.kill('SIGKILL'), 10_000);
-    assert.equal(await s.exited, 0);
+    assert.equal(await s.exited, STOPPED);
     clearTimeout(deadline);
     assert.equal(s.out(), 'maitre: a lounge is already running on port 8737\n');
     assert.deepEqual(readInfo(home), winner);
@@ -516,7 +517,7 @@ test('maitre serve still closes and exits 0 when lounge.json cannot be released'
     // A directory where the atomic write puts its temp file: the write throws, even for root.
     mkdirSync(`${loungeFile({ MAITRE_HOME: home })}.${s.child.pid}.tmp`);
     s.child.kill('SIGTERM');
-    assert.equal(await s.exited, 0);
+    assert.equal(await s.exited, STOPPED);
     assert.match(s.out(), /maitre: could not release lounge\.json/);
   } finally {
     s.child.kill('SIGKILL');
@@ -532,7 +533,7 @@ test('maitre serve releases lounge.json on SIGHUP', async () => {
     const info = readInfo(home);
     assert.equal(info.pid, s.child.pid);
     s.child.kill('SIGHUP');
-    assert.equal(await s.exited, 0);
+    assert.equal(await s.exited, STOPPED);
     assert.deepEqual(readInfo(home), { ...info, pid: 0 });
   } finally {
     s.child.kill('SIGTERM');
@@ -567,7 +568,7 @@ test('maitre serve takes over after a crashed owner, on another port with a new 
     assert.doesNotMatch(s.out(), /key=/);
   } finally {
     s.child.kill('SIGTERM');
-    assert.equal(await s.exited, 0);
+    assert.equal(await s.exited, STOPPED);
     rmSync(home, { recursive: true, force: true });
   }
 });
@@ -580,7 +581,7 @@ test('maitre lounge --demo never touches lounge.json', async () => {
     assert.equal(existsSync(loungeFile({ MAITRE_HOME: home })), false);
   } finally {
     s.child.kill('SIGTERM');
-    assert.equal(await s.exited, 0);
+    assert.equal(await s.exited, STOPPED);
     assert.equal(existsSync(loungeFile({ MAITRE_HOME: home })), false);
     rmSync(home, { recursive: true, force: true });
   }
@@ -875,7 +876,7 @@ test('maitre serve shows every Claude Code session: the registry scan at once an
     await until(async () => (await state(port, token)).find((r) => r.room === `@${LATER}`)?.state === 'blocked', 20_000);
 
     first.child.kill('SIGTERM');
-    assert.equal(await first.exited, 0);
+    assert.equal(await first.exited, STOPPED);
     writeEntry(registry, { pid: 4242, procStart: '555', sessionId: SESSION, cwd: '/w/api', status: 'idle' });
     second = run(home, ['serve', '--port', '0'], extra);
     const port2 = Number((await second.line(/maitre serve: \S+:(\d+)\S*\n/))[1]);

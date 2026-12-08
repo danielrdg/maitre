@@ -2,10 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { findBinary } from '../src/open-app.js';
 import { LAUNCH_LABEL, MARKER, parseSetupArgs, planSetup, planUninstall, serviceFile, type Action, type Manifest, type Probe, type SetupOptions } from '../src/setup.js';
 
+const HOME_WITH_QUOTE = resolve("/h/it's 100%");
 const ENV = { HOME: '/h', MAITRE_HOME: '/h/.maitre', PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'GNOME' };
 const OPTS = { ...(parseSetupArgs(['--yes', '--no-plugin']) as SetupOptions) };
 const DOMAIN = `gui/${process.getuid?.()}`;
@@ -41,7 +42,7 @@ test('darwin: setup writes a LaunchAgent and loads it with launchctl bootstrap',
   const plist = written(actions, path);
   assert.ok(plist.split('\n').includes(MARKER));
   for (const part of [
-    '<key>ProgramArguments</key><array><string>/h/.maitre/bin/maitre</string><string>serve</string></array>',
+    `<key>ProgramArguments</key><array><string>${join('/h', '.maitre', 'bin', 'maitre')}</string><string>serve</string></array>`,
     '<key>RunAtLoad</key><true/>',
     '<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>',
     '<key>AbandonProcessGroup</key><true/>',
@@ -68,7 +69,7 @@ test('darwin: --uninstall boots the agent out and removes the plist', () => {
 });
 
 test('win32: setup writes a command wrapper and a Startup entry that needs no elevation', () => {
-  const env = { ...ENV, APPDATA: '/h/Roaming', MAITRE_HOME: "/h/it's 100%" };
+  const env = { ...ENV, APPDATA: '/h/Roaming', MAITRE_HOME: HOME_WITH_QUOTE };
   const path = serviceFile(env, 'win32');
   assert.equal(path, join('/h/Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'maitre-lounge.cmd'));
   const actions = planSetup(OPTS, env, probe('win32'));
@@ -77,15 +78,15 @@ test('win32: setup writes a command wrapper and a Startup entry that needs no el
   const startup = written(actions, path);
   assert.ok(startup.split('\r\n').includes(`@rem ${MARKER}`));
   assert.match(startup, /powershell .*Start-Process -WindowStyle Hidden .*'bin\/maitre','serve'/);
-  assert.ok(startup.includes("$env:MAITRE_HOME='/h/it''s 100%%'; "), startup);
-  const wrapper = written(actions, "/h/it's 100%/bin/maitre.cmd");
+  assert.ok(startup.includes(`$env:MAITRE_HOME='${HOME_WITH_QUOTE.replaceAll("'", "''").replaceAll('%', '%%')}'; `), startup);
+  const wrapper = written(actions, join(HOME_WITH_QUOTE, 'bin', 'maitre.cmd'));
   assert.ok(wrapper.startsWith(`@echo off\r\n@rem ${MARKER}\r\n`), wrapper);
   assert.ok(wrapper.endsWith(' %*\r\n') && !wrapper.includes('#!/bin/sh'), wrapper);
   assert.equal(written(actions, join('/h', '.local', 'bin', 'maitre.cmd')), wrapper);
   assert.match(notes(actions), /bind this command.*maitre\.cmd" prompt/);
 
   // Its own files are recognised through CRLF, so a second run rewrites them.
-  const again = planSetup(OPTS, env, probe('win32', { [path]: startup, "/h/it's 100%/bin/maitre.cmd": wrapper }));
+  const again = planSetup(OPTS, env, probe('win32', { [path]: startup, [join(HOME_WITH_QUOTE, 'bin', 'maitre.cmd')]: wrapper }));
   assert.equal(written(again, path), startup);
   const foreign = planSetup(OPTS, env, probe('win32', { [path]: 'mine\r\n' }));
   assert.ok(!foreign.some((a) => a.kind === 'write' && a.path === path));

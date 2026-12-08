@@ -1,5 +1,6 @@
 import './as-linux.js';
-import { test, beforeEach, afterEach } from 'node:test';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
@@ -39,6 +40,8 @@ import { LOUNGE_DELIVERY_WORST_MS, WORST_DELIVERY_MS } from '../src/room-open.js
 import { ROUTER_TIMEOUT_MS } from '../src/router.js';
 import { WORST_WAKE_MS } from '../src/wake.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FAKE_CLAUDE = join(ROOT, 'test', 'fixtures', 'fake-claude-router.mjs');

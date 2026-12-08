@@ -1,10 +1,13 @@
-import { after, test } from 'node:test';
+import { after } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { HookLine } from '../src/events.js';
 import { EventTail } from '../src/event-tail.js';
+
+const test = testOn(import.meta.url);
 
 function line(room: string, event: string, extra: Partial<HookLine> = {}): string {
   return JSON.stringify({ v: 1, ts: Date.now(), room, session: 's-1', event, ...extra }) + '\n';

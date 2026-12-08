@@ -1,0 +1,262 @@
+{
+ "fakes Claude Code's /proc session registry (process.getuid)": {
+  "cli.test": [
+   "maitre serve shows every Claude Code session: the registry scan at once and every 5 s, the hook route, and a replay after a restart",
+   "maitre serve wires the decision board: a lounge answer reaches the hook’s poll and closes the card"
+  ],
+  "outside.test": [
+   "defaultScanDeps: the registry and /proc roots come from the env; unset, the Claude config dir"
+  ]
+ },
+ "checks the systemd service": {
+  "doctor.test": [
+   "doctor: a healthy machine has one passing line per check and no fix",
+   "doctor: a herdr that gives no version, a stopped service and an unreadable index fail",
+   "doctor on a set up machine with a running lounge: all ok, exit 0"
+  ]
+ },
+ "Windows refuses to rename over a file that another handle holds": {
+  "event-tail.test": [
+   "tail (watch+poll): a replaced file (new inode) is read from the start",
+   "tail (poll only): a replaced file (new inode) is read from the start"
+  ]
+ },
+ "the Windows stand-in launcher cannot reproduce this (a moved or detached program, cmd.exe quoting)": {
+  "herdr.test": [
+   "ensureServer starts the server without session markers, keeping auth and the desktop env, and polls until running"
+  ],
+  "open-app.test": [
+   "openWindow on Windows runs chrome.exe from Program Files or LocalAppData",
+   "openWindow on Windows without Chrome uses cmd start with the URL quoted, and refuses what quotes cannot hold"
+  ]
+ },
+ "Windows ignores POSIX permission bits": {
+  "history-import.test": [
+   "an unreadable history.jsonl stops the import before any call"
+  ],
+  "hook.test": [
+   "an unwritable MAITRE_HOME exits 0 quietly"
+  ],
+  "worktree.test": [
+   "failed worktree add leaves no branch created by this call"
+  ]
+ },
+ "Windows forbids a double quote in a file name": {
+  "hook.test": [
+   "the hook command runs through sh -c from a directory with spaces and quotes in its path"
+  ]
+ },
+ "needs mkfifo or a symlink refused by O_NOFOLLOW, which Windows lacks": {
+  "jsonl-file.test": [
+   "a symlink or a FIFO in place of a second file is refused, never waited on",
+   "openRegular refuses a symlink and a FIFO, and opens a regular file",
+   "readJsonLines names the file in its warning"
+  ],
+  "outcome-read.test": [
+   "a FIFO or a symlink in place of either file gives an empty result and one warning, without blocking"
+  ],
+  "outcomes.test": [
+   "appendOutcomeLine refuses a symlink in place of the file and leaves its target untouched",
+   "a FIFO with no reader in place of the file is refused at once, never waited on",
+   "a FIFO with a reader in place of the file is refused, and nothing reaches the reader"
+  ],
+  "pr-watch.test": [
+   "a FIFO in place of outcomes.jsonl: the update is refused with one warning, and nothing else changes"
+  ],
+  "transcripts.test": [
+   "a symlink or a FIFO in place of a transcript is unreadable at once, never waited on"
+  ]
+ },
+ "opens a Linux terminal (x-terminal-emulator, gnome-terminal, systemctl --user)": {
+  "lounge-reception.test": [
+   "terminal: a running room gets its workspace focused and a terminal attached to the session",
+   "terminal: a room blocked on the trust question can be opened",
+   "terminal: with no display in the env or the user manager, 503 and nothing is focused or spawned",
+   "terminal: display variables missing from the service env come from systemctl --user show-environment",
+   "displayEnv keeps an env that has a display and asks the user manager only when it has none",
+   "displayEnv defaults XDG_RUNTIME_DIR so systemctl --user can reach the user manager"
+  ],
+  "session-actions.test": [
+   "openOutside focuses the herdr tab and opens a terminal on that herdr session",
+   "openOutside on herdr: a pane that is gone is not running, no display is 503, and neither opens a terminal"
+  ],
+  "session-routes.test": [
+   "open replies {kind: ok} when the backend opens it (herdr)"
+  ]
+ },
+ "needs a Linux desktop (google-chrome, xrandr, systemctl, notify-send)": {
+  "open-app.test": [
+   "openWindow opens the lounge as a google-chrome app window on maître's own profile",
+   "openWindow sizes the prompt window and centers it on the primary screen, offset included",
+   "openWindow still sizes the prompt when the screen size is unknown",
+   "openWindow falls back to google-chrome-stable, never to chromium, then to xdg-open",
+   "ensureLounge with the unit installed starts it through systemctl --user",
+   "ensureLounge reports where to look when the lounge does not come up",
+   "ensureLounge counts a hung systemctl against the same deadline as the poll",
+   "notifyDesktop runs notify-send without the Claude Code session's markers, keeping the desktop's variables"
+  ],
+  "reception.test": [
+   "maitre: the window it opens for the lounge it started carries a ticket, never the key"
+  ]
+ },
+ "the warning prints once per process, and an earlier test on Windows already printed it": {
+  "open-app.test": [
+   "notifyDesktop on Windows, or macOS without osascript, only notes it once"
+  ]
+ },
+ "the test writes its commands and leftovers for sh": {
+  "reception.test": [
+   "buildReceptionCommand is exactly the reception call, with markers stripped and maître first on PATH"
+  ],
+  "room-run.test": [
+   "room run launches claude with the room wiring, lets it declare status, and records its exit"
+  ],
+  "verify.test": [
+   "runVerify with an aborted signal kills the running verifier, throws \"cancelled\", runs the cleanup and removes the worktree",
+   "runVerify runs the cleanup command in the worktree with the run folder on every exit, and passes pass.env to the verifier",
+   "runVerify gives the verifier and the cleanup MAITRE_VERIFY_RUN=<run folder> and MAITRE_HOME=<run folder>/home",
+   "runVerify stops a process the verifier left behind with its run marker, and only that one"
+  ]
+ },
+ "not ported: the command line maitre types into a room's pane is sh": {
+  "room-open.test": [
+   "the pane command, run by a shell, hands claude the brief verbatim as its last argument"
+  ],
+  "wake.test": [
+   "the woken tab's claude argv is openRoom's for that room plus --resume <session>, with no brief"
+  ]
+ },
+ "Windows caps a command line at 32 KiB, below the brief limit": {
+  "room-open.test": [
+   "room send refuses a message over the brief limit with one line, typing nothing"
+  ]
+ },
+ "needs POSIX signals: Windows ends the process instead of delivering them": {
+  "room-run.test": [
+   "room run exits 128+n when claude dies from a signal, and records one exit",
+   "room run: SIGINT sent to the whole process group (as a terminal does) reaches claude exactly once and records one exit",
+   "room run: SIGHUP sent to the whole process group (as a terminal does) reaches claude exactly once and records one exit",
+   "room run: SIGTERM sent to room run alone reaches claude exactly once and records one exit"
+  ],
+  "router.test": [
+   "a router killed by a signal says so, without the command line"
+  ],
+  "notify.test": [
+   "a notify-send that never returns is killed when the notifier stops, even one that ignores SIGTERM",
+   "maitre serve notifies a block raised after it started, once, never one from before, and kills a waiting notify-send on SIGTERM"
+  ]
+ },
+ "needs tmux and a Unix socket": {
+  "session-actions.test": [
+   "openOutside on tmux selects the pane, then attaches",
+   "openOutside on tmux: a pane that is gone is not running and opens nothing",
+   "openOutside on tmux never calls tmux on a socket that is a file or another user’s",
+   "actionsFor offers only what was verified and what the facts support",
+   "typeFollowUp on tmux: the text goes to a buffer on stdin, is pasted raw into the pane, read back, then Enter; nothing but stdin holds the text",
+   "typeFollowUp on tmux: two sends use two buffers",
+   "typeFollowUp on tmux: a grey suggestion on the prompt line is not a draft, and a vim INSERT line is no refusal",
+   "typeFollowUp on tmux refuses, and sends nothing, for each check that fails",
+   "typeFollowUp on tmux: the pane may run a shell that runs claude, and the walk up stops at a loop",
+   "typeFollowUp: the target is rebuilt from the environment the registry’s process has now",
+   "typeFollowUp on tmux: Enter only when the box holds exactly the text and the session is still idle",
+   "typeFollowUp on tmux: the binding is checked right before the paste and again right before Enter",
+   "typeFollowUp refuses a desktop session, a plain terminal, two pids and a target that fails its rules, before any call",
+   "followUpKey names the pane, not the session",
+   "typeFollowUp: delivery is confirmed by the transcript alone",
+   "typeFollowUp: the confirmation window starts after the typing, however long the typing took",
+   "typeFollowUp: with no transcript to confirm by, nothing is typed; a transcript that moves is never read from its start",
+   "typeFollowUp on tmux: a failed load or paste types nothing; a failed Enter says the text is in the terminal"
+  ],
+  "session-routes.test": [
+   "open replies {kind: ok} when the backend opens it (tmux)",
+   "message types the text into the session’s own tmux pane and says the session received it",
+   "message is confirmed by the transcript alone: a UserPromptSubmit (which carries no prompt) is not proof, so the reply says check the session",
+   "message refuses with 409 and types nothing while the session is busy, waits on you, or shows a block",
+   "message refuses, with the reason, a draft on the prompt, a pane in a mode, and the texts that would run or submit early",
+   "message: a desktop session, a plain terminal and two live processes get 409 and nothing is typed",
+   "message is offered to a tmux session and a herdr session, and to nothing else",
+   "message: a client cannot choose the pane, the socket or the path, and a second message waits for the first",
+   "message is the browser’s alone: the token, in the header or in ?key=, gets 403 and types nothing",
+   "message: two sessions on one pane never type into it at once",
+   "the message and open routes validate their input and keep the server’s browser rules"
+  ]
+ },
+ "not ported: the plugin hook needs process.getuid and POSIX file modes, and does nothing on Windows": {
+  "session-hook.test": [
+   "a port held by a program that does not know the token: no POST, no token, no output",
+   "each ping carries a fresh nonce",
+   "run.sh never starts a node named by a pointer others may write, nor a node others may write",
+   "a lounge.json or runtime.json that group or others may write is never read",
+   "a file of another owner is refused (the hook's own predicate)",
+   "claude-desktop is shown, and its entrypoint travels",
+   "run.sh starts the node the pointer names",
+   "run.sh and the hook ignore a relative XDG_CONFIG_HOME",
+   "runtimeFile names the path run.sh and the hook read",
+   "the hook's lounge.json checks agree with readLoungeInfo",
+   "every event POSTs the trimmed line with cwd, permission_mode and entrypoint, and v 1",
+   "a prompt is never sent; synthetic is",
+   "allow prints the exact allow JSON",
+   "deny prints the exact deny JSON with the message",
+   "answer echoes the raw questions and adds answers",
+   "answer with a label not among the raw options prints nothing",
+   "allow for AskUserQuestion, or answer for Bash, prints nothing",
+   "a session id the line would clip is dropped; the longest one it keeps is polled under the same id",
+   "gone prints nothing and stops polling",
+   "wait keeps polling until a decision",
+   "a lounge that answers wait at once is not hammered",
+   "a reply over 64 KiB is a failure",
+   "poll refused (lounge gone mid-wait) exits silently",
+   "the wait ends silently at its deadline",
+   "SIGTERM while polling exits 0 with no output",
+   "outdated (409) exits at once without polling"
+  ],
+  "session-routes.test": [
+   "the plugin hook and the lounge agree end to end"
+  ]
+ },
+ "the stand-in git reads sh's $PWD and keeps the folder open on Windows": {
+  "session-place.test": [
+   "placeFor: a git that never answers gives {} within 2 s",
+   "placeFor reads the branch only when a project matched"
+  ]
+ },
+ "Linux setup: GNOME, systemd and the sh wrapper (setup-platform.test covers the win32 plan)": {
+  "setup.test": [
+   "fresh install writes every file with the marker, the unit runs an absolute node with the setup-time PATH",
+   "the wrapper says to re-run setup when Node or the clone is gone, and stays quiet on the desktop for the service",
+   "running setup twice changes nothing more, and install → install → uninstall restores the message tray",
+   "a foreign ~/.local/bin/maitre is left alone; the unit, the app and the shortcut use maître's own wrapper",
+   "another custom keybinding on <Super>m skips the shortcut and changes no setting",
+   "another GNOME binding on the chosen accelerator skips the shortcut",
+   "--dry-run prints one line per action and leaves every temp dir byte-identical",
+   "uninstall removes every maître file, the unit and the keybinding, and keeps config.json",
+   "uninstall leaves the message tray alone when the user gave <Super>m back to it",
+   "uninstall keeps a file that lost the marker after setup",
+   "a foreign unit is never overwritten and the service is not touched",
+   "a foreign file at maître's own wrapper stops setup before anything is written",
+   "planSetup outside GNOME prints the command to bind by hand and plans no setting",
+   "a message tray without <Super>m is never touched, by setup or by uninstall",
+   "planSetup quotes paths with blanks and leaves MAITRE_HOME out of the unit when it is not set",
+   "uninstall without gsettings keeps the settings it could not undo, and a later uninstall finishes",
+   "an unreadable message tray is kept in installed.json, not taken as already restored",
+   "a re-run with another shortcut gives <Super>m back to the message tray",
+   "a re-run with another shortcut keeps the tray entry while the tray cannot be read",
+   "a re-run whose new shortcut is taken leaves <Super>m with maître",
+   "setup writes the runtime pointer with its hash in installed.json",
+   "a second setup rewrites its own pointer; one changed by hand is left with a note",
+   "a pointer setup wrote for another home is refreshed by its manifest hash, with no left note",
+   "a pointer that setup never wrote is left alone, and an identical one is taken as its own",
+   "a group-writable pointer of setup's own is rewritten at 0600; a foreign one is left",
+   "a pointer another user owns is left with a note (the probe's owner)",
+   "a MAITRE_HOME the pointer cannot hold skips the pointer with a note, and the rest of setup goes on",
+   "a failing plugin command does not fail setup",
+   "nothing under ~/.claude or ~/.claude.json is written",
+   "the wrapper keeps a MAITRE_HOME with } or ' as its fallback, and the caller's own wins",
+   "uninstall stops the service even when the config dir differs from the one at install",
+   "uninstall puts <Super>m back into the tray list the user has now",
+   "./setup finds its folder when CDPATH is exported",
+   "uninstall removes the directories left empty, and keeps one that holds something else",
+   "setup ends with a Next: block: the PATH line only when needed, then maitre"
+  ]
+ }
+}

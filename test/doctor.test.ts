@@ -1,5 +1,5 @@
 import { CHILD_ENV } from './as-linux.js';
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
@@ -11,6 +11,8 @@ import { HELP, parseArgs } from '../src/cli.js';
 import { runChecks, systemDoctorProbes, type DoctorProbes } from '../src/doctor.js';
 import { liveLounge } from '../src/lounge-file.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
+
+const test = testOn(import.meta.url);
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 

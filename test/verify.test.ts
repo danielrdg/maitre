@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync } from 'node:child_process';
@@ -13,6 +13,8 @@ import { roomDir } from '../src/paths.js';
 import { writeBrief } from '../src/room-open.js';
 import { doneCheckOf, parseVerdict, runVerify, verifyArgs, verifyBrief, type VerifyInput } from '../src/verify.js';
 import { fakeBin } from './fake-bin.js';
+
+const test = testOn(import.meta.url);
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -542,7 +544,7 @@ test('runVerify stops a process the verifier left behind with its run marker, an
 
 test('runVerify refuses a worktree whose run is live, and recovers one whose run is dead, cleaning up first', async () => {
   const w = inproc();
-  const child = spawn('/bin/sleep', ['30']);
+  const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)']);
   try {
     mkdirSync(w.wt, { recursive: true });
     mkdirSync(w.runDir, { recursive: true });

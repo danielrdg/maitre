@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { linkBinary, writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
@@ -12,6 +12,8 @@ import { roomDir } from '../src/paths.js';
 import { prSeekFile, readPr, roomPr, writePr, type PrState } from '../src/pr-state.js';
 import { prTick, type Gh, type PrEvent } from '../src/pr-watch.js';
 import { followOf, readRoom, writeRoom, type Follow, type RoomRecord } from '../src/rooms.js';
+
+const test = testOn(import.meta.url);
 
 const FAKE_GH = fileURLToPath(new URL('../../test/fixtures/fake-gh.mjs', import.meta.url));
 const T0 = Date.parse('2026-11-27T10:00:00Z');

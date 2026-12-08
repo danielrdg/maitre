@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { findBinary } from '../src/open-app.js';
 import { writeExe } from './fake-exe.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
@@ -129,7 +130,7 @@ before(() => {
 after(() => sb.restore());
 
 test('1. the sandbox: the fakes first on PATH, every home under the sandbox, no service involved', () => {
-  const found = ['claude', 'gh', 'herdr'].map((n) => spawnSync('sh', ['-c', `command -v ${n}`], { env: sb.env, encoding: 'utf8' }).stdout.trim());
+  const found = ['claude', 'gh', 'herdr'].map((n) => findBinary(n, sb.env) ?? '');
   for (const p of found) assert.ok(p.startsWith(sb.bin), p);
   for (const p of [maitreHome(sb.env), outcomesFile(sb.env), sb.env.HOME!, sb.env.CLAUDE_CONFIG_DIR!, process.env.HOME!, process.env.CLAUDE_CONFIG_DIR!]) {
     assert.ok(p.startsWith(sb.dir), p);

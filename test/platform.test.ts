@@ -5,7 +5,7 @@ import { once } from 'node:events';
 import { processStart } from '../src/closing.js';
 import { bootId } from '../src/events.js';
 import { descendants, parseTable, procInfo, type Sys } from '../src/platform.js';
-import { stopMarked } from '../src/verify.js';
+import { cleanupCall, stopMarked } from '../src/verify.js';
 
 // A fake machine: what each command prints, and the commands that were run.
 function fake(platform: NodeJS.Platform, answer: (args: string[]) => string): Sys & { calls: string[] } {
@@ -74,4 +74,9 @@ test('win32: stopMarked stops the descendants of the processes the run was seen 
     mine.kill('SIGKILL');
     other.kill('SIGKILL');
   }
+});
+
+test('the cleanup command runs in sh, and in cmd.exe on win32, with the run folder last', () => {
+  assert.deepEqual(cleanupCall('make down', '/r/1', 'linux'), { file: '/bin/sh', args: ['-c', 'make down "$1"', 'sh', '/r/1'], shell: false });
+  assert.deepEqual(cleanupCall('make down', 'C:\\r 1', 'win32'), { file: 'make down "C:\\r 1"', args: [], shell: true });
 });

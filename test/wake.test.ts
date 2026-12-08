@@ -1,4 +1,5 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
@@ -19,6 +20,8 @@ import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { roomActivity } from '../src/activity.js';
 import { canWake, offersWake, parkedState, stillStarting, wakeRoom, wakeSession, type WakeDeps } from '../src/wake.js';
 import { basePath, herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+
+const test = testOn(import.meta.url);
 
 const sendToRoom = async (...args: Parameters<typeof deliverToRoom>) => (await deliverToRoom(...args)).result;
 

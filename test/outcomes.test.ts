@@ -1,6 +1,5 @@
-import { test } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
-import { mode } from './win32.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,6 +7,8 @@ import { join } from 'node:path';
 import { appendOutcomeLine, buildCloseLine, buildUpdateLine, countBlocks, finalClose, OUTCOMES, outcomesFile, type CloseFacts } from '../src/outcomes.js';
 import { roomDir } from '../src/paths.js';
 import { tallyOf, type RoomRecord } from '../src/rooms.js';
+
+const test = testOn(import.meta.url);
 
 function home(): { env: NodeJS.ProcessEnv; done: () => void } {
   const dir = mkdtempSync(join(tmpdir(), 'maitre-outcomes-'));

@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { findBinary } from '../src/open-app.js';
 import { writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
 import { spawnSync } from 'node:child_process';
@@ -149,7 +150,7 @@ after(() => sb.restore());
 
 test('1. the sandbox: fakes first on PATH, every home under the sandbox', () => {
   for (const n of ['claude', 'gh']) {
-    const p = spawnSync('sh', ['-c', `command -v ${n}`], { env: sb.env, encoding: 'utf8' }).stdout.trim();
+    const p = findBinary(n, sb.env) ?? '';
     assert.ok(p.startsWith(sb.bin), p);
   }
   for (const e of [sb.env, process.env]) {

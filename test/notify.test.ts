@@ -1,5 +1,6 @@
 import { CHILD_ENV } from './as-linux.js';
-import { test, afterEach } from 'node:test';
+import { afterEach } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { EventEmitter } from 'node:events';
@@ -20,6 +21,8 @@ import type { Answer, AnswerResult } from '../src/answer.js';
 import type { Block, RoomState } from '../src/room-state.js';
 import type { HookLine } from '../src/events.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FAKE_NOTIFY = join(ROOT, 'test', 'fixtures', 'fake-notify-send.mjs');

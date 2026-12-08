@@ -1,8 +1,7 @@
-import { test } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
 import { basePath } from './herdr-sandbox.js';
 import { writeExe } from './fake-exe.js';
-import { mode } from './win32.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -16,6 +15,8 @@ import { readIndex, writeIndex } from '../src/projects.js';
 import { transcriptLines } from '../src/transcripts.js';
 import type { TaskType } from '../src/task-types.js';
 import { assistant, at, meta, user, writeTranscript } from './transcript-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MAITRE = join(ROOT, 'bin', 'maitre');

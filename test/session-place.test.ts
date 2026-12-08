@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { gitEnv, placeFor, PLACE_TTL_MS } from '../src/session-place.js';
 import { gitCommonDir } from '../src/worktree.js';
+
+const test = testOn(import.meta.url);
 
 interface World {
   root: string;

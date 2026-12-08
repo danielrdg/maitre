@@ -131,7 +131,7 @@ test('minutes: file name, front matter, links and the exact haiku call', async (
     c.env.FAKE_CLAUDE_STDOUT = envelope('## What was asked\nfix\n\n## What was done\nfixed\n\n## Links\nnone\n\n## Loose ends\nnone');
     const t = c.transcript([user('fix the bug'), assistant([{ type: 'text', text: 'fixed ``` it' }])]);
     const path = await writeMinutes({ rec: c.rec(), activity: { ...ACT, transcript: t, session: sessionOf(t) }, closedBy: 'janitor', looseEnds: ['unpushed commits'], ignoredGone: ['.env'] }, c.env);
-    assert.match(path, /\/memory\/minutes\/2026-12-31-alpha\.md$/);
+    assert.match(path, /[\\/]memory[\\/]minutes[\\/]2026-12-31-alpha\.md$/);
     const text = readFileSync(path, 'utf8');
     assert.match(text, /^---\nroom: "alpha"\nproject: "proj"\nbranch: "maitre\/alpha"\nmodel: "opus"\nopened: 2026-11-01T09:00:00.000Z\nclosed: \S+\nclosedBy: janitor\n---/);
     assert.ok(text.includes('[[proj]]') && text.includes('[[alpha]]'));

@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -6,6 +6,8 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeProjectsDir, findTranscripts, TranscriptSkip, transcriptLines } from '../src/transcripts.js';
 import { user, writeTranscript } from './transcript-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const DAY = 24 * 60 * 60 * 1000;
 

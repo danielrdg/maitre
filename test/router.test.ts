@@ -1,7 +1,7 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
-import { mode } from './win32.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -21,6 +21,8 @@ import { queuedRooms, readFailed, readQueue } from '../src/doorman.js';
 import { openingFile, queueLock, writeQueue } from '../src/queue.js';
 import { QUEUE_HINT } from '../src/router.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+
+const test = testOn(import.meta.url);
 
 const route = async (...args: Parameters<typeof routeDetailed>) => (await routeDetailed(...args)).route;
 

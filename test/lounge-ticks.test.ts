@@ -1,5 +1,6 @@
 import { after, test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { STOPPED } from './win32.js';
 import { writeExe } from './fake-exe.js';
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -498,7 +499,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) test(`maitre serve runs the
     assert.ok(names.includes('c'));
   } finally {
     child.kill(signal);
-    assert.equal(await exited, 0);
+    assert.equal(await exited, STOPPED);
   }
   assert.equal(JSON.parse(readFileSync(loungeFile(sb.env), 'utf8')).pid, 0, 'lounge.json released');
   const stray = readdirSync(sb.home, { recursive: true, encoding: 'utf8' }).filter((f) => /(\.tmp|\.lock|(^|\/)closing)$/.test(f));

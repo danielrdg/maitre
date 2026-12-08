@@ -69,7 +69,7 @@ test('verify-run cli runs maitre on a throwaway home inside the run folder and s
     const saved = readFileSync(join(run, 'cli-projects.txt'), 'utf8');
     assert.match(saved, /^\$ maitre projects\n/);
     assert.match(saved, /\nexit: 0\n$/);
-    assert.match(saved, new RegExp(`MAITRE_HOME=${run}/home`));
+    assert.ok(saved.includes(`MAITRE_HOME=${join(run, 'home')}`), saved);
     assert.equal(existsSync(join(run, 'fakebin', 'herdr')), true);
   } finally {
     rmSync(run, { recursive: true, force: true });

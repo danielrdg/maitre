@@ -1,7 +1,7 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
-import { mode } from './win32.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
@@ -20,6 +20,8 @@ import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { basePath, herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 import { procReader } from '../src/outside.js';
 import { writeEntry } from './outside-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const sendToRoom = async (...args: Parameters<typeof deliverToRoom>) => (await deliverToRoom(...args)).result;
 

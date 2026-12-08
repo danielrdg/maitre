@@ -1,4 +1,5 @@
-import { test, after } from 'node:test';
+import { after } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -11,6 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { createHmac } from 'node:crypto';
 import { readLoungeInfo } from '../src/lounge-file.js';
 import { runtimeContent, runtimeFile } from '../src/runtime-pointer.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const RUN_SH = join(ROOT, 'plugin', 'hooks', 'run.sh');

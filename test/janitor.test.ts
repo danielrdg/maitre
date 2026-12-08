@@ -4,7 +4,7 @@ import { writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { roomActivity } from '../src/activity.js';
 import { closingFile, isClosing, processStart, releaseClosing, takeClosing } from '../src/closing.js';
@@ -579,7 +579,7 @@ test('a closing marker left by a dead pid is taken over and the half-done close 
 
   assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: ['not running, its folder is already gone'] }]);
   assert.equal(readRoom('a')!.closedBy, 'janitor');
-  assert.deepEqual(minutesFiles(), [minutes.split('/').pop()], 'the minutes already written are kept, not written twice');
+  assert.deepEqual(minutesFiles(), [basename(minutes)], 'the minutes already written are kept, not written twice');
   assert.equal(existsSync(closingFile('a')), false);
   assert.ok(branchExists(p.path, 'maitre/a'));
 });

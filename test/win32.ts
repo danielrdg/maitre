@@ -6,6 +6,9 @@ import { fileURLToPath } from 'node:url';
 // Windows keeps no POSIX permission bits: node reports 0o666 for whatever is writable.
 export const mode = (bits: number): number => (process.platform === 'win32' ? 0o666 : bits);
 
+// How a child ends when the test stops it with a signal: Windows has none and just ends it.
+export const STOPPED = process.platform === 'win32' ? null : 0;
+
 // A path as hook commands and the runtime pointer write it.
 export const slash = (path: string): string => path.split(sep).join('/');
 

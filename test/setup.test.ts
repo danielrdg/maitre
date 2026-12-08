@@ -1,5 +1,6 @@
 import { CHILD_ENV, REAL_PLATFORM } from './as-linux.js';
-import { after, test } from 'node:test';
+import { after } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync } from 'node:child_process';
@@ -12,6 +13,8 @@ import { KEYBINDING_PATH, MARKER, parseSetupArgs, parseStrings, planSetup, type 
 import { runtimeContent } from '../src/runtime-pointer.js';
 import { fakeBin } from './fake-bin.js';
 import { assistant, at, user, writeTranscript } from './transcript-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
 const MAITRE = join(REPO, 'bin', 'maitre');

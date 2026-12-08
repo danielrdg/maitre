@@ -267,7 +267,7 @@ interface Ran {
   stderr: string;
 }
 
-function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal; onSpawn?: (pid: number) => void }): Promise<Ran> {
+function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal; shell?: boolean; onSpawn?: (pid: number) => void }): Promise<Ran> {
   return new Promise((done) => {
     const child = execFile(cmd, args, { ...opts, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
       if (err === null) return done({ stdout, stderr, code: 0, killed: false });
@@ -385,6 +385,11 @@ export class VerifyLive extends Error {}
 
 const CLEANUP_MS = 5 * 60_000;
 
+// The project's cleanup command with the run folder as its last argument: sh, or cmd.exe on Windows.
+export function cleanupCall(cmd: string, runDir: string, platform: NodeJS.Platform = process.platform): { file: string; args: string[]; shell: boolean } {
+  return platform === 'win32' ? { file: `${cmd} "${runDir}"`, args: [], shell: true } : { file: '/bin/sh', args: ['-c', `${cmd} "$1"`, 'sh', runDir], shell: false };
+}
+
 // A run folder whose pid file names a process still running (the same one: its start time matches).
 function liveRun(pidFile: string): boolean {
   let o: unknown;
@@ -483,7 +488,8 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   // The project's cleanup (its stack down, say), in the worktree with the run folder; told, never fatal.
   const cleanup = async (): Promise<void> => {
     if (cleanupCmd === undefined || !existsSync(worktree)) return;
-    const r = await run0('/bin/sh', ['-c', `${cleanupCmd} "$1"`, 'sh', runDir], { cwd: worktree, env: verifierEnv, timeout: CLEANUP_MS });
+    const call = cleanupCall(cleanupCmd, runDir);
+    const r = await run0(call.file, call.args, { cwd: worktree, env: verifierEnv, timeout: CLEANUP_MS, shell: call.shell });
     if (r.code !== 0) warnings.push(`the cleanup command failed (${r.killed ? 'timed out' : `exit ${String(r.code)}`})${firstLine(r.stderr) === '' ? '' : `: ${firstLine(r.stderr)}`}`);
   };
   if (liveRun(pidFile)) throw new VerifyLive(`a run is live for ${prUrl} at ${sha7}`);

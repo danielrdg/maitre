@@ -1,4 +1,5 @@
-import { after, test } from 'node:test';
+import { after } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
@@ -16,6 +17,8 @@ import {
 import { fakeBin } from './fake-bin.js';
 import { box, fakeTmux, suggestionBox, type FakeTmux } from './fake-tmux.js';
 import { herdrSandbox } from './herdr-sandbox.js';
+
+const test = testOn(import.meta.url);
 
 const UID = process.getuid?.() ?? 1000;
 const SESSION = '0a1b2c3d-0000-4000-8000-000000000001';

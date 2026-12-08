@@ -37,6 +37,8 @@ const env = { ...process.env };
 if (process.platform === 'darwin') env.TMPDIR = realpathSync(tmpdir());
 if (process.platform === 'win32') {
   env.TEMP = env.TMP = realpathSync.native(tmpdir());
+  // Git for Windows' system config turns on core.autocrlf; the sandboxes run git without it.
+  env.GIT_CONFIG_NOSYSTEM = '1';
   // The variable is `Path` there, and tests copy the environment into plain objects and read PATH.
   const { Path } = env;
   if (Path !== undefined) {

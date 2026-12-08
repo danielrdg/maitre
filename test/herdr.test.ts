@@ -1,4 +1,5 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
@@ -26,6 +27,8 @@ import {
   sendText,
   shellQuote,
 } from '../src/herdr.js';
+
+const test = testOn(import.meta.url);
 
 const FAKE = fileURLToPath(new URL('../../test/fixtures/fake-herdr.mjs', import.meta.url));
 const SAVED = { ...process.env };
@@ -241,7 +244,7 @@ test('a herdr call that cannot start names the subcommand only, never its argume
   await assert.rejects(prompt('w1:p1', secret, { wait: false }), (e: unknown) => {
     const err = e as { code?: string; message: string };
     assert.equal(err.code, 'exec_failed');
-    assert.equal(err.message, 'herdr agent prompt: E2BIG');
+    assert.equal(err.message, `herdr agent prompt: ${process.platform === 'win32' ? 'ENAMETOOLONG' : 'E2BIG'}`);
     return true;
   });
 });

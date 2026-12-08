@@ -27,8 +27,9 @@ export function writeExe(path: string, script: string): void {
 }
 
 function shim(path: string, program: string, args: string): void {
-  copyFileSync(LAUNCHER, `${path}.exe`);
-  writeFileSync(`${path}.shim`, `${program}\n${args}\n`);
+  const base = path.replace(/\.exe$/i, '');
+  copyFileSync(LAUNCHER, `${base}.exe`);
+  writeFileSync(`${base}.shim`, `${program}\n${args}\n`);
 }
 
 // The real program of that name, for a sandbox whose PATH is `dir` alone.

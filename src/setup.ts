@@ -57,7 +57,7 @@ export type Action =
   | { kind: 'write'; path: string; mode: number; content: string; hash?: true }
   | { kind: 'copy'; from: string; to: string }
   | { kind: 'run'; argv: string[]; optional?: string }
-  | { kind: 'gset'; schema: string; path?: string; key: string; value: string; previous?: string }
+  | { kind: 'gset'; schema: string; path?: string; key: string; value: string; previous?: string; forget?: true }
   | { kind: 'remove'; path: string }
   | { kind: 'rmdir'; path: string }
   | { kind: 'note'; text: string };
@@ -256,7 +256,24 @@ function accelHolders(accel: string, customList: string[], probe: Probe): Holder
   return out;
 }
 
-function planShortcut(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe, p: Paths): Action[] {
+const isTray = (s: SettingEntry): boolean => s.schema === TRAY_SCHEMA && s.key === TRAY_KEY && s.previous !== undefined;
+
+// Added to the list as it is now: writing the old value would undo what the user changed since setup.
+function withReleased(current: string[], previous: string): string[] {
+  if (current.some((v) => sameAccel(v, RELEASABLE))) return current;
+  return [...current, parseStrings(previous)?.find((v) => sameAccel(v, RELEASABLE)) ?? '<Super>m'];
+}
+
+// A run that moves the shortcut off <Super>m gives it back to the tray and forgets the entry.
+function planTrayReturn(opts: SetupOptions, probe: Probe, manifest: Manifest): Action[] {
+  const previous = manifest.settings.find(isTray)?.previous;
+  if (previous === undefined || sameAccel(opts.shortcut, RELEASABLE) || !parseStrings(previous)?.some((v) => sameAccel(v, RELEASABLE))) return [];
+  const current = parseStrings(probe.gsettings(['get', TRAY_SCHEMA, TRAY_KEY]) ?? '');
+  if (current === undefined) return [{ kind: 'note', text: `cannot read ${TRAY_KEY}, so <Super>m is not back in it yet; --uninstall gives it back` }];
+  return [{ kind: 'gset', schema: TRAY_SCHEMA, key: TRAY_KEY, value: gvList(withReleased(current, previous)), forget: true }];
+}
+
+function planShortcut(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe, p: Paths, manifest: Manifest): Action[] {
   const command = `${shellWord(p.wrapper)} prompt`;
   if (!(env.XDG_CURRENT_DESKTOP ?? '').includes('GNOME') || probe.which('gsettings') === undefined) {
     return [{ kind: 'note', text: `to open the prompt with a shortcut, bind this command in your desktop's keyboard settings: ${command}` }];
@@ -284,6 +301,8 @@ function planShortcut(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe, 
   ]) {
     actions.push({ kind: 'gset', schema: CUSTOM, path: KEYBINDING_PATH, key, value: gvString(value) });
   }
+  // After the binding has moved, so the tray and maître never both hold <Super>m.
+  actions.push(...planTrayReturn(opts, probe, manifest));
   return actions;
 }
 
@@ -375,8 +394,8 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
       actions.push({ kind: 'write', path: p.unit, mode: 0o644, content: unitContent(env, p) });
       if (probe.which('systemctl') === undefined) actions.push({ kind: 'note', text: 'systemctl not found: the service is written but not started; maitre open starts the lounge when needed' });
       else {
-        actions.push({ kind: 'run', argv: ['systemctl', '--user', 'daemon-reload'] }, { kind: 'run', argv: ['systemctl', '--user', 'enable', '--now', 'maitre'] });
-        // enable --now leaves a running unit alone; KillMode=process keeps the rooms through the restart.
+        actions.push({ kind: 'run', argv: ['systemctl', '--user', 'daemon-reload'] }, { kind: 'run', argv: ['systemctl', '--user', 'reenable', 'maitre'] }, { kind: 'run', argv: ['systemctl', '--user', 'start', 'maitre'] });
+        // reenable also drops links an older [Install] section left; start leaves a running unit alone; KillMode=process keeps the rooms through the restart.
         if (probe.read(p.unit) !== undefined) actions.push({ kind: 'run', argv: ['systemctl', '--user', 'try-restart', 'maitre'] });
       }
     }
@@ -391,7 +410,7 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
   }
   actions.push(ours(p.desktop) ? { kind: 'write', path: p.desktop, mode: 0o644, content: desktopContent(p) } : left(p.desktop, 'the app entry is not installed'));
 
-  if (!opts.noShortcut) actions.push(...planShortcut(opts, env, probe, p));
+  if (!opts.noShortcut) actions.push(...planShortcut(opts, env, probe, p, manifest));
 
   actions.push(...planPointer(probe, p, manifest, left));
   actions.push(...planPlugin(opts, probe, answer));
@@ -476,7 +495,6 @@ export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe:
   for (const path of [...icons.flatMap((f) => [dirname(f.path), dirname(dirname(f.path))]), dirname(p.wrapper)]) actions.push({ kind: 'rmdir', path });
 
   const isKeybinding = (s: SettingEntry) => (s.schema === MEDIA_KEYS && s.key === 'custom-keybindings') || (s.schema === CUSTOM && s.path === KEYBINDING_PATH);
-  const isTray = (s: SettingEntry) => s.schema === TRAY_SCHEMA && s.key === TRAY_KEY && s.previous !== undefined;
   const keybinding = manifest.settings.some(isKeybinding);
   const tray = manifest.settings.find(isTray);
   // Settings that could not be undone stay in installed.json, so a later --uninstall can finish the job.
@@ -502,9 +520,7 @@ export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe:
       keepTray = true;
       pending.push(`${TRAY_KEY} (${gsettings ? 'cannot read it' : 'gsettings not found'}; it was ${tray.previous})`);
     } else if (!current.some((v) => sameAccel(v, RELEASABLE))) {
-      // Added to the list as it is now: writing the old value would undo what the user changed since setup.
-      const accel = parseStrings(tray.previous)?.find((v) => sameAccel(v, RELEASABLE)) ?? '<Super>m';
-      actions.push({ kind: 'gset', schema: TRAY_SCHEMA, key: TRAY_KEY, value: gvList([...current, accel]) });
+      actions.push({ kind: 'gset', schema: TRAY_SCHEMA, key: TRAY_KEY, value: gvList(withReleased(current, tray.previous)) });
     } else actions.push({ kind: 'note', text: `left ${TRAY_KEY} as it is: <Super>m is already back in it` });
   }
   if (plugin !== 'no' && pluginInstalled(probe)) actions.push({ kind: 'note', text: `kept maître's Claude Code plugin; remove it with: claude plugin uninstall ${PLUGIN_ID}` });
@@ -605,12 +621,12 @@ function writeFile(path: string, content: string | Buffer, mode: number, mh: str
 function apply(actions: Action[], env: NodeJS.ProcessEnv, record: boolean, log: (line: string) => void): void {
   const p = setupPaths(env);
   const manifest = parseManifest(systemProbe(env).read(p.manifest));
+  const same = (a: SettingEntry, b: SettingEntry): boolean => a.schema === b.schema && a.path === b.path && a.key === b.key;
   const keep = (file?: FileEntry, setting?: SettingEntry): void => {
     if (!record) return;
     if (file !== undefined) manifest.files = [...manifest.files.filter((f) => f.path !== file.path), file];
     if (setting !== undefined) {
-      const same = (s: SettingEntry) => s.schema === setting.schema && s.path === setting.path && s.key === setting.key;
-      const old = manifest.settings.find(same);
+      const old = manifest.settings.find((s) => same(s, setting));
       // The first recorded value is the user's own; a re-run must not replace it with maître's.
       if (old === undefined) manifest.settings.push(setting);
       else if (old.previous === undefined && setting.previous !== undefined) old.previous = setting.previous;
@@ -630,8 +646,13 @@ function apply(actions: Action[], env: NodeJS.ProcessEnv, record: boolean, log: 
       const setting: SettingEntry = { schema: a.schema, key: a.key };
       if (a.path !== undefined) setting.path = a.path;
       if (a.previous !== undefined) setting.previous = a.previous;
-      keep(undefined, setting);
+      if (!a.forget) keep(undefined, setting);
       runArgv(['gsettings', 'set', a.path !== undefined ? `${a.schema}:${a.path}` : a.schema, a.key, a.value], env);
+      // Forgotten only once the set worked, so a failure leaves it for --uninstall.
+      if (a.forget) {
+        manifest.settings = manifest.settings.filter((s) => !same(s, setting));
+        writeJsonAtomic(p.manifest, manifest);
+      }
     } else if (a.kind === 'run') {
       try {
         runArgv(a.argv, env);

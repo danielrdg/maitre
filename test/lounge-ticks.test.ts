@@ -1,7 +1,7 @@
 import { after, test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { closingFile, isClosing, ownsClosing, processStart, releaseClosing, takeClosing } from '../src/closing.js';
@@ -474,7 +474,7 @@ test('a ticking lounge closes an idle clean room and opens the queued one', asyn
   assert.equal(seen.includes('c:exit'), false, 'never walked out');
 });
 
-test('maitre serve runs the ticks: the idle room is closed and leaves the lounge, the queued one opens; SIGTERM exits 0', async () => {
+for (const signal of ['SIGTERM', 'SIGINT'] as const) test(`maitre serve runs the ticks: the idle room is closed and leaves the lounge, the queued one opens; ${signal} exits 0`, async () => {
   await idleAndQueued();
   const child = spawn(process.execPath, [MAITRE, 'serve', '--port', '0'], { env: sb.env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
@@ -497,9 +497,12 @@ test('maitre serve runs the ticks: the idle room is closed and leaves the lounge
     assert.equal(names.includes('a'), false, 'the closed room left the lounge');
     assert.ok(names.includes('c'));
   } finally {
-    child.kill('SIGTERM');
+    child.kill(signal);
     assert.equal(await exited, 0);
   }
+  assert.equal(JSON.parse(readFileSync(loungeFile(sb.env), 'utf8')).pid, 0, 'lounge.json released');
+  const stray = readdirSync(sb.home, { recursive: true, encoding: 'utf8' }).filter((f) => /(\.tmp|\.lock|(^|\/)closing)$/.test(f));
+  assert.deepEqual(stray, []);
 });
 
 // --- the PR timer

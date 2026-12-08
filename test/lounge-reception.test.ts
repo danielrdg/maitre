@@ -40,6 +40,7 @@ import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FAKE_CLAUDE = join(ROOT, 'test', 'fixtures', 'fake-claude-router.mjs');
+const FAKE_GH = join(ROOT, 'test', 'fixtures', 'fake-gh.mjs');
 const TOKEN = 'b'.repeat(64);
 const FAST = { trustTimeoutMs: 120_000, pollMs: 10 };
 const GIT_ENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
@@ -58,8 +59,8 @@ beforeEach(() => {
   writeFileSync(join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
   chmodSync(join(sb.bin, 'claude'), 0o755);
   // A close by hand may ask `gh` about a PR: never the machine's own.
-  writeFileSync(join(sb.bin, 'gh'), "#!/bin/sh\necho '[]'\n", { mode: 0o755 });
-  Object.assign(process.env, { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_EXIT: '0', FAKE_CLAUDE_SLEEP_MS: '0' });
+  writeFileSync(join(sb.bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`, { mode: 0o755 });
+  Object.assign(process.env, { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_EXIT: '0', FAKE_CLAUDE_SLEEP_MS: '0', FAKE_GH_LOG: join(sb.dir, 'gh.log') });
 });
 
 afterEach(async () => {

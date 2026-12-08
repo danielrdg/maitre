@@ -154,6 +154,25 @@ test('an idle, clean code room is closed: minutes, tab closed, worktree removed,
   assert.deepEqual(await janitorTick(), [], 'a closed room is not looked at again');
 });
 
+test('a clean worktree with a submodule is left in place: git refuses to remove it without --force', async () => {
+  const p = project();
+  const sub = join(sb.dir, 'sub');
+  git(sb.dir, 'init', '-q', '-b', 'main', sub);
+  git(sub, 'commit', '-q', '--allow-empty', '-m', 'sub');
+  git(p.path, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'lib');
+  git(p.path, 'commit', '-q', '-m', 'lib');
+  git(p.path, 'push', '-q', 'origin', 'main');
+  const rec = await open('a', 'proj');
+  git(rec.dir, '-c', 'protocol.file.allow=always', 'submodule', 'update', '-q', '--init');
+  age('a', 5 * HOURS);
+
+  const [d] = await janitorTick();
+  assert.equal(d!.decision, 'close');
+  assert.match(d!.reasons.join('\n'), /worktree kept at .*submodules/);
+  assert.ok(existsSync(join(rec.dir, 'lib', '.git')));
+  assert.ok(branchExists(p.path, 'maitre/a'));
+});
+
 test('an idle room with commits not pushed goes to the couch, and nothing is removed', async () => {
   const p = project();
   const rec = await open('a', 'proj');

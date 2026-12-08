@@ -1,0 +1,24 @@
+[0m[2m│ [0m[1mO verificador não consegue rodar o app Android logado neste ambiente (disco [0m
+[0m[2m│[0m [0m[1mquase cheio e o CI não publica APK). Como você quer que ele prove as telas que[0m
+[0m[2m│[0m [0m[1mprecisam de login antes de eu abrir o PR?[0m
+
+[0m[38;2;177;185;249m❯ [0m[38;2;153;153;153m1. [0m[38;2;177;185;249mSó testes unitários[0m
+     [0m[38;2;153;153;153mO verificador roda lint, build e os testes unitários do que mudou. Claim [0m
+     [0m[38;2;153;153;153mque precisa de dados logados vira BLOCKED, como o client-web faz com regra [0m
+     [0m[38;2;153;153;153mdo backend.[0m
+  [0m[38;2;153;153;153m2. [0mAndroid + serv-core local
+     [0m[38;2;153;153;153mSobe Mongo/Postgres/Redis + serv-core bootRun com o usuário seed e aponta o[0m
+     [0m[38;2;153;153;153mapp para 10.0.2.2:8080. Pesado (mais ~2 builds Java, imagens Docker), e o [0m
+     [0m[38;2;153;153;153musuário não tem fazenda: prova pouco além do login.[0m
+  [0m[38;2;153;153;153m3. [0mConta de teste no staging
+     [0m[38;2;153;153;153mVocê cria/indica uma conta de QA do staging (não de pessoa) e onde guardar [0m
+     [0m[38;2;153;153;153ma credencial para o verificador. Cobre as telas logadas com dados reais de [0m
+     [0m[38;2;153;153;153mstaging.[0m
+  [0m[38;2;153;153;153m4. [0mPausar até resolver disco/CI
+     [0m[38;2;153;153;153mPrimeiro liberar disco e/ou adicionar um job que publique o APK debug no [0m
+     [0m[38;2;153;153;153mpr-checks, depois retomo.[0m
+  [0m[38;2;153;153;153m5. Type something.[0m
+[0m[38;2;153;153;153m────────────────────────────────────────────────────────────────────────────────[0m
+  6. Chat about this
+[0m[38;2;255;193;7m ↑ 2 more lines [0m
+[0m[38;2;153;153;153mEnter to select · ↑/↓ to navigate · Esc to cancel[0m

@@ -1,0 +1,16 @@
+  [0m[38;2;177;185;249m❯ [0m[38;2;153;153;153m1. [0m[38;2;177;185;249mSó testes unitários[0m
+       [0m[38;2;153;153;153mO verificador roda lint, build e os testes unitários do que mudou. Claim que [0m
+       [0m[38;2;153;153;153mprecisa de dados logados vira BLOCKED, como o client-web faz com regra do [0m
+       [0m[38;2;153;153;153mbackend.[0m
+    [0m[38;2;153;153;153m2. [0mAndroid + serv-core local
+       [0m[38;2;153;153;153mSobe Mongo/Postgres/Redis + serv-core bootRun com o usuário seed e aponta o app [0m
+       [0m[38;2;153;153;153mpara 10.0.2.2:8080. Pesado (mais ~2 builds Java, imagens Docker), e o usuário não[0m
+       [0m[38;2;153;153;153mtem fazenda: prova pouco além do login.[0m
+    [0m[38;2;153;153;153m3. [0mConta de teste no staging
+       [0m[38;2;153;153;153mVocê cria/indica uma conta de QA do staging (não de pessoa) e onde guardar a [0m
+       [0m[38;2;153;153;153mcredencial para o verificador. Cobre as telas logadas com dados reais de staging.[0m
+  [0m[38;2;153;153;153m↓ 4. [0mPausar até resolver disco/CI
+       [0m[38;2;153;153;153mPrimeiro liberar disco e/ou adicionar um job que publique o APK debug no [0m
+       [0m[38;2;153;153;153mpr-checks, depois retomo.[0m
+[0m[38;2;255;193;7m ↑ 6 more lines [0m
+  [0m[38;2;153;153;153m↑/↓ to navigate · Enter to select · Esc to cancel[0m

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { freeTextField, promptShown, readPrompt, sameOptions, showsOption } from '../src/prompt-screen.js';
+import { LONG, PARA, SHORT } from './prompt-blocks.js';
 
 const DIR = fileURLToPath(new URL('../../test/fixtures/prompts/', import.meta.url));
 const screen = (name: string): string => readFileSync(`${DIR}${name}.ansi`, 'utf8');
@@ -74,10 +75,88 @@ const EXPECTED: Record<string, ReturnType<typeof readPrompt>> = {
   'folder-trust': { kind: 'other' },
 };
 
+// Long and multi-paragraph questions carry a "│ " bar; 2.1.339 draws another layout altogether.
+const ASKED: Record<string, typeof LONG> = {
+  'ask-cc21337-long-60x60': LONG,
+  // The header scrolled out of view ("↑ N more lines"), the whole question still shown.
+  'ask-cc21337-long-80x24': LONG,
+  'ask-cc21339-long-80x22': LONG,
+  // One row short: the box's top rule is scrolled off.
+  'ask-cc21337-long-90x24': LONG,
+  'ask-cc21337-long-90x50': LONG,
+  'ask-cc21337-para-90x40': PARA,
+  'ask-cc21337-short-90x40': SHORT,
+  'ask-cc21339-long-60x60': LONG,
+  'ask-cc21339-long-90x50': LONG,
+  'ask-cc21339-long-200x50': LONG,
+  'ask-cc21339-short-90x40': SHORT,
+};
+const NOT_ANSWERABLE = [
+  // The dialog scrolls inside Claude Code and the question is off screen.
+  'ask-cc21339-long-90x16',
+  'ask-cc21339-multi-90x40',
+  'ask-cc21339-two-90x40',
+  'ask-cc21339-two-review-90x40',
+  'ask-cc21337-short-focused-90x40',
+  'ask-cc21337-short-typed-90x40',
+  'ask-cc21339-short-focused-90x40',
+  'ask-cc21339-short-typed-90x40',
+];
+
+const bare = (x: string): string => x.replace(/\s+/g, '');
+
+for (const [name, q] of Object.entries(ASKED)) {
+  test(`readPrompt reads the question and options of ${name}`, () => {
+    const p = readPrompt(screen(name));
+    assert.ok(p.kind === 'question', name);
+    assert.equal(bare(p.question), bare(q.question));
+    assert.ok(sameOptions(p.options, q.options));
+    assert.deepEqual(p.options.map((o) => o.digit), q.options.map((_, i) => String(i + 1)));
+    assert.equal(p.typeDigit, String(q.options.length + 1));
+  });
+}
+
+for (const name of NOT_ANSWERABLE) {
+  test(`readPrompt leaves ${name} to the terminal`, () => {
+    assert.deepEqual(readPrompt(screen(name)), { kind: 'other' });
+  });
+}
+
+test('the 2.1.339 box and a box with its top rule scrolled off still count as a prompt on screen', () => {
+  for (const name of ['ask-cc21337-long-90x24', 'ask-cc21339-long-90x50', 'ask-cc21339-multi-90x40', 'ask-cc21339-two-90x40', 'ask-cc21339-two-review-90x40']) assert.ok(promptShown(screen(name)), name);
+});
+
+test('the focused field of 2.1.337 and 2.1.339 is empty with the cursor over its placeholder, and holds typed text', () => {
+  for (const v of ['21337', '21339']) {
+    const focused = screen(`ask-cc${v}-short-focused-90x40`);
+    assert.equal(freeTextField(focused)?.typed, '', v);
+    assert.equal(freeTextField(focused)?.focused, true, v);
+    assert.equal(freeTextField(screen(`ask-cc${v}-short-typed-90x40`))?.typed, 'roxo, por favor', v);
+    // A draft that reads like the placeholder, cursor on its first letter: not dim, so it counts as text.
+    const draft = focused.replace('\x1b[2mype', 'ype');
+    assert.notEqual(draft, focused);
+    assert.notEqual(freeTextField(draft)?.typed, '', v);
+  }
+});
+
+test('with the header scrolled off, a question cut at its top never reads as the whole one', () => {
+  for (const name of ['ask-cc21337-long-80x24', 'ask-cc21339-long-80x22']) {
+    const cut = screen(name).split('\n');
+    cut.splice(cut.findIndex((l) => l.includes('O verificador não consegue')), 1);
+    const p = readPrompt(cut.join('\n'));
+    assert.ok(p.kind !== 'question' || bare(p.question) !== bare(LONG.question), name);
+  }
+});
+
+test('a "│" bar on only some rows of the question stays part of its text', () => {
+  const p = readPrompt(screen('ask-cc21337-long-90x50').replace(/│ (?=\x1b\[0m\x1b\[1me o CI)/, ''));
+  assert.ok(p.kind === 'question' && p.question.startsWith('│'));
+});
+
 test('every captured screen has an expectation', () => {
   const names = readdirSync(DIR).filter((f) => f.endsWith('.ansi')).map((f) => f.slice(0, -'.ansi'.length)).sort();
-  assert.equal(names.length, 25);
-  assert.deepEqual(names, Object.keys(EXPECTED).sort());
+  assert.equal(names.length, 44);
+  assert.deepEqual(names, [...Object.keys(EXPECTED), ...Object.keys(ASKED), ...NOT_ANSWERABLE].sort());
 });
 
 for (const [name, want] of Object.entries(EXPECTED)) {

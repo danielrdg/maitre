@@ -1,0 +1,20 @@
+Claude Code's fullscreen renderer didn't finish starting last time on this machine, so th
+is launch is using the classic renderer. It will try fullscreen again next launch; /tui c
+lassic keeps the classic renderer.
+[0m[38;2;215;119;87m ▐[0m[38;2;215;119;87m[48;2;0;0;0m▛███▛█   [0m[1mClaude Code [0m[38;2;153;153;153mv2.1.339[0m
+[0m[38;2;215;119;87m▝▜[0m[38;2;215;119;87m[48;2;0;0;0m█████[0m[38;2;215;119;87m█▀  [0m[38;2;153;153;153mOpus 5.5 · API Usage Billing[0m
+[0m[38;2;215;119;87m ▝▝   ▝▝   [0m[38;2;153;153;153m/tmp/claude-1001/s/904541889571/scratchpad/probe/work[0m
+
+
+[0m[38;2;153;153;153m[48;2;55;55;55m❯ [0m[38;2;255;255;255m[48;2;55;55;55mscenario:two[0m[48;2;55;55;55m                                                                           [0m
+
+─────────────────────────────────────────────────────────────────────────────────────────
+  [0m[1mAsk [0m Cor ✔   Tom ✔  [0m[1m[7m Submit [0m
+
+  [0m[1mCor: [0m Vermelho
+  [0m[1mTom:[0m  Vermelho
+       
+  [0m[38;2;177;185;249m❯ [0m[38;2;153;153;153m1. [0m[38;2;177;185;249mSubmit answers[0m
+    [0m[38;2;153;153;153m2. [0mCancel
+
+  [0m[38;2;153;153;153m↑/↓ to navigate · ←/→ to switch · Enter to select · Esc to cancel[0m

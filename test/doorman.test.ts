@@ -7,7 +7,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { processStart } from '../src/closing.js';
-import { RETRY_MS, activeCount, admit, appendToQueued, doormanTick, openQueued, queuedRooms, readFailed, readQueue, type QueueEntry } from '../src/doorman.js';
+import { herdrBackend } from '../src/backends/herdr.js';
+import { RETRY_MS, WAITS_FOR_USER, activeCount, admit, appendToQueued, doormanTick, openQueued, queuedRooms, readFailed, readQueue, type QueueEntry } from '../src/doorman.js';
 import { closeRoom, janitorLog } from '../src/janitor.js';
 import { memoryHold } from '../src/memory.js';
 import { roomDir } from '../src/paths.js';
@@ -671,3 +672,33 @@ test('memory pressure holds the seats too, and seat.maxPressure sets the limit',
   writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ roots: [], projects: {}, seat: { maxPressure: 50 } }));
   assert.equal(memoryHold(), undefined);
 });
+
+test('a full house no park or close can free says the queue waits for the user to end a room', async (t) => {
+  capacity(1);
+  await open('a');
+  openedEarlier('a');
+  const off = (flags: { canRead: boolean; canType: boolean }) => Object.assign(herdrBackend, flags);
+  t.after(() => off({ canRead: true, canType: true }));
+  const waiting = () => readQueue().map((e) => e.waiting);
+
+  off({ canRead: false, canType: false });
+  await admit(route('b'), ['1']);
+  assert.deepEqual(waiting(), [WAITS_FOR_USER]);
+  // A backend that reads can still close, though it cannot type.
+  off({ canRead: true, canType: false });
+  await doormanTick(process.env, { open: async () => {} });
+  assert.deepEqual(waiting(), [undefined]);
+  // One that cannot read can neither close nor park, though it types.
+  off({ canRead: false, canType: true });
+  await doormanTick(process.env, { open: async () => {} });
+  assert.deepEqual(waiting(), [WAITS_FOR_USER]);
+  // A seat freed by the user opens the head all the same.
+  killRoom('a');
+  assert.deepEqual((await doormanTick(process.env, { open: async () => {} })).opened, ['b']);
+});
+
+function killRoom(name: string): void {
+  const s = sb.state();
+  delete s.workspaces[readRoom(name)!.herdr!.workspaceId];
+  sb.setState(s);
+}

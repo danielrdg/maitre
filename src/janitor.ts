@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { isIdle, isQuiet, roomActivity, type RoomActivity } from './activity.js';
+import { isIdle, isQuiet, roomActivity, runExited, type RoomActivity } from './activity.js';
 import { closerAlive, leftMinutes, noteClosing, ownsClosing, readClosing, releaseClosing, takeClosing, type ClosingMarker } from './closing.js';
 import { settings } from './config.js';
 import { cleanEnv } from './env.js';
@@ -531,8 +531,9 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
   } catch (err) {
     return out('skip', [`could not check: herdr: ${message(err)}`]);
   }
+  const canRead = backendFor(rec).canRead;
   // Closing needs herdr to say idle: an agent in an unknown state may be in the middle of a turn.
-  if (live === 'unknown') return out('skip', ['could not check: herdr cannot tell whether the room is idle']);
+  if (live === 'unknown' && canRead) return out('skip', ['could not check: herdr cannot tell whether the room is idle']);
   const activity = roomActivity(room, env);
   const running = live !== 'not running';
   const idle = running ? live !== 'working' && live !== 'blocked' && isIdle(activity, now, t.idleMs) : true;
@@ -561,6 +562,8 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
   // A wake left its tab still starting: not running for herdr, but no dead room's closedAt (it would show parked).
   if (!running && !dryRun && !stillStarting(rec, t.windows, env)) rec = patchRoom(rec, (r) => (r.closedAt !== undefined ? r : { ...r, closedAt: Date.now() }), env);
   if (running && !dryRun) rec = markRunning(rec, env);
+  // Nothing can see a draft in its input box: only the run's own exit line says there is none left to lose.
+  if (!canRead && (running || !runExited(rec, env))) return out('skip', ['its backend cannot check the input box', ...notes]);
   const why = running ? whyPark(rec, activity, pr) : undefined;
   const parkWhy = why !== undefined && isQuiet(activity, live, now, t.releaseMs) ? why : undefined;
   const seen: Seen = { rec, live, running, activity, marker, notes, ...(parkWhy !== undefined ? { parkWhy } : {}) };

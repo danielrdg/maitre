@@ -1,4 +1,4 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
@@ -8,7 +8,9 @@ import { join, relative, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { roomActivity } from '../src/activity.js';
 import { closingFile, isClosing, processStart, releaseClosing, takeClosing } from '../src/closing.js';
-import { closeRoom, closeWithMinutes, forTests, janitorLog, janitorTick, pruneClosedRooms, PRUNE_EVENTS_AFTER_MS } from '../src/janitor.js';
+import { herdrBackend } from '../src/backends/herdr.js';
+import { terminalBackend } from '../src/backends/terminal.js';
+import { closeRoom, closeWithMinutes, formatDecisions, forTests, janitorLog, janitorTick, pruneClosedRooms, PRUNE_EVENTS_AFTER_MS } from '../src/janitor.js';
 import { writeMinutes } from '../src/minutes.js';
 import { outcomesFile } from '../src/outcomes.js';
 import { roomDir, roomsRoot } from '../src/paths.js';
@@ -1833,4 +1835,90 @@ test('pruning never follows a symlinked room folder or log', () => {
 
   assert.equal(readFileSync(join(outside, 'events.jsonl'), 'utf8'), 'keep\n');
   assert.ok(existsSync(eventsFile('linked-log')));
+});
+
+// A flag of the herdr backend turned off for one test: callers ask for the capability, never the name.
+function without(t: TestContext, ...flags: ('canRead' | 'canType')[]): void {
+  const off = (value: boolean) => Object.assign(herdrBackend, Object.fromEntries(flags.map((f) => [f, value])));
+  off(false);
+  t.after(() => off(true));
+}
+
+const UNREADABLE = 'its backend cannot check the input box';
+
+test('canRead off: a live room is never closed, couched or parked, whatever its PR or its state', async (t) => {
+  project();
+  const rec = await open('a', 'proj');
+  event('a', 'SessionStart');
+  event('a', 'Stop');
+  age('a', 5 * HOURS);
+  pr(rec, { state: 'MERGED' });
+  without(t, 'canRead');
+  for (const status of ['idle', 'unknown', 'working']) {
+    const st = sb.state();
+    st.panes[rec.herdr!.paneId]!.agent = status === 'unknown' ? 'unknown' : status;
+    sb.setState(st);
+    const [d] = await janitorTick(process.env);
+    assert.deepEqual([d!.decision, d!.reasons[0]], ['skip', UNREADABLE], status);
+  }
+  assert.equal(readRoom('a')!.closedBy, undefined);
+  assert.equal(readRoom('a')!.couch, undefined);
+  assert.equal(readRoom('a')!.seat, undefined);
+  assert.equal(exitSent(), false);
+  assert.deepEqual(minutesFiles(), []);
+});
+
+// The terminal backend is not built yet (#166): a stand-in with what §6.15 says it answers.
+test('a terminal room: skipped while it runs or without its exit line, closed with minutes after MaitreExit', async (t) => {
+  project();
+  const { herdr: _h, ...rec } = await open('a', 'proj');
+  killTabs();
+  writeRoom({ ...rec, run: 'r1', terminal: { platform: 'linux', run: 'r1' } });
+  let running = true;
+  t.mock.method(terminalBackend, 'instance', () => 'home');
+  t.mock.method(terminalBackend, 'instanceOf', () => 'home');
+  t.mock.method(terminalBackend, 'windowOf', () => 'r1');
+  t.mock.method(terminalBackend, 'ready', async () => {});
+  t.mock.method(terminalBackend, 'list', async () => (running ? [{ id: 'r1', label: 'proj / a' }] : []));
+  t.mock.method(terminalBackend, 'alive', async () => (running ? 'idle' : 'not running'));
+  const read = t.mock.method(terminalBackend, 'read', async () => '');
+  const close = t.mock.method(terminalBackend, 'close', async () => {});
+  event('a', 'SessionStart');
+  event('a', 'Stop');
+  age('a', 5 * HOURS);
+
+  const dry = () => janitorTick(process.env, { dryRun: true });
+  assert.match(formatDecisions(await dry())[0]!, new RegExp(`^a +skip +${UNREADABLE}$`));
+  // Not running by the probe alone is no proof: only the run's own exit line is.
+  running = false;
+  event('a', 'MaitreExit', { session: '', run: 'an earlier run' });
+  age('a', 5 * HOURS);
+  assert.deepEqual((await dry())[0]!.reasons, [UNREADABLE]);
+
+  event('a', 'MaitreExit', { session: '', run: 'r1' });
+  age('a', 5 * HOURS);
+  assert.equal((await dry())[0]!.decision, 'close');
+  const [d] = await janitorTick(process.env);
+  assert.equal(d!.decision, 'close');
+  assert.equal(readRoom('a')!.closedBy, 'janitor');
+  assert.equal(minutesFiles().length, 1);
+  assert.equal(read.mock.callCount() + close.mock.callCount(), 0);
+});
+
+test('canType off: a quiet room with an open PR is never parked, by the tick or its dry run', async (t) => {
+  project();
+  const rec = await open('a', 'proj');
+  event('a', 'SessionStart');
+  event('a', 'Stop');
+  age('a', 2 * HOURS);
+  pr(rec);
+  without(t, 'canType');
+  for (const dryRun of [true, false]) {
+    const [d] = await janitorTick(process.env, { dryRun });
+    assert.equal(d!.decision, 'skip');
+    assert.ok(d!.reasons.includes('its backend cannot type /exit'), d!.reasons.join('; '));
+  }
+  assert.equal((await park(readRoom('a')!, process.env)).reason, 'its backend cannot type /exit');
+  assert.equal(readRoom('a')!.seat, undefined);
+  assert.equal(exitSent(), false);
 });

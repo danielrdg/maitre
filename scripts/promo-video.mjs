@@ -1,6 +1,7 @@
 // Renders the promotional video from the lounge's own code: a 1080x1080, 60 fps MP4 with the lounge's
 // music and sound effects, rendered offline. Made-up rooms only; every random source is seeded.
 // Needs Chrome or Chromium (CHROME_PATH overrides the lookup) and ffmpeg. Run `npm run promo`.
+//   --lang en|pt-BR         the language of every text, default pt-BR
 //   --merged N [--issues-fixed N] [--days N]   add a numbers card to the closing; without --merged there is none
 //   --smoke-line "text"     the terrace caption
 //   --out file.mp4          default dist/promo/maitre-promo.mp4
@@ -19,6 +20,64 @@ import { SONGS, advance } from '../lounge/js/music.js';
 export const SIZE = 1080;
 export const FPS = 60;
 export const DEFAULT_SMOKE_LINE = 'Sim, eles fumam. São só pixels: nenhum pulmão foi ferido.';
+// Every text the video writes, by language. Room names are also the sim's agent ids.
+export const COPY = {
+  'pt-BR': {
+    smoke: DEFAULT_SMOKE_LINE,
+    title: 'maître · o lounge dos seus agentes',
+    reception: 'peça em português: a recepção abre a sala',
+    boss: 'com subagentes, a sala senta na poltrona e orquestra',
+    pass: ['verificado por um agente que não escreveu o código', 'achou um problema: o PR volta para a sala', 'a sala corrige',
+      'nova rodada de verificação', 'passou: agora é merge'],
+    hold: 'o que muda as regras espera você',
+    merged: n => (n === 1 ? '1 PR verificado e mesclado pelo pass' : `${n} PRs verificados e mesclados pelo pass`),
+    issuesFixed: n => `${n} ${n === 1 ? 'corrigido' : 'corrigidos'} após o verificador apontar problemas`,
+    days: n => (n === 1 ? 'em 1 dia' : `em ${n} dias`),
+    stage: {
+      shop: 'loja', invoice: 'nota-fiscal', billing: 'pix', signup: 'cadastro', helpers: ['leitor', 'revisor', 'busca'],
+      request: 'arruma o arredondamento da nota fiscal', you: 'você, na recepção', opened: 'sala aberta · api',
+      reply: ['vai para o andar api,', 'numa sala nova: nota-fiscal'], held: 'PR retido: muda o juiz',
+    },
+    panel: {
+      task: 'Calcular o frete no checkout',
+      issues: ['Abriu o PR do frete', 'Verificador testou com cupom', 'Frete zerado quando há cupom'],
+      fixing: ['Verificador testou com cupom', 'Frete zerado quando há cupom', 'Corrigiu o frete com cupom'],
+      passed: ['Corrigiu o frete com cupom', 'Teste novo passou', 'Segunda rodada aprovada'],
+      waiting: 'aguardando merge',
+    },
+  },
+  en: {
+    smoke: 'Yes, they smoke. Just pixels: no lungs were harmed.',
+    title: "maître · your agents' lounge",
+    reception: 'ask: the reception opens a room',
+    boss: 'with subagents, the room leads from the armchair',
+    pass: ['verified by an agent that did not write the code', 'it found a problem: the PR goes back to the room', 'the room fixes it',
+      'a new round of verification', 'it passed: now it merges'],
+    hold: 'anything that changes the rules waits for you',
+    merged: n => (n === 1 ? '1 PR verified and merged by the pass' : `${n} PRs verified and merged by the pass`),
+    issuesFixed: n => `${n} fixed after the verifier flagged issues`,
+    days: n => (n === 1 ? 'in 1 day' : `in ${n} days`),
+    stage: {
+      shop: 'shop', invoice: 'invoice', billing: 'billing', signup: 'signup', helpers: ['reader', 'reviewer', 'search'],
+      // Typed at 19 characters a second, and sent 2.3 s after the first one.
+      request: 'fix the rounding on the invoice', you: 'you, at the reception', opened: 'room opened · api',
+      reply: ['off to the api floor,', 'in a new room: invoice'], held: 'PR held: edits the judge',
+    },
+    panel: {
+      task: 'Add shipping cost to checkout',
+      issues: ['Opened the shipping PR', 'Verifier tried a coupon', 'Shipping is zero with a coupon'],
+      fixing: ['Verifier tried a coupon', 'Shipping is zero with a coupon', 'Fixed shipping with a coupon'],
+      passed: ['Fixed shipping with a coupon', 'The new test passed', 'Second round approved'],
+      waiting: 'waiting to merge',
+    },
+  },
+};
+
+// Portuguese left in an English render: its accents ('maître' has none of these), or a word of the pt-BR copy
+// or of the lounge's pt-BR dictionary that has none.
+const PORTUGUESE = /[áàâãéêíóôõúç]|(?<!\p{L})(sala|salas|andar|recepção|loja|nota|cadastro|leitor|revisor|busca|pausa|pedido|resposta|agentes|rodada|aberta|retido|frete|cupom|teste|passou|corrigiu|corrigidos?|abriu|verificador|verificando|aguardando|precisa|campainha|sobrado|cobertura|terraço|fila|em|dias?|pelo|para|que|uma?|dos|seus)(?!\p{L})/iu;
+export const portugueseLeft = texts => [...new Set(texts)].filter(t => PORTUGUESE.test(t));
+
 // 6% of the frame: no caption, panel or banner comes closer to an edge.
 export const SAFE = Math.ceil(SIZE * 0.06);
 const DURATION = [50, 60];
@@ -26,7 +85,7 @@ const DURATION = [50, 60];
 export function parseFlags(argv) {
   const { values } = parseArgs({ args: argv, options: {
     merged: { type: 'string' }, 'issues-fixed': { type: 'string' }, days: { type: 'string' }, 'smoke-line': { type: 'string' },
-    out: { type: 'string' }, qa: { type: 'boolean' },
+    out: { type: 'string' }, qa: { type: 'boolean' }, lang: { type: 'string', default: 'pt-BR' },
   } });
   const count = name => {
     const v = values[name];
@@ -37,17 +96,20 @@ export function parseFlags(argv) {
   const merged = count('merged'), issuesFixed = count('issues-fixed'), days = count('days');
   if (days !== null && merged === null) throw new Error('--days needs --merged');
   if (issuesFixed !== null && merged === null) throw new Error('--issues-fixed needs --merged');
-  const smokeLine = values['smoke-line'] ?? DEFAULT_SMOKE_LINE;
+  const { lang } = values;
+  if (!Object.hasOwn(COPY, lang)) throw new Error(`--lang takes ${Object.keys(COPY).sort().join(' or ')}, got "${lang}"`);
+  const smokeLine = values['smoke-line'] ?? COPY[lang].smoke;
   if (!smokeLine.trim()) throw new Error('--smoke-line is empty');
-  return { merged, issuesFixed, days, smokeLine, qa: values.qa === true, out: values.out ?? join(ROOT, 'dist', 'promo', 'maitre-promo.mp4') };
+  return { lang, merged, issuesFixed, days, smokeLine, qa: values.qa === true, out: values.out ?? join(ROOT, 'dist', 'promo', 'maitre-promo.mp4') };
 }
 
 // The closing's card, from the flags alone: null without them.
-export function numbersCard({ merged, issuesFixed, days }) {
+export function numbersCard({ lang, merged, issuesFixed, days }) {
   if (merged === null) return null;
-  const lines = [merged === 1 ? '1 PR verificado e mesclado pelo pass' : `${merged} PRs verificados e mesclados pelo pass`];
-  if (issuesFixed !== null) lines.push(`${issuesFixed} ${issuesFixed === 1 ? 'corrigido' : 'corrigidos'} após o verificador apontar problemas`);
-  if (days !== null) lines.push(days === 1 ? 'em 1 dia' : `em ${days} dias`);
+  const copy = COPY[lang];
+  const lines = [copy.merged(merged)];
+  if (issuesFixed !== null) lines.push(copy.issuesFixed(issuesFixed));
+  if (days !== null) lines.push(copy.days(days));
   return lines;
 }
 
@@ -79,15 +141,15 @@ export function beatTimes(n) {
 // The storyboard, counted in beats so that every cut lands on one. Each scene is [id, beats, cuts, captions];
 // cuts and captions ([text, from, to]) count from the scene's first beat. The result is in seconds.
 export function timeline(flags) {
+  const copy = COPY[flags.lang];
+  const [verified, found, fixes, again, passed] = copy.pass;
   const board = [
-    ['building', 6, [], [], { title: 'maître · o lounge dos seus agentes' }],
-    ['reception', 12, [7], [['peça em português: a recepção abre a sala', 0, 12]]],
-    ['boss', 9, [4], [['com subagentes, a sala senta na poltrona e orquestra', 0, 9]]],
+    ['building', 6, [], [], { title: copy.title }],
+    ['reception', 12, [7], [[copy.reception, 0, 12]]],
+    ['boss', 9, [4], [[copy.boss, 0, 9]]],
     ['smoke', 7, [], [[flags.smokeLine, 0, 7]]],
-    ['pass', 24, [5, 10, 13, 16, 19], [['verificado por um agente que não escreveu o código', 0, 5],
-      ['achou um problema: o PR volta para a sala', 5, 10], ['a sala corrige', 10, 13], ['nova rodada de verificação', 13, 16],
-      ['passou: agora é merge', 16, 19]]],
-    ['hold', 7, [4], [['o que muda as regras espera você', 0, 7]]],
+    ['pass', 24, [5, 10, 13, 16, 19], [[verified, 0, 5], [found, 5, 10], [fixes, 10, 13], [again, 13, 16], [passed, 16, 19]]],
+    ['hold', 7, [4], [[copy.hold, 0, 7]]],
     ['closing', 8, [], [], { url: 'github.com/danielrdg/maitre', card: numbersCard(flags) }],
   ];
   const beats = beatTimes(board.reduce((n, [, len]) => n + len, 1));
@@ -248,14 +310,17 @@ async function buildOverlay({ spec, px, lang }) {
     panelJs.renderPanel(el, { ...panelJs.panelModel(spec.agent, lang, spec.now), ...spec.model }, () => {}, { lang, portrait });
   }
   await document.fonts.ready;
-  return el.scrollHeight <= el.clientHeight + 1;
+  return { whole: el.scrollHeight <= el.clientHeight + 1, text: el.innerText };
 }
 
 // Builds window.__promo: frame(i) draws video frame i and returns it as a PNG with the boxes it drew, audio()
 // renders the sound the frames scheduled and returns a WAV. Frames must be asked for in order. Every module
 // comes from the lounge.
-async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSource, fadeSource, figureSource }) {
+async function installStage({ lang, copy, scenes, size, fps, safe, images, glyphs, layoutSource, fadeSource, figureSource }) {
   const imp = p => import(new URL(p, location.href).href);
+  // Every string any canvas draws, the lounge's own included, for the QA of the language.
+  const said = new Set(), fillText = CanvasRenderingContext2D.prototype.fillText;
+  CanvasRenderingContext2D.prototype.fillText = function (text, ...rest) { said.add(String(text)); return fillText.call(this, text, ...rest); };
   const { mulberry32 } = await imp('js/rng.js');
   // music.js fills its noise buffer from Math.random.
   Math.random = mulberry32(1234);
@@ -272,7 +337,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
   const { W, H } = statics;
   const total = scenes.reduce((s, x) => s + x.dur, 0);
   const frames = Math.round(total * fps), perStep = Math.round(fps * STEP);
-  const tr = (key, vars) => i18n.t(key, 'pt-BR', vars);
+  const tr = (key, vars) => i18n.t(key, lang, vars);
 
   // ---------- sound: one offline context behind a stand-in whose clock is the video's ----------
   // Chrome adds a node's inputs in an order that changes from run to run, and float sums depend on the order. So
@@ -312,7 +377,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
   // No ligatures: Pixelify's "fi" reads as an "A" ("nota fiscal" came out as "nota Ascal").
   g.textRendering = 'optimizeSpeed';
   const paint = fn => { const c = sized(W, H); fn(c.getContext('2d')); return c; };
-  const floors = [['loja', 'hall'], ['api', 'casino'], ['app', 'deco'], ['site', 'tiki']] // four floors fit the facade whole
+  const floors = [[copy.shop, 'hall'], ['api', 'casino'], ['app', 'deco'], ['site', 'tiki']] // four floors fit the facade whole
     .map(([project, theme], i) => ({ project, theme, floor: i + 1, locked: false }));
   const themeFor = project => themes.themeOf(floors.find(f => f.project === project).theme);
   const bgs = new Map();
@@ -436,6 +501,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
   // The slot machines' own shouts are left out: they would land on the subagents' tags.
   const hooks = (w, t, quiet) => ({
     sfx: quiet ? undefined : sfx,
+    lang,
     popup: (x, y, key, small, place) => { if (!quiet && key === 'pop.merge' && sim.onScreen(w, place)) w.popups.push({ x, y, text: tr(key), born: t, color: '#ffd45c', px: 96 }); },
   });
 
@@ -507,7 +573,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
       drawn.add(f.full);
       // What the lounge says of an orchestrator when you point at it.
       if (f.a.state !== 'boss' || !f.a.info.orchestrating) return;
-      const text = panelJs.stateText(f.a, 'pt-BR'), s = Math.min(font, 34);
+      const text = panelJs.stateText(f.a, lang), s = Math.min(font, 34);
       const half = measureIn(silk)(text, s) / 2 + 4;
       const sx = Math.max(safe + half, Math.min(size - safe - half, x)), sy = r.y - s / 2 - 8;
       if (!free(textRect(text, sx, sy, silk(s), 'center', 7))) return;
@@ -575,9 +641,9 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
 
   // A building with people in it, seen from the street.
   const street = () => world('facade', [
-    worker('a', LOOKS.a, 'loja'), worker('b', LOOKS.b, 'api'), worker('c', LOOKS.c, 'app'), worker('d', LOOKS.d, 'site'),
-    worker('e', LOOKS.e, 'api'), worker('f', LOOKS.f, 'loja'), ['g', 'smoke', smokers[13], 'api'], ['h', 'smoke', smokers[14], 'site'],
-    ['i', 'queue', smokers[0], 'loja'], ['j', 'queue', smokers[1], 'site'],
+    worker('a', LOOKS.a, copy.shop), worker('b', LOOKS.b, 'api'), worker('c', LOOKS.c, 'app'), worker('d', LOOKS.d, 'site'),
+    worker('e', LOOKS.e, 'api'), worker('f', LOOKS.f, copy.shop), ['g', 'smoke', smokers[13], 'api'], ['h', 'smoke', smokers[14], 'site'],
+    ['i', 'queue', smokers[0], copy.shop], ['j', 'queue', smokers[1], 'site'],
   ]);
   // Runs `fn` the first time a scene reaches a shot.
   const onShot = () => { let last = -1; return (shot, fn) => { if (shot !== last) { last = shot; fn(); } }; };
@@ -612,7 +678,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
       const w = world('lobby', []);
       // No queue and no doorman: the pan to the door would cut them at the left edge.
       w.npcs = w.npcs.filter(n => n.kind !== 'bouncer');
-      const request = 'arruma o arredondamento da nota fiscal';
+      const { request, invoice } = copy;
       const SEND = 3.0, OPEN = 3.4, CUT = sc.cuts[0];
       let typed = 0, sent = false, room = null;
       const once = onShot();
@@ -623,7 +689,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
           if (n > typed) { if (Math.floor(n / 3) > Math.floor(typed / 3)) sfx.pop(); typed = n; }
           if (l >= SEND && !sent) { sent = true; sfx.send(); w.ringUntil = sc.start + l + 1; }
           if (l >= OPEN && !room) {
-            room = join(w, worker('nota-fiscal', LOOKS.f, 'api'));
+            room = join(w, worker(invoice, LOOKS.f, 'api'));
             agentsJs.walkIn(w, room, 'work');
             room.x = 100;
             sfx.pop();
@@ -632,21 +698,21 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
             if (!shot) return;
             sfx.lift();
             w.agents.length = 0;
-            join(w, worker('pix', LOOKS.a, 'api'));
+            join(w, worker(copy.billing, LOOKS.a, 'api'));
             join(w, worker('login', LOOKS.b, 'api'));
-            room = join(w, worker('nota-fiscal', LOOKS.f, 'api'));
+            room = join(w, worker(invoice, LOOKS.f, 'api'));
             const [tx, ty] = [room.x, room.y];
             // It walks the last stretch from inside the frame, which holds still: no one crosses an edge.
             Object.assign(room, { x: tx + 36, y: places.FLOOR.aisleY, walking: true, path: [[tx, places.FLOOR.aisleY], [tx, ty]] });
             setView(w, 'floor:api');
-            shout(w, 'sala aberta · api', '#5fd39a', t, size / 2, 350, 1.8, 60);
+            shout(w, copy.opened, '#5fd39a', t, size / 2, 350, 1.8, 60);
           });
           if (shot) return focus(6, 247 + drift(l - CUT, sc.dur - CUT, 2), 232, size / 2, 640);
           return camera(5, pan(l, 130, 52, SEND - 0.8, OPEN) - drift(l, CUT, 10), 108);
         },
         // The floor's own pace, and a little more: the new room sits down before the scene ends.
         hurry: () => (room?.walking && w.view !== 'lobby' ? 1.4 : 0),
-        must: shot => (shot ? ['nota-fiscal'] : []),
+        must: shot => (shot ? [invoice] : []),
         over(cam, shown, l, shot) {
           if (shot) return;
           if (l < OPEN) {
@@ -655,14 +721,14 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
             box(90, 360, size - 180, 96, '#24100b', sent ? '#5fd39a' : '#d9a441', 'pedido');
             if (typed) outlined(text + (!sent && Math.floor(l * 3) % 2 ? '_' : ''), 120, 408, pixelify(40), '#f7e7c6', 'left');
             else outlined(tr('reception.placeholder'), 120, 408, pixelify(34), '#b9a68a', 'left');
-            outlined('você, na recepção', 96, 318, silk(34), '#ffd45c', 'left', 8);
+            outlined(copy.you, 96, 318, silk(34), '#ffd45c', 'left', 8);
             g.restore();
           } else {
             g.save(); g.globalAlpha = fadeAt(l - OPEN, sc.dur, 0.2);
             box(180, 330, 720, 150, '#f7e7c6', '#140b08', 'resposta');
             g.fillStyle = '#140b08'; g.font = pixelify(46); g.textAlign = 'center'; g.textBaseline = 'middle';
-            g.fillText('vai para o andar api,', size / 2, 378);
-            g.fillText('numa sala nova: nota-fiscal', size / 2, 434);
+            g.fillText(copy.reply[0], size / 2, 378);
+            g.fillText(copy.reply[1], size / 2, 434);
             g.restore();
           }
         },
@@ -674,13 +740,13 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
       const boss = look('opus', 0, 3, 'short', 'jacket', { beard: true, accent: '#efe6d6', tie: '#7a1c16' });
       const w = world('floor:app', [
         ['login', 'boss', boss, 'app', { orchestrating: 3 }],
-        ...[['leitor', LOOKS.h], ['revisor', LOOKS.i], ['busca', LOOKS.j]].map(([type, lk]) => [`login/${type}`, 'slot', lk, 'app', {}, `login ↳ ${type}`]),
+        ...[LOOKS.h, LOOKS.i, LOOKS.j].map((lk, i) => [copy.helpers[i], lk]).map(([type, lk]) => [`login/${type}`, 'slot', lk, 'app', {}, `login ↳ ${type}`]),
       ]);
       // Gathered round the armchair as one group, the middle one a step forward so the three tags have room.
       w.agents.slice(1).forEach((a, i) => Object.assign(a, { x: [455, 497, 541][i], y: [238, 276, 238][i] }));
       const done = new Set();
       const once = (key, when, l, fn) => { if (l >= when && !done.has(key)) { done.add(key); fn(); } };
-      const state = panelJs.stateText(w.agents[0], 'pt-BR');
+      const state = panelJs.stateText(w.agents[0], lang);
       return {
         world: w,
         at(l, t, shot) {
@@ -690,7 +756,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
           if (shot) return focus(8, 496 + drift(l - sc.cuts[0], sc.dur - sc.cuts[0], -8), 140, 520, 640);
           return focus(5, 500, 205 + drift(l, sc.cuts[0]), 540, 640);
         },
-        must: shot => (shot ? ['login', state] : ['login', state, '↳ leitor · login', '↳ revisor · login', '↳ busca · login']),
+        must: shot => (shot ? ['login', state] : ['login', state, ...copy.helpers.map(type => `↳ ${type} · login`)]),
         captionTop: () => true,
       };
     },
@@ -705,7 +771,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
     pass(sc) {
       const w = world('floor:api', [
         ['checkout', 'whisky', LOOKS.d, 'api', { pass: { state: 'verifying' } }],
-        worker('pix', LOOKS.a, 'api'), worker('login', LOOKS.b, 'api'),
+        worker(copy.billing, LOOKS.a, 'api'), worker('login', LOOKS.b, 'api'),
       ]);
       const star = w.agents[0];
       const once = onShot();
@@ -756,8 +822,8 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
 
     hold(sc) {
       const w = world('floor:site', [
-        ['cadastro', 'whisky', LOOKS.c, 'site', { pass: { state: 'held' } }],
-        worker('pix', LOOKS.d, 'site'), worker('login', LOOKS.a, 'site'),
+        [copy.signup, 'whisky', LOOKS.c, 'site', { pass: { state: 'held' } }],
+        worker(copy.billing, LOOKS.d, 'site'), worker('login', LOOKS.a, 'site'),
       ]);
       const held = w.agents[0];
       const once = onShot();
@@ -766,7 +832,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
         world: w,
         at(l, t, shot) {
           once(shot, () => {
-            if (!shot) { shout(w, 'PR retido: muda o juiz', '#ff8b7b', t, size / 2, 300, sc.cuts[0], 62); return; }
+            if (!shot) { shout(w, copy.held, '#ff8b7b', t, size / 2, 300, sc.cuts[0], 62); return; }
             setView(w, 'lobby');
             rings = 0;
           });
@@ -776,7 +842,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
             : focus(7, held.x + drift(l, sc.cuts[0]), held.y - 28, size / 2, 600);
         },
         chip: true,
-        must: shot => (shot ? [] : [tr('tag.needsYou', { name: 'cadastro' })]),
+        must: shot => (shot ? [] : [tr('tag.needsYou', { name: copy.signup })]),
         captionTop: () => false,
       };
     },
@@ -839,6 +905,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
 
   let current = null, index = -1, cam = null, shown = null, next = 0;
   window.__promo = {
+    said: () => [...said],
     frames,
     frame(i) {
       if (i !== next++) throw new Error(`frame ${i} out of order`);
@@ -914,23 +981,21 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
   return frames;
 }
 
-// The panels and the banner of the story, as the lounge draws them in Portuguese.
-function overlaySpecs() {
+// The panels and the banner of the story, as the lounge draws them.
+export function overlaySpecs(lang) {
+  const { panel, stage: { signup } } = COPY[lang];
   const now = 1_800_000_000_000;
   const checkout = (state, minutes, steps, pass) => ({
     id: 'checkout', label: 'checkout', state, look: { model: 'sonnet', skin: 3, hair: 0, hs: 'short', outfit: 'shirt', accent: '#f0c050' },
-    info: { live: true, since: now - minutes * 60000, task: 'Calcular o frete no checkout', where: 'api · maitre/checkout', steps, pass },
+    info: { live: true, since: now - minutes * 60000, task: panel.task, where: 'api · maitre/checkout', steps, pass },
   });
   return {
-    issues: { px: 1.4, now, agent: checkout('work', 4, ['Abriu o PR do frete', 'Verificador testou com cupom', 'Frete zerado quando há cupom'],
-      { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
-    fixing: { px: 1.4, now, agent: checkout('work', 7, ['Verificador testou com cupom', 'Frete zerado quando há cupom', 'Corrigiu o frete com cupom'],
-      { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
-    passed: { px: 1.4, now, agent: checkout('whisky', 1, ['Corrigiu o frete com cupom', 'Teste novo passou', 'Segunda rodada aprovada'],
-      { state: 'merging', round: 2, maxRounds: 3, sha: '9c1d7e4' }),
+    issues: { px: 1.4, now, agent: checkout('work', 4, panel.issues, { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
+    fixing: { px: 1.4, now, agent: checkout('work', 7, panel.fixing, { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
+    passed: { px: 1.4, now, agent: checkout('whisky', 1, panel.passed, { state: 'merging', round: 2, maxRounds: 3, sha: '9c1d7e4' }),
       // The panel's own words for 'merging' would say the merge is under way while the chip says it waits.
-      model: { pass: 'PASS · aguardando merge · 9c1d7e4' } },
-    chip: { px: 2.6, chip: true, agent: { id: 'cadastro', label: 'cadastro', state: 'whisky', info: { project: 'site', pass: { state: 'held' } } } },
+      model: { pass: `PASS · ${panel.waiting} · 9c1d7e4` } },
+    chip: { px: 2.6, chip: true, agent: { id: signup, label: signup, state: 'whisky', info: { project: 'site', pass: { state: 'held' } } } },
   };
 }
 
@@ -949,7 +1014,8 @@ function ff(args, cmd = 'ffmpeg') {
 }
 
 // Reads the finished file back, writes the contact sheet and the report, and fails on anything wrong.
-function qa(file, drawn, tmpDir) {
+// `said` is every text on screen of an English render, null for the others.
+function qa(file, drawn, tmpDir, said) {
   const duration = Number(ff(['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], 'ffprobe').stdout);
   const heard = ff(['-nostats', '-i', file, '-vn', '-af', 'volumedetect,silencedetect=noise=-50dB:d=0.4', '-f', 'null', '-']).stderr;
   const lumaFile = join(tmpDir, 'luma.txt');
@@ -974,7 +1040,8 @@ function qa(file, drawn, tmpDir) {
     }
   });
   const onScreen = [...found].map(([p, [at, n]]) => `${p} (first at ${at.toFixed(2)} s, ${n} frames)`);
-  const problems = [...mediaProblems(media), ...onScreen];
+  const left = said ? portugueseLeft(said) : [];
+  const problems = [...mediaProblems(media), ...onScreen, ...left.map(t => `Portuguese text on screen: "${t}"`)];
 
   const sheet = join(dirname(file), 'qa-sheet.png');
   // Frame 0 and every full second after it.
@@ -1001,6 +1068,7 @@ function qa(file, drawn, tmpDir) {
     row('name tags whole', `${count('tag')} tags, ${names.length} names`, none(/is cut|runs off|has no tag/)),
     row('name tags not overlapping or covered', `${count('tag')} tags`, none(/overlap|covered/)),
     row('no unfilled values', '', none(/unfilled/)),
+    ...(said ? [row('no Portuguese text on screen', `${new Set(said).size} texts read, ${left.length} Portuguese`, !left.length)] : []),
     '', `Tags read on screen: ${names.map(n => `\`${n}\``).join(', ')}.`,
     ...(problems.length ? ['', '## Problems', '', ...problems.map(p => `- ${p}`)] : []), '',
   ].join('\n'));
@@ -1045,13 +1113,15 @@ async function main() {
     await page.goto(`${origin}/banner.html`, { waitUntil: 'load' });
     await fontsReady(page);
     const images = {};
-    for (const [name, { px, ...spec }] of Object.entries(overlaySpecs())) {
-      const whole = await page.evaluate(buildOverlay, { spec, px, lang: 'pt-BR' });
+    const said = [];
+    for (const [name, { px, ...spec }] of Object.entries(overlaySpecs(flags.lang))) {
+      const { whole, text } = await page.evaluate(buildOverlay, { spec, px, lang: flags.lang });
+      said.push(...text.split('\n'));
       if (!whole) throw new CaptureError(`the ${name} panel does not show whole: shorten its text`);
       const shot = await (await page.$('[data-shot]')).screenshot({ encoding: 'base64', omitBackground: true });
       images[name] = `data:image/png;base64,${shot}`;
     }
-    const frames = await page.evaluate(installStage, { scenes, size: SIZE, fps: FPS, safe: SAFE, images, glyphs: DIGITS,
+    const frames = await page.evaluate(installStage, { lang: flags.lang, copy: COPY[flags.lang].stage, scenes, size: SIZE, fps: FPS, safe: SAFE, images, glyphs: DIGITS,
       layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString(), figureSource: figureBoxes.toString() });
 
     const silent = join(tmp, 'video.mp4');
@@ -1079,7 +1149,10 @@ async function main() {
     if (errors.length) throw new CaptureError(`page error: ${errors.join('; ')}`);
     if (strays.length) throw new CaptureError(`the page requested non-local URLs: ${strays.join(', ')}`);
     console.log(`  ${file}  ${statSync(file).size} bytes, ${frames} frames @ ${FPS} fps`);
-    if (flags.qa) qa(file, drawn, tmp);
+    if (flags.qa) {
+      said.push(...await page.evaluate(() => window.__promo.said()));
+      qa(file, drawn, tmp, flags.lang === 'en' ? said : null);
+    }
   } finally {
     await cleanup();
   }

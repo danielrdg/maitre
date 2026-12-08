@@ -2,6 +2,8 @@
 
 Everything the [README](../README.md) leaves out: how to install and run maître, what each part does, and every setting.
 
+To have the PRs your rooms open verified and merged, follow [Preparing a repository for the pass](pass-setup.md).
+
 ## Requirements
 
 - **Node.js 20 or newer.**

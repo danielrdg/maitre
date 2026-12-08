@@ -204,7 +204,7 @@ maître runs its own PRs through the pass, with the [`verify-maitre`](.claude/sk
 
 **Mistakes that come back become checks.** `maitre correct <project>` collects the last 30 days of fix commits, review comments, ISSUES verdicts and reverts, has Opus group the repeated ones into classes, and opens one room per class (three at most, `--dry-run` to only print them). Each room turns its class into a check that fails on a real past instance and passes on today's code. The pass verifies those PRs but never merges them: they change the rules, so you merge them. `maitre stats` ends with the pass record per project: PASS on the first round, ISSUES per PR, held, merged by the pass or by hand, and reverted within 14 days.
 
-The details are in [docs/design.md](docs/design.md#611-the-pass-verify-by-hand-p1).
+To set it up on your own repository, follow [Preparing a repository for the pass](docs/pass-setup.md). The details are in [docs/design.md](docs/design.md#611-the-pass-verify-by-hand-p1).
 
 ## The lounge
 

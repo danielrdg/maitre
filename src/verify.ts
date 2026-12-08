@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { loadConfig, writeJsonAtomic } from './config.js';
+import { configPath, loadConfig, writeJsonAtomic } from './config.js';
 import { processStart } from './closing.js';
 import { cleanEnv } from './env.js';
 import { maitreHome, roomDir } from './paths.js';
@@ -449,9 +449,18 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   if (repo === undefined) throw new Error(`not a PR url: ${prUrl}`);
   const clones = readIndex(env).filter((p) => p.remote !== undefined && repoOf(p.remote) === repo);
   if (clones.length === 0) throw new Error(`no indexed project has origin ${repo}; index its clone with: maitre index --root <dir>`);
-  if (clones.length > 1) throw new Error(`more than one indexed clone has origin ${repo}: ${clones.map((p) => p.path).join(', ')}`);
-  const project: Project = clones[0];
-  const pass = loadConfig(env).projects[project.name]?.pass;
+  const cfg = loadConfig(env);
+  // Of several clones, the one set up for the pass is the one in use.
+  const withPass = clones.filter((p) => Object.hasOwn(cfg.projects, p.name) && cfg.projects[p.name]?.pass !== undefined);
+  const picked = clones.length === 1 ? clones : withPass;
+  if (picked.length !== 1) {
+    throw new Error(
+      `more than one indexed clone has origin ${repo}: ${clones.map((p) => p.path).join(', ')}; ` +
+        `list the ones you do not use in "exclude" in ${configPath(env)} and run: maitre index`,
+    );
+  }
+  const project: Project = picked[0];
+  const pass = cfg.projects[project.name]?.pass;
   const skill = isObject(pass) && str(pass.skill) && pass.skill.trim() !== '' ? pass.skill : undefined;
   if (skill === undefined) throw new Error(`no verify skill for ${project.name}: set projects.${project.name}.pass.skill in ${join(maitreHome(env), 'config.json')}`);
   const cleanupCmd = isObject(pass) && str(pass.cleanup) && pass.cleanup.trim() !== '' ? pass.cleanup : undefined;

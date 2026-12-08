@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, saveConfig, settings } from '../src/config.js';
+import { excludedFolders, loadConfig, saveConfig, settings } from '../src/config.js';
 import { readIndex, scanProjects, writeIndex } from '../src/projects.js';
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
@@ -45,6 +45,35 @@ test('scanProjects lists repos, skipping worktrees and node_modules', () => {
     assert.equal(alpha.path, join(root, 'alpha'));
     assert.equal(alpha.base, 'main');
     assert.equal(alpha.branchPrefix, 'maitre/');
+  });
+});
+
+test('scanProjects leaves excluded folders out, keeping the names of the clones that stay', () => {
+  withTmp((dir) => {
+    initRepo(join(dir, 'work', 'app'));
+    initRepo(join(dir, 'old', 'app'));
+    initRepo(join(dir, 'old-too', 'other'));
+    const names = (exclude: string[]) => scanProjects([dir], { ...emptyCfg, exclude }, { HOME: dir }).map((p) => p.name).sort();
+    assert.deepEqual(names([]), ['old-app', 'other', 'work-app']);
+    // A parent folder covers what is under it, but not a sibling that only shares its prefix.
+    assert.deepEqual(names(['~/old/']), ['other', 'work-app']);
+    assert.deepEqual(names([join(dir, 'old', 'app')]), ['other', 'work-app']);
+    assert.deepEqual(names([dir]), []);
+  });
+});
+
+test('excludedFolders warns about and ignores what is not an absolute or ~/ path; a save keeps it as written', () => {
+  withTmp((dir) => {
+    const env = { MAITRE_HOME: dir, HOME: dir };
+    const exclude = ['~/a', 'rel', 7, '', join(dir, 'b')];
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ exclude }));
+    const cfg = loadConfig(env);
+    const r = excludedFolders(cfg, env);
+    assert.deepEqual(r.folders, [join(dir, 'a'), join(dir, 'b')]);
+    assert.equal(r.warnings.length, 3);
+    saveConfig(cfg, env);
+    assert.deepEqual(loadConfig(env).exclude, exclude);
+    assert.match(excludedFolders({ ...emptyCfg, exclude: 'x' as unknown as string[] }, env).warnings[0]!, /must be a list/);
   });
 });
 

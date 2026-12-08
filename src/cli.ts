@@ -12,7 +12,7 @@ import { ReceptionQueue, receptionRoutes } from './lounge-reception.js';
 import { LoungeTaken, claimLounge, liveLounge, readLoungeInfo, releaseLounge } from './lounge-file.js';
 import { startLoungeServer, TicketStore } from './lounge-server.js';
 import { ensureLounge, noWindowReason, notifyDesktop, openWindow, ticketUrl, uiLang } from './open-app.js';
-import { configPath, loadConfig, passSettings, saveConfig, settings } from './config.js';
+import { configPath, excludedFolders, loadConfig, passSettings, saveConfig, settings } from './config.js';
 import { maitreHome, roomSlug, REPO_ROOT } from './paths.js';
 import { NO_PROJECTS, readIndex, scanProjects, writeIndex } from './projects.js';
 import { formatCheck, runChecks, systemDoctorProbes } from './doctor.js';
@@ -631,6 +631,7 @@ export async function main(argv: string[]): Promise<void> {
         return;
       }
       if (args.roots.length > 0) saveConfig(cfg);
+      for (const w of excludedFolders(cfg).warnings) console.error(`maitre: warning: ${w}`);
       const projects = scanProjects(cfg.roots, cfg);
       writeIndex(projects);
       console.log(`maitre: indexed ${projects.length} project(s) under ${cfg.roots.length} root(s)`);

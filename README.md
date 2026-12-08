@@ -267,7 +267,13 @@ The bell rings only for a real block: a pending permission, a question with opti
 
 ## Configuration
 
-maître keeps its state in `MAITRE_HOME` (`~/.maitre` by default), and your settings in `$MAITRE_HOME/config.json`: the folders to index, the doorman's cap, the janitor's timing, the vault, per-project base branch, branch prefix and theme. A bad value falls back to its default with a warning. Setup also writes the `maitre` command, the service, the app icon and the shortcut; [the guide](docs/guide.md#one-step-setup-works-today) lists each one and how to remove it.
+maître keeps its state in `MAITRE_HOME` (`~/.maitre` by default), and your settings in `$MAITRE_HOME/config.json`: the folders to index and the ones to leave out, the doorman's cap, the janitor's timing, the vault, per-project base branch, branch prefix and theme. A bad value falls back to its default with a warning. Setup also writes the `maitre` command, the service, the app icon and the shortcut; [the guide](docs/guide.md#one-step-setup-works-today) lists each one and how to remove it.
+
+To leave a folder out of the index, such as an old second clone of a repository, list it in `exclude` and run `maitre index`:
+
+```json
+{"exclude": ["~/old/my-app"]}
+```
 
 The routing table ships in [`config/routing.json`](config/routing.json):
 

@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { maitreHome } from './paths.js';
 
 // In the order new floors pick them.
@@ -46,6 +47,8 @@ export interface MaitreConfig {
   projects: Record<string, ProjectOverride>;
   lang?: UiLang;
   capacity?: number;
+  // Folders the roots scan leaves out; excludedFolders() validates it.
+  exclude?: string[];
   janitor?: { idleHours?: number; intervalMinutes?: number };
   vault?: string;
   seat?: { releaseMinutes?: number; minFreeGb?: number; maxPressure?: number };
@@ -55,7 +58,7 @@ export interface MaitreConfig {
   [key: string]: unknown;
 }
 
-const KNOWN_KEYS = new Set(['roots', 'projects', 'lang', 'capacity', 'janitor', 'vault', 'seat', 'pr', 'pass']);
+const KNOWN_KEYS = new Set(['roots', 'projects', 'lang', 'exclude', 'capacity', 'janitor', 'vault', 'seat', 'pr', 'pass']);
 
 export interface Settings {
   capacity: number;
@@ -106,6 +109,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): MaitreConfig {
   // Kept as written, valid or not: settings() validates and warns, and a save must not drop what the user typed.
   // An unknown lang stays too; uiLang() warns about it.
   if (raw?.lang !== undefined) cfg.lang = asUiLang(raw.lang) ?? raw.lang;
+  if (raw?.exclude !== undefined) cfg.exclude = raw.exclude;
   if (raw?.capacity !== undefined) cfg.capacity = raw.capacity;
   if (raw?.janitor !== undefined) cfg.janitor = raw.janitor;
   if (raw?.vault !== undefined) cfg.vault = raw.vault;
@@ -178,6 +182,22 @@ export function settings(env: NodeJS.ProcessEnv = process.env): Settings {
 
 export function saveConfig(cfg: MaitreConfig, env: NodeJS.ProcessEnv = process.env): void {
   writeJsonAtomic(configPath(env), cfg);
+}
+
+// `exclude`, as absolute paths with `~/` expanded; anything else is told and ignored.
+export function excludedFolders(cfg: MaitreConfig, env: NodeJS.ProcessEnv = process.env): { folders: string[]; warnings: string[] } {
+  const raw: unknown = cfg.exclude;
+  if (raw === undefined) return { folders: [], warnings: [] };
+  if (!Array.isArray(raw)) return { folders: [], warnings: ['config: exclude must be a list of folders; ignoring it'] };
+  const home = env.HOME || homedir();
+  const folders: string[] = [];
+  const warnings: string[] = [];
+  for (const entry of raw as unknown[]) {
+    const path = typeof entry !== 'string' ? '' : entry === '~' ? home : entry.startsWith('~/') ? join(home, entry.slice(2)) : entry;
+    if (isAbsolute(path)) folders.push(resolve(path));
+    else warnings.push(`config: exclude entry ${JSON.stringify(entry)} must be an absolute path or start with ~/; ignoring it`);
+  }
+  return { folders, warnings };
 }
 
 // projects.<name>.theme, kept only when it is one of the six; anything else is told and ignored.

@@ -174,7 +174,7 @@ const SHA7 = SHA.slice(0, 7);
 
 interface Setup {
   home: string;
-  run: (verdict: unknown, opts?: { skill?: boolean; brief?: boolean; head?: string; dirty?: boolean; noClaude?: boolean; leftover?: string; twin?: boolean; noSkillFile?: boolean }) => { status: number | null; stdout: string; stderr: string; git: string[][]; claude: string[][]; gh: string[][] };
+  run: (verdict: unknown, opts?: { skill?: boolean; brief?: boolean; head?: string; dirty?: boolean; noClaude?: boolean; leftover?: string; twin?: boolean; twinPass?: boolean; noSkillFile?: boolean }) => { status: number | null; stdout: string; stderr: string; git: string[][]; claude: string[][]; gh: string[][] };
   cleanup: () => void;
 }
 
@@ -185,7 +185,7 @@ function setup(): Setup {
   const env = { MAITRE_HOME: home };
   const index = (twin: boolean) =>
     writeIndex(
-      [{ name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }, ...(twin ? [{ name: 'app-2', path: join(home, 'other', 'app'), remote: 'https://github.com/acme/app', base: 'main', branchPrefix: 'maitre/' }] : [])],
+      [...(twin ? [{ name: 'app-2', path: join(home, 'other', 'app'), remote: 'https://github.com/acme/app', base: 'main', branchPrefix: 'maitre/' }] : []), { name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }],
       env,
     );
   const pr = {
@@ -210,7 +210,7 @@ function setup(): Setup {
       if (opts.leftover !== undefined) mkdirSync(wt, { recursive: true });
       writeFileSync(
         join(home, 'config.json'),
-        JSON.stringify({ roots: [], projects: opts.skill === false ? { app: {} } : { app: { pass: { skill: '.claude/skills/verify-app/SKILL.md' } } } }),
+        JSON.stringify({ roots: [], projects: { app: opts.skill === false ? {} : { pass: { skill: '.claude/skills/verify-app/SKILL.md' } }, ...(opts.twinPass === true ? { 'app-2': { pass: {} } } : {}) } }),
       );
       if (opts.brief !== false) {
         mkdirSync(roomDir('total-row', env), { recursive: true });
@@ -360,13 +360,27 @@ test('maitre pass verify replaces a leftover worktree of the same SHA, and refus
   }
 });
 
-test('maitre pass verify refuses two indexed clones of the same repository, naming both', () => {
+test('maitre pass verify picks the one of two clones whose project has a pass entry', () => {
   const s = setup();
   try {
     const r = s.run(pass(), { twin: true });
-    assert.equal(r.status, 3);
-    assert.ok(r.stderr.includes(join(s.home, 'code', 'app')) && r.stderr.includes(join(s.home, 'other', 'app')), r.stderr);
-    assert.equal(r.claude.length, 0);
+    assert.equal(r.status, 0, r.stderr);
+    assert.ok(r.git.some((a) => a.join(' ') === `worktree add --detach ${join(s.home, 'worktrees', 'app', '.pass', `7-${SHA7}`)} ${SHA}`));
+  } finally {
+    s.cleanup();
+  }
+});
+
+test('maitre pass verify refuses clones it cannot choose between, naming them and exclude', () => {
+  const s = setup();
+  try {
+    for (const opts of [{ twin: true, twinPass: true }, { twin: true, skill: false }]) {
+      const r = s.run(pass(), opts);
+      assert.equal(r.status, 3);
+      assert.ok(r.stderr.includes(join(s.home, 'code', 'app')) && r.stderr.includes(join(s.home, 'other', 'app')), r.stderr);
+      assert.match(r.stderr, /"exclude"/);
+      assert.equal(r.claude.length, 0);
+    }
   } finally {
     s.cleanup();
   }

@@ -215,7 +215,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
   // A room sent without a kind is still starting, and its record may not be written yet: not called hand-run.
   const placed = info.kind === 'code' || info.kind === 'scratch';
   const handRun = room !== undefined && !registered && placed ? t('panel.handRun', lang) : undefined;
-  const block = !b ? undefined : outside && b.kind ? sessionBlock(b, lang, outside, hasSid) : b.kind ? liveBlock(b, lang, registered && !parked, guest ? t('panel.guest', lang) : handRun) : {
+  const block = !b ? undefined : info.live ? (outside ? sessionBlock(b, lang, outside, hasSid) : liveBlock(b, lang, registered && !parked, guest ? t('panel.guest', lang) : handRun)) : {
     reason: b.reason,
     options: b.options.map((o, i) => ({ key: 'ABC'[i], text: o.text, detail: o.detail, recommended: !!o.recommended })),
   };
@@ -248,6 +248,8 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
       ...(outsideNote ? { outsideNote } : {}),
     } : {}),
     ...waitLine(agent, info, lang),
+    ...(info.live && info.waitingOn ? { waitingOn: info.waitingOn } : {}),
+    ...(info.live && info.prUrl ? { prUrl: info.prUrl } : {}),
     ...noticeFor(info, lang),
     ...passLine(info.pass, lang),
     block,
@@ -365,16 +367,18 @@ function noteRow(doc, lang, text, title, onCopyTitle) {
   return row;
 }
 
+function prLink(doc, lang, url) {
+  const a = el(doc, 'a', null, t('panel.prLink', lang));
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener noreferrer';
+  return a;
+}
+
 function noticeBox(doc, lang, n) {
   const box = el(doc, 'div', 'prnote');
   box.append(el(doc, 'b', null, n.label), el(doc, 'div', null, n.text));
-  if (n.url) {
-    const a = el(doc, 'a', null, t('panel.prLink', lang));
-    a.href = n.url;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    box.append(a);
-  }
+  if (n.url) box.append(prLink(doc, lang, n.url));
   return box;
 }
 
@@ -408,6 +412,7 @@ export function renderPanel(root, model, onAnswer, {
   const scroll = before !== undefined && before.figure === figure && typeof before.list.scrollTop === 'number'
     ? (before.list.scrollHeight - before.list.scrollTop - before.list.clientHeight < 24 ? 'end' : before.list.scrollTop) : 'end';
   turnLists.delete(root);
+  usageNodes.delete(root);
   root.replaceChildren();
 
   const session = model.outside === true;
@@ -479,6 +484,13 @@ export function renderPanel(root, model, onAnswer, {
     return;
   }
   if (model.wait) root.append(el(doc, 'div', 'wait', model.wait));
+  if (model.waitingOn) root.append(el(doc, 'div', 'lbl', t('panel.waitingOn', lang)), el(doc, 'div', 'val', model.waitingOn));
+  // A notice about this PR already links it.
+  if (model.prUrl && model.prUrl !== model.notice?.url) {
+    const row = el(doc, 'div', 'val');
+    row.append(prLink(doc, lang, model.prUrl));
+    root.append(row);
+  }
   if (model.notice) root.append(el(doc, 'div', 'lbl', t('panel.notice', lang)), noticeBox(doc, lang, model.notice));
   if (model.pass) root.append(el(doc, 'div', 'lbl', t('panel.pass', lang)), el(doc, 'div', 'val', model.pass));
   root.append(
@@ -487,7 +499,11 @@ export function renderPanel(root, model, onAnswer, {
     el(doc, 'div', 'lbl', t('panel.steps', lang)), list,
   );
   if (model.reply) root.append(el(doc, 'div', 'lbl', t('panel.lastReply', lang)), el(doc, 'div', 'reply', model.reply));
-  if (model.usage != null) root.append(el(doc, 'div', 'lbl', model.usageLabel), el(doc, 'div', 'val', model.usage));
+  if (model.usage != null) {
+    const usage = el(doc, 'div', 'val', model.usage);
+    usageNodes.set(root, usage);
+    root.append(el(doc, 'div', 'lbl', model.usageLabel), usage);
+  }
   if (session && model.outsideNote && model.outsideNote !== model.block?.note) root.append(noteRow(doc, lang, model.outsideNote, model.outsideNote === model.appNote ? model.appTitle : '', onCopyTitle));
   if (session && model.open && onOpenSession) root.append(terminalRow(doc, lang, onOpenSession, openError));
   if (model.terminal && onTerminal) root.append(terminalRow(doc, lang, onTerminal, terminalError, state?.open === true));
@@ -545,6 +561,15 @@ export function renderPanel(root, model, onAnswer, {
 
 
 const turnLists = new WeakMap();
+// Per panel root: the line that ages on its own.
+const usageNodes = new WeakMap();
+
+// Rewrites only that line: a full render would redraw the portrait and move the scroll.
+export function refreshUsage(root, model) {
+  const node = usageNodes.get(root);
+  if (node && model.usage != null) node.textContent = model.usage;
+}
+
 // Per panel root: the session and live block key last drawn, and when that key appeared.
 const sessionKeys = new WeakMap();
 const SWAP_MS = 800;

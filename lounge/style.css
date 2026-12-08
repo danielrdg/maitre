@@ -180,6 +180,7 @@ body { margin: 0; overflow: hidden; display: grid; place-items: center; backgrou
 .panel .prnote { background: #3a1f0a; border: 2px solid #ff9a3c; padding: calc(6 * var(--px)) calc(9 * var(--px)); overflow-wrap: anywhere; }
 .panel .prnote b { color: #ffc27a; }
 .panel .prnote a { display: inline-block; margin-top: calc(4 * var(--px)); color: #ffd45c; }
+.panel .val a { color: #ffd45c; }
 
 /* Corner controls over the stage. */
 .hud { position: absolute; z-index: 3; left: 1.2%; top: 2.2%; display: flex; gap: calc(6 * var(--px)); align-items: flex-start; }

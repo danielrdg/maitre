@@ -870,6 +870,17 @@ test("LiveRooms: a room whose session does not know its PR (a fresh Claude) show
   assert.deepEqual(rooms.snapshot().map((r) => [r.room, r.prUrl]), [['odd', undefined], ['old', undefined], ['r1', PR]]);
 });
 
+test('LiveRooms: the snapshot carries waitingOn, on one cleaned line, and prUrl', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-waiting-') };
+  writeRoomRecord({ ...REC }, env);
+  writePr('r1', openPr(), env);
+  const rooms = new LiveRooms(env);
+  rooms.apply(at('r1', 'SessionStart', 10));
+  rooms.apply(at('r1', 'MaitreStatus', 20, { session: '', status: 'waiting', text: 'CI\n\u202eon main' }));
+  const shown = JSON.parse(JSON.stringify(rooms.snapshot()[0])) as RoomState;
+  assert.deepEqual([shown.waitingOn, shown.prUrl], ['CI ?on main', PR]);
+});
+
 test('LiveRooms: a merged room dances until dance.until, parked or not, then sits where it was; closing walks it out', () => {
   const env = { MAITRE_HOME: tmp('maitre-live-dance-') };
   let now = 500;

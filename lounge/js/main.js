@@ -8,7 +8,7 @@ import { THEMES, themeOf } from './themes.js';
 import { go, rehome, stateAfterAnswer, calls } from './agents.js';
 import { startSpin, isSpinning } from './slots.js';
 import { createSfx } from './sfx.js';
-import { panelModel, renderPanel, musicMenuModel, renderMusicMenu, appendMarked, stateText } from './panel.js';
+import { panelModel, renderPanel, refreshUsage, musicMenuModel, renderMusicMenu, appendMarked, stateText } from './panel.js';
 import { MusicController } from './music.js';
 import { hudModel, renderHud, renderHelp, viewsModel, renderViews, chipModel, chipText, themeButtonModel, tagRise } from './hud.js';
 import { demoFloors } from './demo.js';
@@ -670,6 +670,7 @@ export function boot(doc = document) {
     // Shares world.ding with the render loop, so a visible tab never rings twice.
     const bell = createBell({ ding: world.ding, ring: () => { world.ringUntil = nowSec() + 1; sfx.ding(); } });
     win.setInterval(() => bell.tick(nowSec()), 1000);
+    win.setInterval(() => { if (panelFor) refreshUsage(panel, panelModel(panelFor, lang)); }, 60_000);
     const empty = doc.createElement('div'); empty.className = 'empty'; empty.style.display = 'none';
     appendMarked(doc, empty, tr('live.empty'));
     stage.appendChild(empty);
@@ -694,8 +695,10 @@ export function boot(doc = document) {
       flushLabels();
       setView(old ? { view: 'classic' } : { view: 'lobby' });
     };
+    // A source closed before any snapshot (a 403) shows no rooms: the hint stays up with the notice.
+    let heard = false;
     const refresh = touched => {
-      empty.style.display = cast.ids().length || bell.disconnected ? 'none' : '';
+      empty.style.display = cast.ids().length || (bell.disconnected && heard) ? 'none' : '';
       offline.style.display = bell.disconnected ? '' : 'none';
       doc.title = titleFor(bell.count, lang, { disconnected: bell.disconnected });
       answers.roomMoved(touched);
@@ -705,7 +708,7 @@ export function boot(doc = document) {
       }
     };
     new LiveSource('api/events',
-      rooms => { bell.snapshot(rooms, nowSec()); refresh(cast.snapshot(rooms)); },
+      rooms => { heard = true; bell.snapshot(rooms, nowSec()); refresh(cast.snapshot(rooms)); },
       room => { bell.room(room, nowSec()); refresh(cast.room(room)); },
       { onClosed: () => { bell.disconnect(); refresh([]); }, onFloors, onOldServer }).start();
   }

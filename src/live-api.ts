@@ -15,6 +15,7 @@ import { queueFile, readQueue, type QueueEntry } from './queue.js';
 import { isRecord } from './room-open.js';
 import { couchHolds, parked, readRoom, type RoomRecord } from './rooms.js';
 import { RoomSessions, isStartingNote, newRun, modelKey, shownBlock, startingOnly, type RoomState } from './room-state.js';
+import { safeLine } from './text.js';
 import { isSessionId, offersWake, unfinishedClose } from './wake.js';
 
 const PING_MS = 15_000;
@@ -238,7 +239,9 @@ export class LiveRooms {
   // `kind` on the wire says where a room belongs: a room sent without one is still starting, and waits in the lobby.
   private view(reduced: RoomState, isParked = false): RoomState {
     const block = reduced.block === undefined ? undefined : shownBlock(startingOnly(reduced) ? { ...reduced.block, starting: true as const } : reduced.block);
-    const state = block === reduced.block ? reduced : { ...reduced, block };
+    // The room's own text (a status line or a watch command): cleaned like a block's detail.
+    const waitingOn = reduced.waitingOn === undefined ? undefined : safeLine(reduced.waitingOn);
+    const state = block === reduced.block && waitingOn === reduced.waitingOn ? reduced : { ...reduced, ...(block ? { block } : {}), ...(waitingOn !== undefined ? { waitingOn } : {}) };
     const rec = this.record(state.room);
     // A record that went away starts a fresh grace, from the first time it is missed.
     if (!rec && state.state !== 'exit' && !this.firstSeen.has(state.room)) this.firstSeen.set(state.room, this.now());

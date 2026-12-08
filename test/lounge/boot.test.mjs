@@ -77,6 +77,35 @@ test('the lounge page runs frames in building mode (live and demo) without throw
   }
 });
 
+// A 403 closes the source before any snapshot: the lounge shows no rooms, so the hint on how to open one stays.
+test('a stream closed before the first snapshot shows the empty-lounge hint; one closed after it does not', () => {
+  const sources = [];
+  class FakeSource {
+    constructor() { this.listeners = {}; sources.push(this); }
+    addEventListener(type, fn) { this.listeners[type] = fn; }
+    close() {}
+  }
+  const was = globalThis.EventSource, wasDoc = globalThis.document;
+  globalThis.EventSource = FakeSource;
+  try {
+    for (const snapshot of [false, true]) {
+      const { doc } = page();
+      globalThis.document = doc;
+      boot(doc);
+      const src = sources.at(-1);
+      if (snapshot) src.listeners.snapshot({ data: JSON.stringify({ rooms: [], floors: [] }) });
+      src.readyState = 2;
+      src.listeners.error();
+      const byClass = c => doc.getElementById('stage').children.find(e => e.className === c);
+      assert.equal(byClass('notice').style.display, '');
+      assert.equal(byClass('empty').style.display, snapshot ? 'none' : '');
+    }
+  } finally {
+    if (was === undefined) delete globalThis.EventSource; else globalThis.EventSource = was;
+    if (wasDoc === undefined) delete globalThis.document; else globalThis.document = wasDoc;
+  }
+});
+
 // What scripts/capture-assets.mjs drives: the clock moves only when told, in whole sim steps.
 test('a manual capture clock runs the timer queue and scrubs popups to simulation time', () => {
   const wasDoc = globalThis.document;

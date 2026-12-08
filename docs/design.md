@@ -33,7 +33,6 @@ The repo is a product for other people too. Whoever clones it must get a complet
 
 **Non-goals (v1)**
 - Other harnesses (Codex, Pi, OpenCode). v1 is Claude Code only.
-- Other session managers (tmux, zellij) for maître's own rooms. Rooms are herdr only. A session you start yourself in tmux, a plain terminal or the Claude desktop app is watched and answered through the plugin (M6), whatever runs it.
 - macOS and Windows. v1 is Linux; macOS comes later, without blocking the design.
 - Remote or multi-user use. One person, one machine.
 - Replacing each repo's CI, review or merge policy.
@@ -73,7 +72,7 @@ The repo is a product for other people too. Whoever clones it must get a complet
 
 | | How it works | Wins | Loses |
 |---|---|---|---|
-| **A. Distro + herdr + hooks** (chosen) | A folder with instructions and scripts, plus a CLI and a daemon in TypeScript. Rooms are interactive `claude` sessions in herdr tabs. Claude Code hooks emit events, and the daemon pushes them to the lounge over SSE. | Real interactive rooms (the user walks in and talks), the terminal, skills and plugins the user already has, and a real-time lounge. | Tied to herdr in v1. |
+| **A. Distro + herdr + hooks** (chosen) | A folder with instructions and scripts, plus a CLI and a daemon in TypeScript. Rooms are interactive `claude` sessions in herdr tabs. Claude Code hooks emit events, and the daemon pushes them to the lounge over SSE. | Real interactive rooms (the user walks in and talks), the terminal, skills and plugins the user already has, and a real-time lounge. | Tied to herdr in v1; the owner lifted that on 08-12-2026 (§6.15). |
 | B. Own app on the Agent SDK | A daemon launches the agents through the SDK. | Full control of cost, queue and state. | Rooms stop being Claude Code; "walking into a room" would need a custom chat. |
 | C. All bash | Scripts only, like firstmate's `bin/`. | No runtime dependency. | The author wants the router, janitor and state machine in typed TypeScript with unit tests. |
 
@@ -646,6 +645,107 @@ The lounge runs the pass on the PR timer, right after the PR watcher and under t
 - **Marked rooms.** These rooms carry `origin: correct` in their record. The pass copies it to the job: the job is created on hold with the reason "a correct PR is the owner's to merge". It is still verified on every push (ISSUES goes back to the room as usual), but a PASS holds it again with that reason and never reaches the gate or the merge, and `maitre pass release` refuses it. The bell rings for that reason once per job, not once per SHA. Such a PR changes the rules later verdicts rely on, so the owner merges it.
 - **Record.** `maitre stats` ends with a `Pass` table when a job was updated in the window, one row per project: PRs, PASS on the first round, the median count of ISSUES verdicts per job, held (correct jobs left out), correct jobs, merged by the pass (its `pass.log` has the `merging` to `merged` line, the rotated file included; a log over the read cap warns), merged by hand, and reverted within 14 days. The pass stores the squash commit GitHub reports (`mergeCommit`) when a job ends merged. Reverts are read from the project's local `origin/<base>` (no fetch) with the repository's squash settings (`gh api repos/<o>/<r>`: `squash_merge_commit_title`, `squash_merge_commit_message`). A merged PR #n counts as reverted when, within 14 days of its merge, a `Revert` commit says `This reverts commit <its merge commit>`, or (squash message `PR_BODY`) its body has GitHub's `Reverts <o>/<r>#<n>`, or (squash title `PR_TITLE` or `COMMIT_OR_PR_TITLE`) its subject is `Revert "… (#n)"`. The column shows `-` when the commits or the settings cannot be read, or a merged job has no merge commit. A row with fewer than 5 jobs says `too few to read`. Without jobs in the window nothing is printed.
 
+### 6.15 Room backends
+
+The owner ruled on 08-12-2026 that maître must not be tied to herdr (§7.1). A room runs in a **backend**: herdr, tmux or a plain terminal window. This section is the design; none of it is built yet. The call list below is the contract the implementation follows, and the issues that build it are linked from the pull request that added this section.
+
+- **What stays the same in every backend.** A room is still `maitre room run <room> … -- --model <model>` in its worktree, with its hooks passed through `--settings` (`room-hooks.json`), so every room writes its own `events.jsonl` whatever runs it. The lounge, the router, the record, minutes, PR watching and the pass read those files, not the backend. The plugin (M6) is not involved: its wrapper exits when `MAITRE_ROOM` is set (§6.10).
+- **The room's record names its backend.** Today's `herdr: {session, workspaceId, paneId}` stays as it is, and a room in another backend has `tmux: {socket, windowId, paneId}` or `terminal: {platform, run}` instead, never two of them. A record with none of the three, or with `herdr` only, is a herdr room, so every record on disk today stays valid. Changing the configured backend changes where new rooms open; an open room is probed, typed into and closed through the backend its record names. A room whose backend is not the running maître's own (another herdr session, another tmux socket) is treated as today's "room belongs to another herdr session": the janitor skips it and the lounge shows it without actions.
+- **Callers ask for a capability, not a name.** Each backend states `canRead` (the screen), `canType` (text and keys), `canFocus` (bring the room forward) and `canStop` (end the room's Claude from outside). A caller branches on these flags and never on `kind`, so a fourth backend is one new file.
+
+#### 6.15.1 The interface
+
+One module, `src/room-backend.ts`, exports the type and `backendFor(rec)` / `defaultBackend(env)`. Each backend lives in `src/backends/<kind>.ts`. The calls, with what they return:
+
+| Call | Does | Returns |
+|---|---|---|
+| `ready()` | Makes the backend usable (herdr: `ensureServer`; tmux: nothing until the first open; terminal: nothing). | — |
+| `open({label, cwd, argv, env})` | Starts the command in a new room tab or window, unfocused where the backend allows. `argv` is an array, never a shell string: the backend quotes it for its own shell (POSIX `shellQuote` for herdr and tmux, the platform's rules for the terminal backend). `env` holds `MAITRE_ROOM`, `MAITRE_HOME` and the backend's own session variable. | the handle the record stores |
+| `list()` | One snapshot of the backend's tabs or windows, so a tick probes many rooms with one call (today's `listWorkspaces`). | `{id, label}[]` |
+| `alive(handle, snapshot?)` | Whether the room's tab is there and holds a Claude: `working`, `blocked`, `idle`, `unknown` or `not running` (today's `RoomLiveness`). | `RoomLiveness` |
+| `holdsAgent(id)` | Whether a tab or window under a room's label runs a Claude, for the orphan checks of an open. | `boolean` |
+| `read(handle, {ansi})` | The visible screen. Only when `canRead`. | `string` |
+| `keys(handle, ...keys)` | Named keys (`down`, `enter`, digits). Only when `canType`. | — |
+| `text(handle, text, {newlines})` | Text without Enter, with today's `unsafeLine` check. Only when `canType`. | — |
+| `prompt(handle, text)` | Text plus Enter as one submission, refused when the room is blocked (`RoomBlockedError`). Only when `canType`. | — |
+| `focus(handle)` | Brings the room forward and returns the command a new terminal should run to show it, or a note saying it cannot. | `{attach?: string[], note?: string}` |
+| `close(handle)` | herdr and tmux: closes the tab or window. Terminal: stops the room's Claude (below). | — |
+| `attach()` | What `maitre` runs in the foreground after starting the reception. | exit code |
+
+Errors keep their codes. `HerdrError` becomes a subclass of a new `BackendError`, so `workspace_not_found`, `pane_not_found`, `agent_blocked` and `exec_failed` keep their meaning, and tmux and the terminal backend throw the same codes for the same cases.
+
+**State without herdr.** herdr detects the agent in a pane and reports `working`, `blocked` or `idle`. tmux and the terminal backend have no such detection, so `alive()` there is two facts put together:
+- **Whether it runs:** the room's run has not written its `MaitreExit` line (the wrapper writes it when `claude` exits, `src/room-run.ts`), and the session registry (`~/.claude/sessions/<pid>.json`, §6.10) lists a live process whose session id is the room's last `SessionStart` (this guards against a reused pid). tmux adds `#{pane_dead}` for the pane.
+- **What it does:** the room's own hook events, through the same reducer the lounge uses (§6.4): an open permission or question is `blocked`, a turn in progress is `working`, a `Stop` with nothing open is `idle`. Before the first `SessionStart` it is `unknown`, as herdr's is for an agent it has not classified.
+
+The registry scan reads `/proc` on Linux today; macOS and Windows need their own way to tell a pid is live, which belongs to the port rooms' work, not to this section.
+
+#### 6.15.2 The three backends
+
+- **herdr (Linux and macOS; today's code).** Every call is today's `src/herdr.ts`, moved behind the interface with no change in behaviour. `canRead`, `canType`, `canFocus` and `canStop` are all true. herdr 0.8.2 was measured on Linux only.
+- **tmux (Linux and macOS).** maître runs its own tmux server on its own socket, `tmux -L maitre` (the counterpart of `herdr --session maitre`; `MAITRE_TMUX_SOCKET` names another), so it never touches the user's default server. Each room is a window named after its label. `canRead`, `canType`, `canFocus` and `canStop` are true. What M6 measured on tmux 3.4 for the user's own sessions is reused: `capture-pane -p -e` for the screen, `load-buffer` from stdin then `paste-buffer -r` for text, `send-keys` for keys, `select-window` and `select-pane` then a terminal running `attach-session` for focus. The difference from herdr is the agent status, which comes from hooks (above) where herdr detects it. Not measured: any of this against a real Claude Code room pane (M6's follow-up through tmux was not run on a real pane either), how long a submitted paste takes to show in Claude Code's input box, and whether a paste longer than one screen is collapsed into `[Pasted text #N +k lines]` (then the read-back never matches and the delivery stops at "not submitted").
+- **terminal (Linux, macOS and Windows).** maître starts the room's command in a new window of the platform's terminal and follows it only through the room's hook events, the session registry and the wrapper's `MaitreExit` line. `canRead` and `canType` are false. `canStop` is true (it stops a process, it never closes the window). `canFocus` depends on the platform.
+  - Linux: `x-terminal-emulator -e <argv>`, else `gnome-terminal -- <argv>` (today's `terminalFor`). No focus: the panel says which window to look for.
+  - macOS: Terminal.app through `osascript`, `tell application "Terminal" to do script "<command>"`, which returns the tab, so its window id can be kept for focus. Not measured.
+  - Windows: `wt.exe -w new new-tab -d <cwd> --title <label> <argv>` when Windows Terminal is installed, else `conhost.exe <argv>`. No focus by window. Not measured.
+  - The window does not pass maître's environment through on every platform (Terminal.app and `wt` start from their own), so the room's variables travel in the argv: `maitre room run` gains `--home <MAITRE_HOME>` and sets `MAITRE_ROOM` and `MAITRE_HOME` for `claude` itself. The wrapper also sets the window title to the room's label with OSC 0, so the user can find it, and writes its own pid and `claude`'s to `state/rooms/<room>/run.json` with the run id, for `close`.
+  - `close` sends SIGTERM to the room's `claude` (Windows: `taskkill /PID <pid> /T`), and only on the user's own `maitre room close`, after saying that the input box could not be checked. The window then ends with its command, or shows that the process ended, as the terminal is set up to do.
+
+#### 6.15.3 How each feature degrades
+
+| Feature | herdr | tmux | terminal |
+|---|---|---|---|
+| Router's room choice (`openOutsideQueue`, `wakeable`, the list of open rooms) | today | same, through `alive()` | same, through `alive()` |
+| Follow-up to a running room (`deliverToRoom`: router, lounge message field, `pr.autoWake`, the pass's ISSUES and rebase lines) | typed and confirmed | typed with paste and Enter, then the same read-back and `UserPromptSubmit` confirmation | not typed: the reply is "needs you: type it in its window", the lounge rings and shows the text with a copy button, and the pass's `tell` counts it as a transient refusal (held after `pass.tellMinutes`) |
+| Follow-up to a parked or dead room | wake, then type | wake, then type | wake with the request as `claude --resume <id> "<text>"`'s prompt argument (documented by Claude Code; not measured on 2.1.x) |
+| Answering a permission or question from the lounge | screen match, then keys (§6.5) | same | through the room's hook: the long-poll of §6.10 (steps 1 to 6) is added to `hooks/maitre-hook.mjs` for `PermissionRequest`, for rooms whose backend cannot type. That answers any tool, as for sessions. Not measured: whether a `PermissionRequest` decision is honoured on an auto-mode stop (the spike measured ask mode), which is the first test of that work |
+| A room's declared block (`maitre status` with options) | typed | typed | read-only: "answer it in its window" |
+| Folder-trust dialog (fires no hook; `SessionStart` comes after it) | answered on screen in maître's own folders (§6.5) | same | always the user's, the reception and scratch included: with no `SessionStart` after 30 s and the process alive, the room shows "may be waiting on the folder-trust dialog; answer it in its window", with no buttons |
+| Janitor's 4 h close | `/exit` over an empty input box, then close the tab | same | never closes a live room: nothing can read the input box, and stopping the process would lose a draft. It acts only after `MaitreExit`, with the same never-lose-work checks and minutes as for a room whose Claude is gone |
+| Seats (parking) | `/exit` after 30 quiet minutes | same | never parks a live room, for the same reason. Rooms on the couch or with an open PR keep their window and their seat until the user exits them |
+| Doorman and queue | today | today | today's rules, but no automatic park or close frees a seat, so a full house waits until the user ends a room. The lounge says so on the sidewalk |
+| Wake (`claude --resume` in a new tab) | verdict from herdr's status and the screen | same, status from hooks | verdict from hooks only: `SessionStart` with the room's session is resumed, `MaitreExit` for the run is failed ("see its window"), neither within the slow-start time is still starting. A picker or "session not found" on screen cannot be seen |
+| Open in terminal (the panel) | `workspace focus`, then a terminal on herdr | `select-window`, then a terminal running `tmux -L maitre attach` | `focus()` where the platform has one, else a note naming the window's title |
+| `maitre` itself | herdr session with the reception and lounge tabs | windows `reception` and `lounge` in `tmux -L maitre`, then attach | the lounge as `maitre serve` (the login service) or a detached `maitre lounge`; its URL from `lounge.json`, never from a screen; the reception runs in the user's current terminal, in the foreground |
+| The pass's verifier | `claude -p`; no herdr call (`src/verify.ts`) | same | same |
+| Lounge states and minutes | hooks | hooks | hooks |
+
+#### 6.15.4 Every herdr call and its replacement
+
+The calls `src/herdr.ts` makes for rooms, the reception and the lounge, and what each backend does instead. The M6 code for the user's own sessions (`src/session-actions.ts`: `sessionEnv`, `focusPaneTab`, `paneEnter`, `paneProcess` for the follow-up, `PANE_ID`, `SESSION_NAME`, and its own tmux calls) is not a room backend and does not change.
+
+| herdr call (`src/herdr.ts`) | Callers | herdr | tmux | terminal |
+|---|---|---|---|---|
+| `ensureServer` (`status server`, `server`) | lounge-ticks, router, doorman, seats, wake, janitor, room-open, reception | `ready()` as today | `ready()`: nothing; `open` starts the server with `new-session -d` when none runs | `ready()`: nothing |
+| `listWorkspaces` (`workspace list`) | room-open, reception, wake, janitor, doorman, lounge-reception | `list()` | `list-windows -a -F '#{window_id} #{window_name}'` | the room records whose run has no `MaitreExit`, labelled by room |
+| `agentInfo` (`agent get`, `pane get`) | room-open (`probeRoom`, `waitForExit`), reception, wake, answer, trust, trust-answer | `alive()` | `display-message -p '#{pane_dead} #{pane_pid}'` plus hooks and the registry | hooks, the registry and `MaitreExit` |
+| `holdsAgent` (`pane list`, `agent get`) | room-open | `holdsAgent()` | the panes of windows under the label, through the registry | the run files under the room: a live recorded `claude` pid |
+| `createWorkspace`, `createLabeledWorkspace` (`workspace create`) | room-open (`createRoomTab`), reception (`openTab`) | `open()`, as today in two steps | `new-window -d -n <label> -c <cwd> -e K=V … -P -F '#{window_id} #{pane_id}' -- <argv>` | the platform's terminal, as above |
+| `runInPane` (`pane run`) | room-open (`startInTab`), wake, reception | folded into `open()` | folded into `open()` | folded into `open()` |
+| `readPane` (`pane read`) | room-open (input box, started turn, lost Claude), answer, trust, trust-answer, wake, reception (`waitForUrl`) | `read()` | `capture-pane -p [-e] -t <pane>` | none; the lounge URL comes from `lounge.json` |
+| `sendKeys` (`agent send-keys`) | answer, trust, trust-answer, wake, room-open (`enterIfTyped`) | `keys()` | `send-keys -t <pane> Down Enter 1…9` | none |
+| `sendText` (`pane send-text`) | answer (free text) | `text()` | `load-buffer -b <name> -` from stdin, then `paste-buffer -r -d -b <name> -t <pane>` | none |
+| `prompt` (`agent prompt`) | room-open (`deliverHeld`, `/exit` in `closeRoomTab`) | `prompt()` | hook state checked for `blocked`, then `text()` and `send-keys Enter` | none; `/exit` is replaced by `close()` on a user's close only |
+| `closeWorkspace` (`workspace close`) | room-open, wake (`dropTab`), reception | `close()` | `kill-window -t <window>` | `close()`: SIGTERM or `taskkill` |
+| `focusWorkspace` (`workspace focus`) | lounge-reception (Open in terminal), reception (`startMaitre` shows the reception tab before attaching) | `focus()` | `select-window` and `select-pane` | Open in terminal: `focus()` per platform; `startMaitre`: not needed, the reception runs in the foreground |
+| `listPanes`, `paneCwd` (`pane list`, `pane get`) | room-open (`closeRoomTabs`), reception | `list()` detail | `list-panes -t <window> -F '#{pane_id} #{pane_current_path}'` | not needed: a window is never reused for another room |
+| `paneProcess` (`pane process-info`) | reception (the lounge tab's pid) | as today | `#{pane_pid}` and its process tree | not needed: the lounge is not in a window |
+| `herdrSession` | live-api, janitor, wake, room-open, reception, lounge-reception | the backend's own instance: the herdr session | the tmux socket name | `MAITRE_HOME` |
+| `herdr --session` (attach, in reception; through `terminalCommand` in lounge-reception) | reception (`startMaitre`), lounge-reception (`terminalCommand`, run by `terminalFor` for Open in terminal) | `attach()`, and `focus()`'s `attach` argv | `tmux -L maitre attach -t maitre`; for Open in terminal, `tmux -L maitre attach-session -t <window>` | `startMaitre`: runs the reception in the foreground; Open in terminal: nothing to attach, `focus()` gives a note or brings the window forward |
+| `shellQuote` | cli, reception, room-open | stays in `herdr.ts` (POSIX) | POSIX | the platform's quoting, inside the backend |
+| `HERDR_INSTALL` | setup, reception | stays in `herdr.ts`; each backend has its own install hint | `tmux was not found on PATH` | the terminal that was not found |
+
+#### 6.15.5 Choosing the backend
+
+- **Config.** `rooms.backend` in `config.json`: `herdr`, `tmux` or `terminal`. Without it, maître picks herdr when it is on PATH, else tmux when it is on PATH and the platform is not Windows, else the terminal backend. An unknown value warns and is ignored.
+- **Setup.** `maitre setup` lists the backends this machine can run, marks the default, and writes the choice to `config.json` only after a yes. herdr is no longer a requirement: setup stops only when no backend at all can run (no herdr, no tmux, no terminal found).
+- **Doctor.** `maitre doctor` checks the configured backend: herdr and its version (tested with 0.8.2), tmux and its version (measured with 3.4), or a terminal found for the platform, and says which features the choice gives up (the terminal backend: no screen-matched answers, no automatic close or park, no typed follow-ups).
+- **The plugin stays optional.** Rooms report through their own hook in every backend. Without herdr the plugin is still only for the user's own sessions.
+
+#### 6.15.6 The Claude desktop app
+
+A room cannot be a desktop-app conversation. No way to start one with a folder, a model and a first prompt was measured, and the `claude://` URL stays unmeasured: trying it would touch the owner's real desktop app (Ruling 17), and nothing here measures it. A desktop conversation also takes no `--settings`, so it would have no room hook, and maître can neither read its screen nor type into it. A desktop-app user gets the lounge, the pass and the answers for their own sessions through the plugin (§6.10); their rooms open in a terminal, through the terminal backend when neither herdr nor tmux is installed.
+
 ## 7. Milestones
 
 - **M0 · Repo:** skeleton, license and the v5 mockup in `lounge/` running in `--demo` mode.
@@ -667,6 +767,8 @@ The lounge runs the pass on the PR timer, right after the PR watcher and under t
 - **M6 · Every session in the lounge (built; the owner's real-use check is pending):** a Claude Code plugin (`plugin/`, installed from the repository's own marketplace) hands every session's events to the lounge, which folds them with the registry's scan into one figure per session, answers its permission and question prompts through a long-poll the hook waits on (up to 590 s), notifies for them, opens the session's own herdr or tmux pane, and types a follow-up into its pane (herdr and tmux sessions only). `./setup --plugin` installs it, only with a yes, through `claude plugin`; maître writes no file of Claude Code's (§6.10). Covered by unit and integration tests, and by an opt-in end-to-end test against a real Claude Code 2.1.334 (allow, deny, `-p` kept out, a terminal's entrypoint); herdr 0.8.2 and tmux 3.4 "open" were measured. Not verified: the follow-up typed into a pane, which has not yet run against a real pane (tmux or herdr; the herdr verbs were measured on a shell pane only); whether Claude Code collapses a long unbracketed paste into `[Pasted text #N +k lines]` (then the read-back never matches and the follow-up stops at "not submitted; check the session", safe but unusable for that text), a question answered through maître's own hook on a real Claude, any "Open in app" for the desktop app (none ships; on Linux the lounge cannot open that conversation), IDE sessions, macOS, and the owner's check with real sessions.
 
 ## 7.1 Designer's decisions (open to review)
+
+**Owner ruling, 08-12-2026: rooms without herdr.** maître must work for someone who runs Claude Code in a plain terminal, in tmux or in the Claude desktop app, on Linux, macOS and Windows. This reverses the v1 non-goal "Other session managers (tmux, zellij) for maître's own rooms. Rooms are herdr only." The design is §6.15: herdr, tmux and a plain terminal window as room backends, picked in `config.json` or by setup. zellij is not part of it.
 
 **What M3a built.** The doorman caps active rooms at `capacity` (default 6). An active room is registered, not closed, its Claude running, not on the couch and without an open PR; queued rooms are not active. A new room past the cap waits in a FIFO queue (`state/queue.json`, changed only under `state/queue.lock`); a room being opened holds a reservation in `state/opening.json` that counts as active. The doorman runs in the lounge process on every change that can free a seat and on every janitor tick, and opens the oldest queued room. A follow-up to a queued room joins its entry (with herdr down too); queued names, and names in `queue-failed.json`, are taken for the router, and queued ones are listed among its open rooms. A follow-up or a new room for a name that is opening right now answers "opening: send it again once it is open" (needs you), a name both queued and open as another room is refused up front (the request is not sent), and a new room whose name is already open is refused rather than queued. `maitre room open` refuses a name in `queue-failed.json` until `maitre room close` removes it. An open looks for tabs under the room's label that its record does not name (an open that died before writing the record): one with a live Claude stops the open, never closed or doubled; bare ones are closed. An unreadable `state/opening.json` is moved aside (`opening.json.bad-<ms>`) and said on stderr before the next write. A failed open stamps the entry's `lastAttemptAt`, and the doorman tries that head again a minute later at the earliest, however often it is woken; three failed opens in a row move an entry to `state/queue-failed.json`, and the lounge says so in its journal and with a desktop notification. Capacity is soft: a room coming back from the couch or a PR may push the count over the cap, and new rooms wait. Cleanup follows option A (§5) as described in §6.6.
 

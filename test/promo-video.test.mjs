@@ -3,10 +3,9 @@ import assert from 'node:assert/strict';
 import {
   FPS, SIZE, SAFE, DEFAULT_SMOKE_LINE, parseFlags, numbersCard, timeline, beatTimes, layoutCaption, fadeAt,
   insideSafe, frameProblems, parseVolume, parseDetect, findFlashes, mediaProblems,
-  skyCamera,
+  rmsJumps,
 } from '../scripts/promo-video.mjs';
 import { MusicController, SONGS } from '../lounge/js/music.js';
-import { FLOOR } from '../lounge/js/places.js';
 
 // A stand-in for canvas measureText: every character 0.75 of the font size, wider than the pixel fonts average.
 const measure = (text, size) => text.length * size * 0.75;
@@ -76,12 +75,13 @@ test('without number flags there is no numbers card, and no digit anywhere in th
 });
 
 test('the numbers card shows only the numbers given', () => {
-  assert.deepEqual(numbersCard(parseFlags(['--merged', '39', '--days', '1'])), ['39 PRs mergeados', 'em 1 dia']);
-  assert.deepEqual(numbersCard(parseFlags(['--merged=1'])), ['1 PR mergeado']);
-  assert.deepEqual(numbersCard(parseFlags(['--merged', '2', '--days', '3'])), ['2 PRs mergeados', 'em 3 dias']);
-  assert.deepEqual(numbersCard(parseFlags(['--merged', '39', '--issues-fixed', '12'])), ['39 PRs mergeados', '12 problemas corrigidos']);
+  assert.deepEqual(numbersCard(parseFlags(['--merged', '39', '--days', '1'])), ['39 PRs verificados e mesclados pela esteira', 'em 1 dia']);
+  assert.deepEqual(numbersCard(parseFlags(['--merged=1'])), ['1 PR verificado e mesclado pela esteira']);
+  assert.deepEqual(numbersCard(parseFlags(['--merged', '2', '--days', '3'])), ['2 PRs verificados e mesclados pela esteira', 'em 3 dias']);
+  assert.deepEqual(numbersCard(parseFlags(['--merged', '50', '--issues-fixed', '7'])),
+    ['50 PRs verificados e mesclados pela esteira', '7 corrigidos depois do verificador apontar problemas']);
   assert.deepEqual(numbersCard(parseFlags(['--merged', '3', '--issues-fixed', '1', '--days', '2'])),
-    ['3 PRs mergeados', '1 problema corrigido', 'em 2 dias']);
+    ['3 PRs verificados e mesclados pela esteira', '1 corrigido depois do verificador apontar problemas', 'em 2 dias']);
 });
 
 test('--qa is a switch, off by default', () => {
@@ -158,11 +158,11 @@ test('a frame much brighter or darker than both its neighbours is a flash; a cut
 });
 
 test('the media checks name what failed', () => {
-  const ok = { duration: 55, peak: -2, silences: [], blacks: [], freezes: [], luma: [50, 50, 50] };
+  const ok = { duration: 55, peak: -2, silences: [], blacks: [], freezes: [], luma: [50, 50, 50], rms: [-22, -22, -22] };
   assert.deepEqual(mediaProblems(ok), []);
   const text = mediaProblems({ duration: 46, peak: -0.4, silences: [{ start: 3, end: 4 }], blacks: [{ start: 0, end: 1 }],
-    freezes: [{ start: 9, end: null }], luma: [40, 120, 40] }).join('\n');
-  for (const re of [/duration/, /peak/, /silence/, /black/, /frozen/, /flash/]) assert.match(text, re);
+    freezes: [{ start: 9, end: null }], luma: [40, 120, 40], rms: [-22, -22, -10, -22, -22] }).join('\n');
+  for (const re of [/duration/, /peak/, /jumps/, /silence/, /black/, /frozen/, /flash/]) assert.match(text, re);
   assert.match(mediaProblems({ ...ok, peak: NaN }).join(), /peak/);
 });
 
@@ -173,10 +173,14 @@ test('text fades in and out', () => {
   assert.ok(fadeAt(0.2, 5) > 0 && fadeAt(0.2, 5) < 1);
 });
 
-test('the fireworks shot fills the frame with the window, so the sparks read on a phone', () => {
-  const { s: scale, x } = skyCamera(FLOOR.win, SIZE);
-  assert.ok(FLOOR.win.w * scale >= SIZE * 0.9 && FLOOR.win.w * scale <= SIZE);
-  assert.equal(x, FLOOR.win.x + FLOOR.win.w / 2);
-  // A stage pixel is still at least 6 px on a 390 px wide screen.
-  assert.ok(scale * (390 / SIZE) >= 6);
+test('a second more than 6 dB away from the one before is a jump, the fades at the ends aside', () => {
+  assert.deepEqual(rmsJumps([-60, -22, -21, -24, -20, -50, -70]), []);
+  assert.deepEqual(rmsJumps([-22, -22, -22, -9, -22, -22, -22]).map(j => j.at), [3, 4]);
+  assert.equal(rmsJumps([-22, -22, -22, -Infinity, -22, -22, -22]).length, 2);
+});
+
+test('a tagged figure is wholly inside the frame or wholly out of it', () => {
+  const figure = x => ({ kind: 'figure', text: 'pix', x, y: 500, w: 100, h: 200 });
+  for (const x of [0, 500, 980, -100, 1080]) assert.deepEqual(frameProblems([figure(x)]), [], `${x}`);
+  for (const x of [-1, 981, 1079]) assert.match(frameProblems([figure(x)]).join(), /cut by the frame edge/, `${x}`);
 });

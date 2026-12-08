@@ -14,6 +14,7 @@ import {
   listPanes,
   listWorkspaces,
   type Workspaces,
+  paneProcess,
   readPane,
   runInPane,
   shellQuote,
@@ -200,15 +201,43 @@ async function sweepRooms(env: NodeJS.ProcessEnv, warnings: string[]): Promise<s
   return closed;
 }
 
-// Only the tab whose own lounge claimed lounge.json is kept; ports cannot tell it apart, since every lounge starts at 8737.
-async function keepLiveLounge(running: LoungeInfo, tabs: Tabs, workspaces: Workspaces, result: StartResult): Promise<void> {
-  const rec = tabs.lounge;
-  const owner = rec?.loungePid === running.pid && workspaces.some((w) => w.id === rec.workspaceId && w.label === LOUNGE_LABEL) ? rec.workspaceId : undefined;
-  await closeLabeledTabs(LOUNGE_LABEL, workspaces, owner);
-  if (owner === undefined) {
-    delete tabs.lounge;
-    result.notes.push(SERVICE_NOTE);
+// `maitre lounge` is its tab's foreground job, so its pid is that pane's foreground group.
+async function paneRunning(pid: number, workspaces: Workspaces, env: NodeJS.ProcessEnv): Promise<Tab | undefined> {
+  for (const w of workspaces.filter((x) => x.label === LOUNGE_LABEL)) {
+    try {
+      for (const paneId of await listPanes(w.id)) if ((await paneProcess(paneId, env)).foreground === pid) return { workspaceId: w.id, paneId };
+    } catch (e) {
+      // Unknown is not the owner: the lounge is asked again after the close.
+      if (!(e instanceof HerdrError)) throw e;
+    }
   }
+  return undefined;
+}
+
+// Only the tab whose own lounge claimed lounge.json is kept; ports cannot tell it apart, since every lounge starts at 8737.
+// False: no tab was known as the owner, and the lounge stopped answering after the close.
+async function keepLiveLounge(running: LoungeInfo, tabs: Tabs, workspaces: Workspaces, env: NodeJS.ProcessEnv, result: StartResult): Promise<boolean> {
+  const rec = tabs.lounge;
+  let owner = rec?.loungePid === running.pid && workspaces.some((w) => w.id === rec.workspaceId && w.label === LOUNGE_LABEL) ? rec.workspaceId : undefined;
+  if (owner === undefined) {
+    const found = await paneRunning(running.pid, workspaces, env);
+    if (found !== undefined) {
+      tabs.lounge = { ...found, loungePid: running.pid };
+      owner = found.workspaceId;
+    }
+  }
+  await closeLabeledTabs(LOUNGE_LABEL, workspaces, owner);
+  if (owner !== undefined) return true;
+  delete tabs.lounge;
+  // shortcut: a lounge still exiting may answer once more; the next `maitre` starts a new one then.
+  if (workspaces.some((w) => w.label === LOUNGE_LABEL) && (await askLounge(env)) === undefined) return false;
+  result.notes.push(SERVICE_NOTE);
+  return true;
+}
+
+// Asked twice: one slow answer must not replace a lounge that runs.
+async function askLounge(env: NodeJS.ProcessEnv): Promise<LoungeInfo | undefined> {
+  return (await liveLounge(env)) ?? (await liveLounge(env));
 }
 
 async function openStartedLounge(tabs: Tabs, env: NodeJS.ProcessEnv, result: StartResult, open?: (url: string) => void): Promise<void> {
@@ -272,10 +301,9 @@ export async function startMaitre(
     result.created.push('reception');
   }
 
-  // Asked twice: one slow answer must not replace a lounge that runs.
-  const running = (await liveLounge(env)) ?? (await liveLounge(env));
-  if (running !== undefined) {
-    await keepLiveLounge(running, tabs, workspaces, result);
+  const running = await askLounge(env);
+  const kept = running !== undefined && (await keepLiveLounge(running, tabs, workspaces, env, result));
+  if (kept) {
     save();
   } else {
     await closeLabeledTabs(LOUNGE_LABEL, workspaces);

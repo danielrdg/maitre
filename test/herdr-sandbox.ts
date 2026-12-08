@@ -16,7 +16,7 @@ export interface FakeReact {
 export interface FakeState {
   next: number;
   workspaces: Record<string, { label: string; cwd?: string; env?: Record<string, string> }>;
-  panes: Record<string, { ws: string; agent: string; trust?: boolean; screen?: string; ran?: string[]; react?: Record<string, FakeReact> }>;
+  panes: Record<string, { ws: string; agent: string; trust?: boolean; screen?: string; ran?: string[]; react?: Record<string, FakeReact>; fg?: number }>;
 }
 
 export interface HerdrSandbox {

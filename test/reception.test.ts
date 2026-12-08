@@ -582,6 +582,41 @@ test('maitre: a second run keeps only the lounge tab whose recorded lounge pid o
   assert.deepEqual(opened, [ticketUrl]);
 });
 
+test('maitre: without a recorded lounge pid, the tab whose foreground process is the running lounge is kept', async () => {
+  await startMaitre(process.env, { ...FAST, open: () => {} });
+  const file = join(sb.home, 'reception', 'tabs.json');
+  const { lounge, ...tabs } = JSON.parse(readFileSync(file, 'utf8'));
+  // No record at all, then a record from before the lounge was restarted inside its tab.
+  for (const recorded of [undefined, { ...lounge, loungePid: process.ppid }]) {
+    writeFileSync(file, JSON.stringify({ ...tabs, lounge: recorded }));
+    const st = sb.state();
+    st.panes[lounge.paneId]!.fg = process.pid;
+    st.workspaces.w8 = { label: 'lounge' };
+    st.panes['w8:p1'] = { ws: 'w8', agent: 'shell' };
+    sb.setState(st);
+    const r = await startMaitre(process.env, { ...FAST, open: () => {} });
+    assert.deepEqual(r.created, []);
+    assert.deepEqual(r.notes, []);
+    assert.equal(sb.state().workspaces[lounge.workspaceId]?.label, 'lounge');
+    assert.equal(sb.state().workspaces.w8, undefined);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).lounge, { workspaceId: lounge.workspaceId, paneId: lounge.paneId, loungePid: process.pid });
+  }
+});
+
+test('maitre: a lounge that went away with the tab it closed is started again', async () => {
+  await startMaitre(process.env, { ...FAST, open: () => {} });
+  rmSync(join(sb.home, 'reception', 'tabs.json'));
+  // Closing a tab leaves lounge.json released, as a lounge that dies with its tab does.
+  const released = join(sb.home, 'released.json');
+  writeFileSync(released, JSON.stringify({ ...loungeInfo, pid: 0 }));
+  process.env.FAKE_HERDR_THEN_workspace_close = JSON.stringify([released, join(sb.home, 'lounge.json')]);
+  // The reception tab is live, so the only tab closed is the lounge's.
+  const r = await startMaitre(process.env, { ...FAST, open: () => {} });
+  assert.deepEqual(r.created, ['lounge']);
+  assert.deepEqual(r.notes, []);
+  assert.deepEqual(labels(), ['lounge', 'reception']);
+});
+
 test("maitre: a room whose own tab still shows Claude's box (herdr lost it) keeps its tab and is not stamped", async () => {
   writeRoom({
     room: 'lost', kind: 'scratch', dir: join(sb.home, 'scratch', 'lost'), model: 'sonnet', taskType: 'simple',

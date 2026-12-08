@@ -10,8 +10,9 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const readme = () => readFileSync(join(ROOT, 'README.md'), 'utf8');
 
 const HEADINGS = [
-  'What is it', 'Features', 'Quick start', 'How it works', 'The lounge', 'States',
-  'Configuration', 'maître vs firstmate', 'FAQ', 'Roadmap', 'License',
+  'Try the demo', 'Requirements', 'What setup asks and changes', 'The first five minutes',
+  'What is it', 'Features', 'How it works', 'The pass', 'The lounge', 'States',
+  'Configuration', 'Status', 'FAQ', 'License',
 ];
 
 const IMAGES = ['docs/assets/banner.png', 'docs/assets/lounge.gif', 'docs/assets/states.png'];
@@ -39,16 +40,34 @@ test('every local image the README shows exists', () => {
 
 test('every Features row has its sprite', () => {
   const md = readme();
-  const table = md.slice(md.indexOf('## Features'), md.indexOf('## Quick start'));
+  const table = md.slice(md.indexOf('## Features'), md.indexOf('## How it works'));
   const rows = table.split('\n').filter(l => l.startsWith('| <img'));
   assert.equal(rows.length, 11);
   for (const r of rows) assert.match(r, /^\| <img src="docs\/assets\/sprites\/[a-z]+\.png" width="48" alt="[^"]+" \/> \| \*\*/);
 });
 
+const doc = name => readFileSync(join(ROOT, 'docs', name), 'utf8');
+
 test('the building is a feature and M4 is ticked on the roadmap', () => {
+  assert.match(readme(), /^\| <img src="docs\/assets\/sprites\/building\.png"[^\n]*\| \*\*The building\.\*\*/m);
+  assert.match(doc('roadmap.md'), /^- \[x\] \*\*M4 · The building:\*\*/m);
+});
+
+test('the comparison and the roadmap live in docs/, linked from the README, without milestone codes in it', () => {
   const md = readme();
-  assert.match(md, /^\| <img src="docs\/assets\/sprites\/building\.png"[^\n]*\| \*\*The building\.\*\*/m);
-  assert.match(md, /^- \[x\] \*\*M4 · The building:\*\*/m);
+  assert.doesNotMatch(md, /\bM[0-9][ab]?[0-9]?\b|^## (Roadmap|maître vs firstmate)/m);
+  for (const link of ['docs/roadmap.md', 'docs/firstmate.md']) assert.ok(md.includes(`](${link})`), link);
+  assert.match(doc('firstmate.md'), /^\| Who you talk to \|[\s\S]+^\[sm\]: https:/m);
+  assert.doesNotMatch(doc('design.md'), /README\.md#/);
+});
+
+test('the README gives a newcomer the demo first, then the checks of the first run', () => {
+  const md = readme();
+  const at = s => { assert.ok(md.includes(s), s); return md.indexOf(s); };
+  assert.ok(at('## Try the demo') < at('## Requirements'));
+  assert.ok(at('npm run demo') < at('./setup --dry-run'));
+  for (const s of ['maitre doctor', 'maitre history import', 'https://herdr.dev', 'terminal multiplexer', '--lang']) at(s);
+  assert.doesNotMatch(md, /as it began/);
 });
 
 test('the banner is 1280x320 and the GIF is 960 wide and under 8 MB', () => {

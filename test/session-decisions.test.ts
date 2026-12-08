@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import type { Block } from '../src/room-state.js';
-import { DecisionBoard, HOLD_MS, MAX_OPEN, STALE_MS, BOX_LINES, answerOptions, type AnswerOptions } from '../src/session-decisions.js';
+import { DecisionBoard, HOLD_MS, MAX_OPEN, STALE_MS, BOX_LINES, answerOptions, roomKey, type AnswerOptions } from '../src/session-decisions.js';
+import { isSessionId } from '../src/text.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const S = '0a1b2c3d-0000-4000-8000-000000000001';
@@ -243,11 +244,22 @@ test("the panel's input-box height matches BOX_LINES", () => {
 });
 
 test('the hook holds a poll as long as the lounge does', () => {
-  const src = readFileSync(`${ROOT}plugin/hooks/session-hook.mjs`, 'utf8');
+  const src = readFileSync(`${ROOT}plugin/hooks/lounge.mjs`, 'utf8');
   const hold = /const HOLD_MS = ([\d_]+);/.exec(src);
   assert.ok(hold, 'the hook declares HOLD_MS');
   assert.equal(Number(hold[1]!.replace(/_/g, '')), HOLD_MS);
   const pollMs = /const POLL_MS = HOLD_MS \+ ([\d_]+);/.exec(src);
   assert.ok(pollMs, 'the hook declares POLL_MS as HOLD_MS plus a margin');
   assert.ok(Number(pollMs[1]!.replace(/_/g, '')) > 0, 'the hook waits longer than the lounge holds');
+});
+
+test("a room's key lives next to session keys and no session id can spell it", () => {
+  const { board } = rig();
+  const key = roomKey('api');
+  assert.equal(isSessionId(key), false);
+  board.open(key, 'p1');
+  board.open('api', 'p1');
+  board.closeSession('api');
+  assert.equal(board.isOpen(key, 'p1'), true);
+  assert.equal(board.decide(key, 'p1', { behavior: 'allow' }), 'ok');
 });

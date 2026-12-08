@@ -178,6 +178,9 @@
   ]
  },
  "not ported: the plugin hook needs process.getuid and POSIX file modes, and does nothing on Windows": {
+  "hook.test": [
+   "a room that cannot type prints the allow, deny or answer the lounge decided"
+  ],
   "session-hook.test": [
    "a port held by a program that does not know the token: no POST, no token, no output",
    "each ping carries a fresh nonce",

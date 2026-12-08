@@ -19,7 +19,8 @@ function quote(raw: string, platform: NodeJS.Platform = process.platform): strin
 export function hookSettings(hookScriptPath: string, nodePath: string = process.execPath, platform: NodeJS.Platform = process.platform): object {
   const command = `${quote(nodePath, platform)} ${quote(resolve(hookScriptPath), platform)}`;
   const hooks: Record<string, unknown> = {};
-  for (const ev of HOOK_EVENTS) hooks[ev] = [{ hooks: [{ type: 'command', command }] }];
+  // A room that cannot be typed into is answered while its PermissionRequest hook waits (up to 590 s).
+  for (const ev of HOOK_EVENTS) hooks[ev] = [{ hooks: [{ type: 'command', command, ...(ev === 'PermissionRequest' ? { timeout: 600 } : {}) }] }];
   return { hooks };
 }
 

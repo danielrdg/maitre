@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { answerThrough, blockNow } from './answer.js';
 import { conversationTurns } from './conversation.js';
 import { HOOK_EVENTS, type HookLine } from './events.js';
 import { warnOnce } from './floors.js';
@@ -10,14 +11,16 @@ import type { LoungeAuth } from './lounge-server.js';
 import { defaultScanDeps, findTranscript, hostOf, liveFor, type ScanDeps } from './outside.js';
 import { message } from './pending.js';
 import { CANNOT_MESSAGE, CANNOT_OPEN, NOT_RUNNING, TWO_AT_ONCE, actionsFor, fileTranscript, followUpKey, openOutside, typeFollowUp, type FollowUpDeps } from './session-actions.js';
-import { PROMPT_ID, answerSession, type DecisionBoard } from './session-decisions.js';
+import { PROMPT_ID, answerSession, roomKey, type DecisionBoard } from './session-decisions.js';
 import { HOOK_PROTOCOL } from './session-protocol.js';
 import { appendSessionLine } from './session-files.js';
 import { sessionKey, type LiveSessions } from './sessions.js';
 import { isSessionId } from './text.js';
+import { backendFor } from './room-backend.js';
+import { readRoom } from './rooms.js';
 import { transcriptStamp } from './minutes.js';
 import { claudeProjectsDir } from './transcripts.js';
-import { REPO_ROOT } from './paths.js';
+import { REPO_ROOT, roomSlug } from './paths.js';
 import { notAllowed } from './lounge-server.js';
 
 // The plugin's own helpers, loaded from where it lives: it is plain ESM that tsc never copies to dist/.
@@ -138,6 +141,24 @@ export function hookLine(body: unknown, now: number): HookLine | 'outdated' | st
   return line;
 }
 
+const isRoomName = (v: unknown): v is string => {
+  try {
+    return typeof v === 'string' && roomSlug(v) === v;
+  } catch {
+    return false;
+  }
+};
+
+// Only a room maître opened in a backend that cannot type is answered through its hook.
+function answeredByHook(room: string, env: NodeJS.ProcessEnv): boolean {
+  try {
+    const rec = readRoom(room, env);
+    return rec !== undefined && !backendFor(rec).canType;
+  } catch {
+    return false;
+  }
+}
+
 // A session is interactive when the registry lists a live process for it and none of them is host `other`.
 export function interactive(session: string, scan: Pick<ScanDeps, 'sessionsDir' | 'proc' | 'uid' | 'onlyFiles'>): boolean {
   const live = liveFor(session, scan);
@@ -181,6 +202,8 @@ const tooLarge = (res: ServerResponse): true => fail(res, 413, 'the request is t
 export function sessionRoutes(deps: SessionRouteDeps): Routes {
   const now = deps.now ?? Date.now;
   const scan = deps.scan ?? defaultScanDeps(deps.env);
+  // The board these routes poll is the one a room's answer is decided on.
+  if (deps.board !== undefined) answerThrough(deps.board);
 
   async function hook(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
@@ -205,6 +228,14 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
     } catch {
       fail(res, 400, 'the body is not valid JSON');
       return;
+    }
+    // A room's prompt: its line is in the room's own events file, so only the id its hook waits on comes here.
+    if (isObject(body) && body.room !== undefined) {
+      const { room, prompt } = body;
+      if (!isRoomName(room) || typeof prompt !== 'string' || !PROMPT_ID.test(prompt)) return void fail(res, 400, 'the body needs a room and a prompt id');
+      if (deps.board === undefined || !answeredByHook(room, deps.env)) return void send(res, 200, { kind: 'ignored' });
+      deps.board.open(roomKey(room), prompt);
+      return void send(res, 200, { kind: 'ok', prompt });
     }
     const at = now();
     const built = hookLine(body, at);
@@ -240,16 +271,22 @@ export function sessionRoutes(deps: SessionRouteDeps): Routes {
 
   // The hook's long-poll: held until the lounge has a decision for the prompt, it closes, or the hold ends.
   async function decision(req: IncomingMessage, res: ServerResponse, board: DecisionBoard, url: URL): Promise<void> {
-    const session = url.searchParams.get('session');
+    const room = url.searchParams.get('room');
+    const session = room === null ? url.searchParams.get('session') : isRoomName(room) ? roomKey(room) : null;
     const prompt = url.searchParams.get('prompt');
-    if (!isSessionId(session) || prompt === null || !PROMPT_ID.test(prompt)) {
-      fail(res, 400, 'the query needs a valid session and prompt');
+    if (session === null || (room === null && !isSessionId(session)) || prompt === null || !PROMPT_ID.test(prompt)) {
+      fail(res, 400, 'the query needs a valid session or room, and a prompt');
       return;
     }
     // The response's close, not the request's: since Node 16 the request closes once it has been read.
     const closed = new Promise<void>((ok) => res.once('close', ok));
-    const reply = await board.poll(session, prompt, closed);
+    let reply = await board.poll(session, prompt, closed);
     if (res.destroyed) return;
+    // A session's board entry is closed by the store when its prompt moves on; a room's is checked here, before anything is handed out.
+    if (room !== null && blockNow(room, deps.env)?.promptId !== prompt) {
+      board.close(session, prompt);
+      reply = { kind: 'gone' };
+    }
     if (reply.kind === 'decision') res.once('finish', () => board.delivered(session, prompt));
     send(res, 200, reply);
   }

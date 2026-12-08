@@ -1,10 +1,11 @@
 // Renders the promotional video from the lounge's own code: a 1080x1080, 60 fps MP4 with the lounge's
 // music and sound effects, rendered offline. Made-up rooms only; every random source is seeded.
 // Needs Chrome or Chromium (CHROME_PATH overrides the lookup) and ffmpeg. Run `npm run promo`.
-//   --merged N [--days N]   add a numbers card to the closing; without them there is none
+//   --merged N [--issues-fixed N] [--days N]   add a numbers card to the closing; without --merged there is none
 //   --smoke-line "text"     the terrace caption
 //   --out file.mp4          default dist/promo/maitre-promo.mp4
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+//   --qa                    check the result, and write qa-sheet.png and qa-report.md next to the video
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
@@ -13,15 +14,19 @@ import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { ROOT, LOUNGE, CaptureError, findChrome, checkFfmpeg, loadServer, loadPuppeteer, fontsReady } from './capture-common.mjs';
+import { SONGS, advance } from '../lounge/js/music.js';
 
 export const SIZE = 1080;
 export const FPS = 60;
 export const DEFAULT_SMOKE_LINE = 'Sim, eles fumam. São só pixels: nenhum pulmão foi ferido.';
-const MARGIN = 60;
+// 6% of the frame: no caption, panel or banner comes closer to an edge.
+export const SAFE = Math.ceil(SIZE * 0.06);
+const DURATION = [50, 60];
 
 export function parseFlags(argv) {
   const { values } = parseArgs({ args: argv, options: {
-    merged: { type: 'string' }, days: { type: 'string' }, 'smoke-line': { type: 'string' }, out: { type: 'string' },
+    merged: { type: 'string' }, 'issues-fixed': { type: 'string' }, days: { type: 'string' }, 'smoke-line': { type: 'string' },
+    out: { type: 'string' }, qa: { type: 'boolean' },
   } });
   const count = name => {
     const v = values[name];
@@ -29,38 +34,62 @@ export function parseFlags(argv) {
     if (!/^[1-9]\d{0,5}$/.test(v)) throw new Error(`--${name} takes a whole number above zero, got "${v}"`);
     return Number(v);
   };
-  const merged = count('merged'), days = count('days');
+  const merged = count('merged'), issuesFixed = count('issues-fixed'), days = count('days');
   if (days !== null && merged === null) throw new Error('--days needs --merged');
+  if (issuesFixed !== null && merged === null) throw new Error('--issues-fixed needs --merged');
   const smokeLine = values['smoke-line'] ?? DEFAULT_SMOKE_LINE;
   if (!smokeLine.trim()) throw new Error('--smoke-line is empty');
-  return { merged, days, smokeLine, out: values.out ?? join(ROOT, 'dist', 'promo', 'maitre-promo.mp4') };
+  return { merged, issuesFixed, days, smokeLine, qa: values.qa === true, out: values.out ?? join(ROOT, 'dist', 'promo', 'maitre-promo.mp4') };
 }
 
 // The closing's card, from the flags alone: null without them.
-export function numbersCard({ merged, days }) {
+export function numbersCard({ merged, issuesFixed, days }) {
   if (merged === null) return null;
   const lines = [merged === 1 ? '1 PR mergeado' : `${merged} PRs mergeados`];
+  if (issuesFixed !== null) lines.push(issuesFixed === 1 ? '1 problema corrigido' : `${issuesFixed} problemas corrigidos`);
   if (days !== null) lines.push(days === 1 ? 'em 1 dia' : `em ${days} dias`);
   return lines;
 }
 
-// Durations in seconds, each a whole number of 30 Hz sim steps.
-export function timeline(flags) {
-  let at = 0;
-  return [
-    ['building', 6.5, { title: 'maître · o lounge dos seus agentes' }],
-    ['reception', 9, {}],
-    ['work', 7.5, { caption: 'cada sala, um Claude, no seu worktree' }],
-    ['smoke', 4.5, { caption: flags.smokeLine }],
-    ['pass', 10.5, { caption: 'verificado por um agente que não escreveu o código' }],
-    ['hold', 4, { caption: 'o que muda as regras espera você' }],
-    ['closing', 4, { url: 'github.com/danielrdg/maitre', card: numbersCard(flags) }],
-  ].map(([id, dur, text]) => { const scene = { id, start: at, dur, ...text }; at += dur; return scene; });
+// When each of the first `n` beats of the lounge music sounds. 0.06 is the music's own lead-in (LEAD_IN).
+export function beatTimes(n) {
+  const beats = [];
+  for (let at = 0.06, pos = { song: 0, bar: 0 }; beats.length < n; pos = advance('lounge', pos)) {
+    const beat = 60 / SONGS.lounge[pos.song].bpm;
+    for (let b = 0; b < 4; b++) beats.push(at + b * beat);
+    at += 4 * beat;
+  }
+  return beats.slice(0, n);
 }
 
-// The largest size at which `text`, wrapped by words, fits the frame. Also runs in the page, so it takes
+// The storyboard, counted in beats so that every cut lands on one. Each scene is [id, beats, cuts, captions];
+// cuts and captions ([text, from, to]) count from the scene's first beat. The result is in seconds.
+export function timeline(flags) {
+  const board = [
+    ['building', 6, [], [], { title: 'maître · o lounge dos seus agentes' }],
+    ['reception', 12, [7], [['peça em português: a recepção abre a sala', 0, 12]]],
+    ['boss', 9, [4], [['com subagentes, a sala senta na poltrona e orquestra', 0, 9]]],
+    ['smoke', 7, [], [[flags.smokeLine, 0, 7]]],
+    ['pass', 24, [5, 10, 13, 16, 19, 21], [['verificado por um agente que não escreveu o código', 0, 5],
+      ['achou um problema: o PR volta para a sala', 5, 10], ['a sala corrige', 10, 13], ['nova rodada de verificação', 13, 16],
+      ['passou: agora é merge', 16, 19]]],
+    ['hold', 7, [4], [['o que muda as regras espera você', 0, 7]]],
+    ['closing', 8, [], [], { url: 'github.com/danielrdg/maitre', card: numbersCard(flags) }],
+  ];
+  const beats = beatTimes(board.reduce((n, [, len]) => n + len, 1));
+  // Whole 30 Hz sim steps.
+  const at = k => (k ? Math.round(beats[k] * 30) / 30 : 0);
+  let first = 0;
+  return board.map(([id, len, cuts, captions, text]) => {
+    const base = first, start = at(base), rel = k => at(base + k) - start;
+    first += len;
+    return { id, start, dur: rel(len), cuts: cuts.map(rel), captions: captions.map(([t, a, b]) => ({ text: t, from: rel(a), to: rel(b) })), ...text };
+  });
+}
+
+// The largest size at which `text`, wrapped by words, fits the caption box. Also runs in the page, so it takes
 // everything it needs as arguments.
-export function layoutCaption(text, measure, { maxWidth = 960, maxSize = 56, minSize = 40, maxLines = 4 } = {}) {
+export function layoutCaption(text, measure, { maxWidth = 898, maxSize = 52, minSize = 36, maxLines = 4 } = {}) {
   for (let size = maxSize; size >= minSize; size -= 2) {
     const lines = [];
     for (const word of text.trim().split(/\s+/)) {
@@ -76,19 +105,123 @@ export function layoutCaption(text, measure, { maxWidth = 960, maxSize = 56, min
 // The opacity of a text `t` seconds into its `dur` seconds on screen.
 export const fadeAt = (t, dur, fade = 0.4) => Math.max(0, Math.min(1, t / fade, (dur - t) / fade));
 
+// ---------- checks ----------
+
+// The terrace window is the only place the lounge draws fireworks: the sky shot is as close as its width allows.
+export const skyCamera = (win, size) => ({ s: Math.floor(size / win.w), x: win.x + win.w / 2 });
+
+export const insideSafe = r => r.x >= SAFE && r.y >= SAFE && r.x + r.w <= SIZE - SAFE && r.y + r.h <= SIZE - SAFE;
+const hits = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+// What is wrong with one frame, from the boxes it drew: 'tag' (a name; `full` is how it reads whole), 'text',
+// 'popup', 'overlay' (a caption box, a panel, a banner) and 'missing' (a tag the shot is about and did not draw).
+export function frameProblems(boxes) {
+  const problems = [];
+  const tags = boxes.filter(b => b.kind === 'tag'), overlays = boxes.filter(b => b.kind === 'overlay');
+  const popups = boxes.filter(b => b.kind === 'popup');
+  for (const b of boxes) {
+    if (b.kind === 'missing') { problems.push(`"${b.text}" has no tag on screen`); continue; }
+    if (/undefined|NaN|\{\w*\}/.test(b.text)) problems.push(`"${b.text}" has an unfilled value`);
+    if (b.kind !== 'tag' && !insideSafe(b)) problems.push(`"${b.text}" leaves the safe margin`);
+  }
+  tags.forEach((a, i) => {
+    if (a.text !== a.full) problems.push(`tag "${a.full}" is cut to "${a.text}"`);
+    if (a.x < 0 || a.y < 0 || a.x + a.w > SIZE || a.y + a.h > SIZE) problems.push(`tag "${a.text}" runs off the frame`);
+    for (const b of tags.slice(i + 1)) if (hits(a, b)) problems.push(`tags "${a.text}" and "${b.text}" overlap`);
+    for (const o of [...overlays, ...popups]) if (hits(a, o)) problems.push(`tag "${a.text}" is covered by "${o.text}"`);
+  });
+  for (const p of popups) for (const o of overlays) if (hits(p, o)) problems.push(`"${p.text}" is covered by "${o.text}"`);
+  overlays.forEach((a, i) => {
+    for (const b of overlays.slice(i + 1)) if (hits(a, b)) problems.push(`"${a.text}" and "${b.text}" overlap`);
+  });
+  return problems;
+}
+
+export const parseVolume = out => Number(/max_volume: (-?[\d.]+) dB/.exec(out)?.[1] ?? NaN);
+
+// The stretches silencedetect, blackdetect or freezedetect reported; `end` is null for one that never ended.
+export function parseDetect(out, kind) {
+  const all = word => [...out.matchAll(new RegExp(`${kind}_${word}:\\s*(-?[\\d.]+)`, 'g'))].map(m => Number(m[1]));
+  const ends = all('end');
+  return all('start').map((start, i) => ({ start, end: ends[i] ?? null }));
+}
+
+// Frames where the mean brightness jumps and comes straight back, within four frames.
+export function findFlashes(luma, jump = 25) {
+  const found = [];
+  for (let i = 1; i < luma.length; i++) {
+    const base = luma[i - 1], dir = Math.sign(luma[i] - base);
+    for (let n = 0; n <= 4 && i + n < luma.length; n++) {
+      const off = luma[i + n] - base;
+      if (n && Math.abs(off) <= jump / 2) { found.push(i); i += n; break; }
+      if (Math.abs(off) <= jump || Math.sign(off) !== dir) break;
+    }
+  }
+  return found;
+}
+
+export function mediaProblems({ duration, peak, silences, blacks, freezes, luma }) {
+  const span = s => `${s.start.toFixed(2)} s to ${s.end === null ? 'the end' : `${s.end.toFixed(2)} s`}`;
+  return [
+    ...(duration >= DURATION[0] && duration <= DURATION[1] ? [] : [`duration is ${duration} s, wanted ${DURATION.join(' to ')} s`]),
+    ...(peak < -1 ? [] : [`audio peak is ${peak} dBFS, wanted under -1`]),
+    ...silences.map(s => `silence from ${span(s)}`),
+    ...blacks.map(s => `black frames from ${span(s)}`),
+    ...freezes.map(s => `frozen picture from ${span(s)}`),
+    ...findFlashes(luma).map(i => `flash at frame ${i}`),
+  ];
+}
+
 // ---------- in the page ----------
 
-// Builds window.__promo: frame(i) draws video frame i and returns it as a PNG, audio() renders the sound the
-// frames scheduled and returns a WAV. Frames must be asked for in order. Every module comes from the lounge.
-async function installStage({ scenes, size, fps, margin, layoutSource, fadeSource }) {
+// The lounge's own HTML, drawn once and photographed: a room's panel or the "needs you" banner. `px` is the
+// stylesheet's --px. Returns whether the panel showed everything without scrolling.
+async function buildOverlay({ spec, px, lang }) {
+  const imp = p => import(new URL(p, location.href).href);
+  const [panelJs, hud, scene] = await Promise.all(['js/panel.js', 'js/hud.js', 'js/scene.js'].map(imp));
+  const stage = document.createElement('div');
+  stage.className = 'stage';
+  stage.style.cssText = `position:fixed;left:0;top:0;width:${1150 * px}px;background:transparent`;
+  document.body.replaceChildren(stage);
+  let el;
+  if (spec.chip) {
+    el = document.createElement('button');
+    el.id = 'chip';
+    const bang = document.createElement('b'); bang.textContent = '!';
+    el.append(bang, hud.chipText(hud.chipModel([spec.agent]), lang));
+    el.style.cssText = 'display:block;left:0;top:0;transform:none;max-width:none';
+  } else {
+    el = document.createElement('div');
+    el.className = 'panel';
+    el.style.cssText = 'display:block;left:0;top:0;right:auto';
+  }
+  el.dataset.shot = '';
+  stage.append(el);
+  if (!spec.chip) {
+    const portrait = scene.portrait(spec.agent, () => document.createElement('canvas'));
+    panelJs.renderPanel(el, panelJs.panelModel(spec.agent, lang, spec.now), () => {}, { lang, portrait });
+  }
+  await document.fonts.ready;
+  return el.scrollHeight <= el.clientHeight + 1;
+}
+
+// Builds window.__promo: frame(i) draws video frame i and returns it as a PNG with the boxes it drew, audio()
+// renders the sound the frames scheduled and returns a WAV. Frames must be asked for in order. Every module
+// comes from the lounge.
+async function installStage({ scenes, size, fps, safe, images, layoutSource, fadeSource, skySource }) {
   const imp = p => import(new URL(p, location.href).href);
   const { mulberry32 } = await imp('js/rng.js');
   // music.js fills its noise buffer from Math.random.
   Math.random = mulberry32(1234);
-  const [sim, agentsJs, demo, places, facade, lobby, scene, statics, themes, building, labels, i18n, sfxJs, musicJs, slots, ambient] = await Promise.all(
-    ['sim', 'agents', 'demo', 'places', 'scene-facade', 'scene-lobby', 'scene', 'scene-static', 'themes', 'building', 'labels', 'i18n', 'sfx', 'music', 'slots', 'ambient']
+  const [sim, agentsJs, demo, places, facade, lobby, scene, statics, themes, building, labels, i18n, sfxJs, musicJs, slots, ambient, hud, panelJs, particles] = await Promise.all(
+    ['sim', 'agents', 'demo', 'places', 'scene-facade', 'scene-lobby', 'scene', 'scene-static', 'themes', 'building', 'labels', 'i18n', 'sfx', 'music', 'slots', 'ambient', 'hud', 'panel', 'particles']
       .map(n => imp(`js/${n}.js`)));
   const layoutCaption = (0, eval)(`(${layoutSource})`), fadeAt = (0, eval)(`(${fadeSource})`);
+  const skyCamera = (0, eval)(`(${skySource})`);
+  const art = {};
+  for (const [name, url] of Object.entries(images)) { art[name] = new Image(); art[name].src = url; await art[name].decode(); }
+  // The page asks for the regular weights only: a caption measured before the bold one arrives wraps too late.
+  await Promise.all(['700 16px Silkscreen', '700 16px "Pixelify Sans"'].map(f => document.fonts.load(f)));
   const { STEP } = sim;
   const { W, H } = statics;
   const total = scenes.reduce((s, x) => s + x.dur, 0);
@@ -109,8 +242,8 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
   const off = new OfflineAudioContext(2, Math.ceil(total * rate), rate);
   const bus = off.createGain();
   bus.connect(off.destination);
-  bus.gain.setValueAtTime(0, 0); bus.gain.linearRampToValueAtTime(1, 1);
-  bus.gain.setValueAtTime(1, total - 2); bus.gain.linearRampToValueAtTime(0, total - 0.05);
+  bus.gain.setValueAtTime(0, 0); bus.gain.linearRampToValueAtTime(1, 0.3);
+  bus.gain.setValueAtTime(1, total - 1.5); bus.gain.linearRampToValueAtTime(0, total - 0.05);
   let now = 0;
   const audio = { state: 'running', sampleRate: rate, destination: bus, get currentTime() { return now; } };
   for (const m of ['createGain', 'createOscillator', 'createBiquadFilter', 'createBuffer', 'createBufferSource']) audio[m] = off[m].bind(off);
@@ -125,8 +258,11 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
   const sized = (w, h) => { const c = makeCanvas(); c.width = w; c.height = h; return c; };
   const stage = sized(W, H), sg = stage.getContext('2d');
   const out = sized(size, size), g = out.getContext('2d');
+  // No ligatures: Pixelify's "fi" reads as an "A" ("nota fiscal" came out as "nota Ascal").
+  g.textRendering = 'optimizeSpeed';
   const paint = fn => { const c = sized(W, H); fn(c.getContext('2d')); return c; };
-  const floors = demo.demoFloors().slice(0, 4); // four floors fit the facade whole
+  const floors = [['loja', 'hall'], ['api', 'casino'], ['app', 'deco'], ['site', 'tiki']] // four floors fit the facade whole
+    .map(([project, theme], i) => ({ project, theme, floor: i + 1, locked: false }));
   const themeFor = project => themes.themeOf(floors.find(f => f.project === project).theme);
   const bgs = new Map();
   const cached = (key, make) => { if (!bgs.has(key)) bgs.set(key, make()); return bgs.get(key); };
@@ -135,21 +271,35 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
   const facadeBg = () => cached('facade', () => facade.buildFacade(makeCanvas, floors.length));
   const lift = building.createLift(building.facadeLayout(floors, 0).levels[0]);
 
-  // ---------- text ----------
+  // ---------- text; every box drawn is noted, for the checks ----------
   const pixelify = s => `700 ${s}px "Pixelify Sans"`, silk = s => `700 ${s}px Silkscreen`;
   const measureIn = font => (text, s) => { g.font = font(s); return g.measureText(text).width; };
+  let boxes = [];
+  const note = (kind, text, r, extra) => { if (g.globalAlpha > 0.05) boxes.push({ kind, text, ...r, ...extra }); };
 
-  function outlined(text, x, y, font, color, align = 'center', stroke = 6) {
+  function textRect(text, x, y, font, align = 'center', stroke = 6) {
     g.font = font; g.textAlign = align; g.textBaseline = 'middle';
+    const m = g.measureText(text), half = stroke / 2;
+    return { x: x - m.actualBoundingBoxLeft - half, y: y - m.actualBoundingBoxAscent - half,
+      w: m.actualBoundingBoxLeft + m.actualBoundingBoxRight + stroke, h: m.actualBoundingBoxAscent + m.actualBoundingBoxDescent + stroke };
+  }
+  function outlined(text, x, y, font, color, align = 'center', stroke = 6, kind = 'text', extra) {
+    const r = textRect(text, x, y, font, align, stroke);
     g.lineJoin = 'round'; g.lineWidth = stroke; g.strokeStyle = '#140b08'; g.strokeText(text, x, y);
     g.fillStyle = color; g.fillText(text, x, y);
+    if (kind) note(kind, text, r, extra);
+  }
+  // A text of one line, shrunk to fit the safe width.
+  function line(text, y, color, maxSize, stroke = 10) {
+    const fit = layoutCaption(text, measureIn(pixelify), { maxWidth: size - 2 * safe - stroke, maxSize, maxLines: 1 });
+    outlined(text, size / 2, y, pixelify(fit.size), color, 'center', stroke);
   }
 
   // 'maître' in Pixelify, with the logotype's pixel circumflex (see .circ in style.css): the font's own is a blob.
-  function logo(cx, cy, px, color, glow = 0, alpha = 1) {
+  function logo(cx, cy, px, color, glow = 0, alpha = 1, kind = 'text') {
     g.save();
     g.globalAlpha = alpha; g.font = pixelify(px); g.textAlign = 'left'; g.textBaseline = 'alphabetic';
-    const x0 = cx - g.measureText('maıtre').width / 2, base = cy + px * 0.3, u = px * 0.0425;
+    const width = g.measureText('maıtre').width, x0 = cx - width / 2, base = cy + px * 0.3, u = px * 0.0425;
     const ix = x0 + g.measureText('ma').width + g.measureText('ı').width / 2;
     const draw = () => {
       g.fillText('maıtre', x0, base);
@@ -160,30 +310,36 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
       for (const blur of [0.8, 0.4, 0.15]) { g.shadowBlur = px * blur * glow; draw(); }
     }
     g.shadowBlur = 0; g.fillStyle = color; draw();
+    if (kind) note(kind, 'maître', { x: x0, y: base - px * 0.67, w: width, h: px * 0.9 });
     g.restore();
   }
 
-  function box(x, y, w, h, fill, border) {
+  function box(x, y, w, h, fill, border, name) {
     g.fillStyle = '#140b08'; g.fillRect(x - 6, y - 6, w + 12, h + 12);
     g.fillStyle = border; g.fillRect(x - 3, y - 3, w + 6, h + 6);
     g.fillStyle = fill; g.fillRect(x, y, w, h);
+    note('overlay', name, { x: x - 6, y: y - 6, w: w + 12, h: h + 12 });
   }
 
+  // Where a caption goes, known before the scene is drawn, so no tag is put under it.
   const captions = new Map();
-  function caption(text, alpha, top) {
-    if (!captions.has(text)) captions.set(text, layoutCaption(text, measureIn(silk), { maxWidth: size - 2 * margin, maxSize: 48 }));
+  function captionAt(text, top) {
+    if (!captions.has(text)) captions.set(text, layoutCaption(text, measureIn(silk), { maxWidth: size - 2 * safe - 52 }));
     const { size: s, lines } = captions.get(text);
-    const lh = s * 1.35, h = lines.length * lh + 40, y = top ? 44 : size - h - 44;
+    const lh = s * 1.35, h = lines.length * lh + 36;
+    return { x: safe + 6, y: top ? safe + 6 : size - safe - 6 - h, w: size - 2 * safe - 12, h, s, lh, lines, text };
+  }
+  function caption(c, alpha) {
     g.save(); g.globalAlpha = alpha;
-    box(30, y, size - 60, h, 'rgba(20,11,8,.9)', '#d9a441');
-    lines.forEach((line, i) => outlined(line, size / 2, y + 20 + lh * (i + 0.5), silk(s), '#f7e7c6'));
+    box(c.x, c.y, c.w, c.h, 'rgba(20,11,8,.9)', '#d9a441', c.text);
+    c.lines.forEach((l, i) => outlined(l, size / 2, c.y + 18 + c.lh * (i + 0.5), silk(c.s), '#f7e7c6'));
     g.restore();
   }
 
   // ---------- a world ----------
   let seed = 100;
   const look = (model, skin, hair, hs, outfit, extra = {}) => ({ model, skin, hair, hs, outfit, ...extra });
-  // `cast` entries are [name, state, look, project, info]. Everyone starts seated at their spot.
+  // `cast` entries are [name, state, look, project, info, label]. Everyone starts seated at their spot.
   function world(view, cast) {
     const s = seed++;
     const w = sim.createWorld({ rng: mulberry32(s), fxRng: mulberry32(s + 1000), floors });
@@ -196,8 +352,8 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
     w.timers = [];
     return w;
   }
-  function join(w, [id, state, lk, project, info = {}]) {
-    const a = agentsJs.addAgent(w.agents, { id, state, look: lk, info: { project, steps: [], ...info } }, w.rng);
+  function join(w, [id, state, lk, project, info = {}, label]) {
+    const a = agentsJs.addAgent(w.agents, { id, label, state, look: lk, info: { project, steps: [], ...info } }, w.rng);
     a.habit = 'none';
     agentsJs.seat(w.agents, a, floors);
     return a;
@@ -209,13 +365,14 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
     w.particles.parts.length = 0; w.particles.tableCards.length = 0;
     w.popups = [];
   }
+  // The slot machines' own shouts are left out: they would land on the subagents' tags.
   const hooks = (w, t, quiet) => ({
     sfx: quiet ? undefined : sfx,
-    popup: (x, y, key, small, place) => { if (!quiet && sim.onScreen(w, place)) w.popups.push({ x, y, text: tr(key), born: t, color: '#ffd45c', px: small ? 40 : 72 }); },
+    popup: (x, y, key, small, place) => { if (!quiet && key === 'pop.merge' && sim.onScreen(w, place)) w.popups.push({ x, y, text: tr(key), born: t, color: '#ffd45c', px: 96 }); },
   });
 
   const lobbyKinds = ['maitre', 'bouncer'];
-  // One sim step and its picture, on the 576x324 stage. Returns the scene's labels and neon positions.
+  // One sim step and its picture, on the 576x324 stage. Returns the scene's neon positions and agents.
   function step(w, t, quiet = false, neonOn = true) {
     sim.stepWorld(w, STEP, t, hooks(w, t, quiet));
     w.ambient.neon.on = neonOn;
@@ -225,16 +382,16 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
         npcs: { maitre: w.npcs.find(n => n.kind === 'maitre'), bouncer: w.npcs.find(n => n.kind === 'bouncer') },
         particles: w.particles, focus: null, carOpen: 0, light: w.light, neonOn });
       w.emitters = r.emitters;
-      return { neon: r.neon, tags: [], agents: [] };
+      return { neon: r.neon, agents: [] };
     }
     if (w.view === 'lobby') {
       const here = w.agents.filter(a => a.place === 'lobby' || a.place === 'terrace');
       const r = lobby.drawLobby(sg, lobbyBg(), { t, world: w, floors, agents: here, npcs: w.npcs.filter(n => lobbyKinds.includes(n.kind)), tr, doors: { lobby: 0, terrace: 0 } });
-      return { neon: r.neon, terraceNeon: r.terraceNeon, tags: r.tags, agents: here };
+      return { neon: r.neon, terraceNeon: r.terraceNeon, agents: here };
     }
     const here = w.agents.filter(a => a.place === w.view), th = themeFor(w.view.slice(6));
     scene.renderFrame(sg, floorBg(th), w, t, th, { agents: here, npcs: w.npcs.filter(n => !lobbyKinds.includes(n.kind)), open: 0 });
-    return { tags: [], agents: here };
+    return { agents: here };
   }
   // Runs a world for `sec` before its scene, unheard, so smoke and cards are already there.
   function preroll(w, t, sec) { for (let i = Math.round(sec / STEP); i > 0; i--) step(w, t - i * STEP, true); }
@@ -244,243 +401,308 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
   const pan = (t, from, to, t0, t1) => from + (to - from) * ease((t - t0) / (t1 - t0));
   const camera = (s, x, y) => ({ s, ox: Math.round(-x * s), oy: Math.round(-y * s) });
   const px = (cam, x, y) => [cam.ox + x * cam.s, cam.oy + y * cam.s];
+  // Puts the stage point (x, y) at the frame point (sx, sy), as far as the stage still covers the frame.
+  const focus = (s, x, y, sx = size / 2, sy = size / 2) => {
+    const within = (v, max) => Math.max(0, Math.min(max, v));
+    return camera(s, within(x - sx / s, W - size / s), within(y - sy / s, H - size / s));
+  };
 
-  const tagColor = { alert: '#ff8b7b', gold: '#ffd45c', dim: '#b9b4c8' };
-  function drawTags(cam, shown) {
+  // A quiet shot drifts a few stage pixels, so it never reads as a frozen picture.
+  const drift = (l, dur, d = 6) => d * (l / dur - 0.5);
+  const tagColor = { alert: '#ff8b7b', gold: '#ffd45c' };
+  const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+  // The lounge's own tag layout. A tag that would not be whole in the frame, or would sit under an overlay,
+  // is not drawn at all; `must` names the ones the shot is about.
+  function drawTags(cam, shown, reserved, must) {
     const figures = shown.agents.filter(a => !a.info.hideTag).map(a => {
       const alert = agentsJs.calls(a) && !a.walking, balloon = scene.badgeFor(a, 0) !== null;
-      return { name: a.label, x: a.x, y: a.y - 33, balloon, crowd: a.state, alert, walking: a.walking, rise: balloon ? 12 : 0,
-        cls: alert ? 'alert' : a.state === 'boss' ? 'gold' : '' };
+      const name = labels.tagName(a.label);
+      const wrap = alert ? n => tr('tag.needsYou', { name: n }) : undefined;
+      return { a, name, full: wrap ? wrap(name) : name, wrap, x: a.x, y: a.y - 33, balloon, crowd: a.state, alert, walking: a.walking,
+        rise: Math.max(hud.tagRise(a), balloon ? 12 : 0), cls: alert ? 'alert' : a.state === 'boss' ? 'gold' : '' };
     });
-    const font = Math.min(24, 6 * cam.s), worldPx = font / cam.s;
+    const font = Math.min(40, 6 * cam.s), worldPx = font / cam.s;
     const metrics = { measure: s => measureIn(silk)(s, font) / cam.s, h: worldPx + 1, width: W };
+    const drawn = new Set();
+    // The whole tag, or none of it.
+    const free = r => r.x >= 0 && r.y >= 0 && r.x + r.w <= size && r.y + r.h <= size && !reserved.some(o => overlap(r, o));
     labels.layoutTags(figures, metrics).forEach((tag, i) => {
       if (!tag) return;
+      const f = figures[i];
       const [x, y] = px(cam, tag.x, tag.y);
-      outlined(tag.text, x, y - font / 2, silk(font), tagColor[figures[i].cls] ?? '#f7e7c6', 'center', 7);
+      const r = textRect(tag.text, x, y - font / 2, silk(font), 'center', 7);
+      if (!free(r)) return;
+      outlined(tag.text, x, y - font / 2, silk(font), tagColor[f.cls] ?? '#f7e7c6', 'center', 7, 'tag', { full: f.full });
+      drawn.add(f.full);
+      // What the lounge says of an orchestrator when you point at it.
+      if (f.a.state !== 'boss' || !f.a.info.orchestrating) return;
+      const text = panelJs.stateText(f.a, 'pt-BR'), s = Math.min(font, 34);
+      const half = measureIn(silk)(text, s) / 2 + 4;
+      const sx = Math.max(safe + half, Math.min(size - safe - half, x)), sy = r.y - s / 2 - 8;
+      if (!free(textRect(text, sx, sy, silk(s), 'center', 7))) return;
+      outlined(text, sx, sy, silk(s), tagColor.gold, 'center', 7, 'tag', { full: text });
+      drawn.add(text);
     });
-    for (const tag of shown.tags) {
-      const classes = (tag.cls || '').split(' ');
-      const [x, y] = px(cam, tag.x, tag.y);
-      const color = tagColor[classes.find(c => tagColor[c])] ?? '#f7e7c6';
-      outlined(tag.text, x, y, silk(5 * cam.s), color, classes.includes('l') ? 'left' : classes.includes('r') ? 'right' : 'center', 5);
-    }
+    for (const name of must) if (!drawn.has(name)) boxes.push({ kind: 'missing', text: name });
   }
 
+  // Popups are at stage points, except those marked `screen`. All stay inside the safe margin.
   function drawPopups(cam, w, t) {
     for (const p of w.popups) {
       const age = t - p.born, life = p.life ?? 1.8;
       if (age < 0 || age > life) continue;
-      const [x, y] = px(cam, p.x, p.y);
+      const [x, y] = p.screen ? [p.x, p.y] : px(cam, p.x, p.y);
       g.save(); g.globalAlpha = fadeAt(age, life, 0.2);
-      const pop = Math.round(p.px * (1 + 0.25 * Math.max(0, 1 - age / 0.25)));
-      // Kept whole inside the frame: half its width from either edge at least.
-      const half = measureIn(pixelify)(p.text, pop) / 2 + 24;
-      outlined(p.text, Math.max(half, Math.min(size - half, x)), y - age * 18, pixelify(pop), p.color, 'center', 12);
+      const pop = Math.round(p.px * (1 + 0.15 * Math.max(0, 1 - age / 0.25)));
+      const half = measureIn(pixelify)(p.text, pop) / 2 + 8, tall = pop / 2 + 8;
+      const clamp = (v, h) => Math.max(safe + h, Math.min(size - safe - h, v));
+      outlined(p.text, clamp(x, half), clamp(y - age * 14, tall), pixelify(pop), p.color, 'center', 12, 'popup');
       g.restore();
     }
   }
 
-  function compose(cam, w, shown, t) {
+  // The lounge's own sparks, redrawn above the night shade at full colour and with a glow.
+  function drawSparks(cam, parts) {
+    const win = statics.WIN;
+    g.save();
+    g.beginPath(); g.rect(...px(cam, win.x, win.y), win.w * cam.s, 148 * cam.s); g.clip();
+    for (const p of parts) {
+      if (p.k !== 'spark') continue;
+      g.globalAlpha = Math.min(1, 2 * (1 - p.life / p.max));
+      g.fillStyle = g.shadowColor = p.c; g.shadowBlur = cam.s;
+      g.fillRect(...px(cam, Math.round(p.x), Math.round(p.y)), cam.s, cam.s);
+    }
+    g.restore();
+  }
+
+  function compose(cam, w, shown, t, reserved, must) {
     g.imageSmoothingEnabled = false;
     g.fillStyle = '#080b1a'; g.fillRect(0, 0, size, size);
     g.drawImage(stage, cam.ox, cam.oy, W * cam.s, H * cam.s);
+    // The neon signs are scenery, not text to be read.
     if (shown.neon && w.view === 'lobby') {
-      logo(...px(cam, ...shown.neon), 12 * cam.s, '#ffe0ef', 1);
+      logo(...px(cam, ...shown.neon), 12 * cam.s, '#ffe0ef', 1, 1, null);
       const [x, y] = px(cam, ...shown.terraceNeon);
-      outlined(tr('neon.terrace'), x, y, pixelify(8 * cam.s), '#ffe0ef');
+      outlined(tr('neon.terrace'), x, y, pixelify(8 * cam.s), '#ffe0ef', 'center', 6, null);
     }
-    drawTags(cam, shown);
+    if (cam.sparks) drawSparks(cam, w.particles.parts);
+    drawTags(cam, shown, reserved, must);
     drawPopups(cam, w, t);
   }
 
-  // ---------- the scenes: each is { world, at(local, t) } ----------
+  // ---------- the scenes: each is { world, at(local, t, shot) } ----------
   const worker = (name, lk, project, info) => [name, 'work', lk, project, info];
   const LOOKS = {
     a: look('opus', 0, 1, 'long', 'qipao'), b: look('opus', 2, 0, 'spiky', 'jacket'), c: look('sonnet', 4, 4, 'bun', 'shirt', { glasses: true }),
     d: look('sonnet', 3, 0, 'short', 'shirt', { accent: '#f0c050' }), e: look('opus', 0, 6, 'long', 'dress'), f: look('sonnet', 1, 1, 'short', 'jacket', { tie: '#1f6b45' }),
-    h: look('haiku', 1, 2, 'short', 'shirt'), i: look('haiku', 4, 5, 'bob', 'dress'),
-    boss: look('fable', 0, 3, 'short', 'jacket', { beard: true, accent: '#efe6d6', tie: '#7a1c16' }),
+    h: look('haiku', 1, 2, 'short', 'shirt'), i: look('haiku', 4, 5, 'bob', 'dress'), j: look('haiku', 2, 3, 'spiky', 'jacket'),
   };
   const smokers = demo.DEMO_CAST.map(e => e[2]);
+  const shout = (w, text, color, t, x, y, life, size_ = 84) => w.popups.push({ x, y, text, born: t, life, color, px: size_, screen: true });
 
   // A building with people in it, seen from the street.
   const street = () => world('facade', [
-    worker('a', LOOKS.a, 'webshop'), worker('b', LOOKS.b, 'api'), worker('c', LOOKS.c, 'mobile'), worker('d', LOOKS.d, 'docs'),
-    worker('e', LOOKS.e, 'api'), worker('f', LOOKS.f, 'webshop'), ['g', 'smoke', smokers[13], 'api'], ['h', 'smoke', smokers[14], 'docs'],
-    ['i', 'queue', smokers[0], 'webshop'], ['j', 'queue', smokers[1], 'docs'],
+    worker('a', LOOKS.a, 'loja'), worker('b', LOOKS.b, 'api'), worker('c', LOOKS.c, 'app'), worker('d', LOOKS.d, 'site'),
+    worker('e', LOOKS.e, 'api'), worker('f', LOOKS.f, 'loja'), ['g', 'smoke', smokers[13], 'api'], ['h', 'smoke', smokers[14], 'site'],
+    ['i', 'queue', smokers[0], 'loja'], ['j', 'queue', smokers[1], 'site'],
   ]);
+  // Runs `fn` the first time a scene reaches a shot.
+  const onShot = () => { let last = -1; return (shot, fn) => { if (shot !== last) { last = shot; fn(); } }; };
 
   const SCENES = {
     building(sc) {
       const w = street();
-      let lit = false, buzzed = false;
+      let lit = false;
       return {
         world: w,
-        // The sign stutters on between 1 and 2.4 s.
-        neonAt: l => l > 2.4 || (l > 1 && [1, 0, 0, 1, 0, 1, 1, 0, 1, 1][Math.floor((l - 1) * 8) % 10] === 1),
+        neonAt: l => l > 1.2,
         at(l) {
-          if (l >= 1 && !buzzed) { buzzed = true; sfx.buzz(); }
-          if (l >= 2.4 && !lit) { lit = true; sfx.lift(); }
+          if (l >= 1.2 && !lit) { lit = true; sfx.buzz(); sfx.lift(); }
           return camera(3, pan(l, 76, 101, 0, sc.dur), -36);
         },
         over(cam, shown, l) {
-          const on = this.neonAt(l);
-          logo(...px(cam, shown.neon[0], shown.neon[1] - 2), 54, on ? '#ffe0ef' : '#6a4a5a', on ? 1 : 0);
-          const a = fadeAt(l - 2.2, sc.dur - 2.2);
-          const second = sc.title.split(' · ')[1]; // the first half is the logotype
-          logo(size / 2, 72, 120, '#ffd45c', 0, a);
+          const on = l > 1.2;
+          logo(...px(cam, shown.neon[0], shown.neon[1] - 2), 54, on ? '#ffe0ef' : '#6a4a5a', on ? 1 : 0, 1, null);
+          const a = fadeAt(l - 0.8, sc.dur);
           g.save(); g.globalAlpha = a;
-          const fit = layoutCaption(second, measureIn(pixelify), { maxWidth: size - 2 * margin, maxLines: 1 });
-          outlined(second, size / 2, 160, pixelify(fit.size), '#f7e7c6', 'center', 10);
+          box(150, safe + 6, size - 300, 152, 'rgba(20,11,8,.94)', '#d9a441', 'título');
+          g.restore();
+          logo(size / 2, 118, 80, '#ffd45c', 0, a);
+          g.save(); g.globalAlpha = a;
+          line(sc.title.split(' · ')[1], 190, '#f7e7c6', 48); // the first half is the logotype
           g.restore();
         },
       };
     },
 
     reception(sc) {
-      const w = world('lobby', [['deploy', 'queue', smokers[0], 'webshop'], ['docs', 'queue', smokers[1], 'docs']]);
+      const w = world('lobby', [['site', 'queue', smokers[0], 'loja'], ['docs', 'queue', smokers[1], 'site']]);
       for (const a of w.agents) a.info.hideTag = true;
-      const request = 'arruma o arredondamento das notas';
-      let typed = 0, sent = false, room = null, onFloor = false;
-      const SEND = 2.8, OPEN = 3.3, CUT = 5.4;
+      const request = 'arruma o arredondamento da nota fiscal';
+      const SEND = 3.0, OPEN = 3.4, CUT = sc.cuts[0];
+      let typed = 0, sent = false, room = null;
+      const once = onShot();
       return {
         world: w,
-        at(l) {
-          const n = Math.max(0, Math.min(request.length, Math.floor((l - 0.5) * 17)));
+        at(l, t, shot) {
+          const n = Math.max(0, Math.min(request.length, Math.floor((l - 0.7) * 19)));
           if (n > typed) { if (Math.floor(n / 3) > Math.floor(typed / 3)) sfx.pop(); typed = n; }
           if (l >= SEND && !sent) { sent = true; sfx.send(); w.ringUntil = sc.start + l + 1; }
           if (l >= OPEN && !room) {
-            room = join(w, worker('bug-notas', LOOKS.f, 'api'));
+            room = join(w, worker('nota-fiscal', LOOKS.f, 'api'));
             agentsJs.walkIn(w, room, 'work');
-            room.x = 30;
+            room.x = 100;
             sfx.pop();
           }
-          if (l >= CUT && !onFloor) {
-            onFloor = true;
+          once(shot, () => {
+            if (!shot) return;
             sfx.lift();
             w.agents.length = 0;
-            join(w, worker('nf-bug', LOOKS.a, 'api'));
-            join(w, worker('api-pix', LOOKS.b, 'api'));
-            room = join(w, worker('bug-notas', LOOKS.f, 'api'));
+            join(w, worker('pix', LOOKS.a, 'api'));
+            join(w, worker('login', LOOKS.b, 'api'));
+            room = join(w, worker('nota-fiscal', LOOKS.f, 'api'));
             const [tx, ty] = [room.x, room.y];
             const [dx, dy] = places.FLOOR.elevator.door;
             Object.assign(room, { x: dx, y: dy, walking: true, path: [[dx, places.FLOOR.aisleY], [tx, places.FLOOR.aisleY], [tx, ty]] });
             setView(w, 'floor:api');
-            w.popups.push({ x: 150, y: 140, text: 'sala aberta · api', born: sc.start + l, life: 2.8, color: '#5fd39a', px: 56 });
-          }
-          if (onFloor) return camera(4, pan(l, 0, 56, CUT, sc.dur), 50);
-          return camera(5, pan(l, 136, 52, SEND, SEND + 1.4), 108);
+            shout(w, 'sala aberta · api', '#5fd39a', t, size / 2, 350, 1.8, 60);
+          });
+          if (shot) return focus(7, room.x, 212, size / 2, 640);
+          return camera(5, pan(l, 130, 80, SEND, SEND + 1.2) - drift(l, CUT, 10), 108);
         },
-        bare: () => !onFloor,
-        // A room that just opened hurries.
-        hurry: () => (room?.walking ? 0.5 : 0),
-        over(cam, shown, l) {
-          if (l >= CUT) return;
-          const desk = w.npcs.find(n => n.kind === 'maitre');
-          const [dx, dy] = px(cam, desk.x, desk.y - 36);
-          const text = request.slice(0, typed);
+        // The floor's own pace, and a little more: the new room sits down before the scene ends.
+        hurry: () => (room?.walking && w.view !== 'lobby' ? 1.4 : 0),
+        must: shot => (shot ? ['nota-fiscal'] : []),
+        over(cam, shown, l, shot) {
+          if (shot) return;
           if (l < OPEN) {
-            g.save(); g.globalAlpha = fadeAt(l - 0.2, OPEN - 0.2, 0.2);
-            box(90, 300, size - 180, 96, '#24100b', sent ? '#5fd39a' : '#d9a441');
-            outlined(text + (!sent && Math.floor(l * 3) % 2 ? '_' : ''), 120, 348, pixelify(46), '#f7e7c6', 'left');
-            outlined('você, na recepção', 96, 262, silk(32), '#ffd45c', 'left', 8);
+            const text = request.slice(0, typed);
+            g.save(); g.globalAlpha = fadeAt(l, OPEN, 0.2);
+            box(90, 360, size - 180, 96, '#24100b', sent ? '#5fd39a' : '#d9a441', 'pedido');
+            if (typed) outlined(text + (!sent && Math.floor(l * 3) % 2 ? '_' : ''), 120, 408, pixelify(40), '#f7e7c6', 'left');
+            else outlined(tr('reception.placeholder'), 120, 408, pixelify(34), '#b9a68a', 'left');
+            outlined('você, na recepção', 96, 318, silk(34), '#ffd45c', 'left', 8);
             g.restore();
           } else {
-            g.save(); g.globalAlpha = fadeAt(l - OPEN, CUT - OPEN + 0.5, 0.25);
-            const bx = Math.max(60, Math.min(size - 700, dx - 320)), by = dy - 190;
-            box(bx, by, 640, 140, '#f7e7c6', '#140b08');
+            g.save(); g.globalAlpha = fadeAt(l - OPEN, sc.dur, 0.2);
+            box(180, 330, 720, 150, '#f7e7c6', '#140b08', 'resposta');
             g.fillStyle = '#140b08'; g.font = pixelify(46); g.textAlign = 'center'; g.textBaseline = 'middle';
-            g.fillText('vai para o andar api,', bx + 320, by + 44);
-            g.fillText('numa sala nova: bug-notas', bx + 320, by + 98);
+            g.fillText('vai para o andar api,', size / 2, 378);
+            g.fillText('numa sala nova: nota-fiscal', size / 2, 434);
             g.restore();
           }
         },
+        captionTop: () => true,
       };
     },
 
-    work(sc) {
-      const w = world('floor:webshop', [
-        worker('checkout', LOOKS.e, 'webshop'), worker('login', LOOKS.b, 'webshop'), worker('busca', LOOKS.c, 'webshop'),
-        worker('e2e', LOOKS.d, 'webshop'), worker('lint', LOOKS.a, 'webshop'),
-        ['leitor', 'slot', LOOKS.h, 'webshop'], ['revisor', 'slot', LOOKS.i, 'webshop'],
-        ['chefe', 'boss', LOOKS.boss, 'webshop'],
+    boss(sc) {
+      const boss = look('opus', 0, 3, 'short', 'jacket', { beard: true, accent: '#efe6d6', tie: '#7a1c16' });
+      const w = world('floor:app', [
+        ['login', 'boss', boss, 'app', { orchestrating: 3 }],
+        ...[['leitor', LOOKS.h], ['revisor', LOOKS.i], ['busca', LOOKS.j]].map(([type, lk]) => [`login/${type}`, 'slot', lk, 'app', {}, `login ↳ ${type}`]),
       ]);
+      // The floor has two slot places: the three stand before the machines, the outer two far enough apart to read.
+      w.agents.slice(1).forEach((a, i) => { a.x = [308, 336, 386][i]; });
       const done = new Set();
       const once = (key, when, l, fn) => { if (l >= when && !done.has(key)) { done.add(key); fn(); } };
+      const state = panelJs.stateText(w.agents[0], 'pt-BR');
       return {
         world: w,
-        at(l, t) {
-          once('spin0', 2.4, l, () => { slots.startSpin(w.slots[0], t, true, w.rng); sfx.thunk(); });
-          once('spin1', 4.6, l, () => { slots.startSpin(w.slots[1], t, true, w.rng); sfx.thunk(); });
-          return camera(4, pan(l, 92, 288, 1.6, 5.8), 44);
+        at(l, t, shot) {
+          once('spin0', 0.6, l, () => { slots.startSpin(w.slots[0], t, true, w.rng); sfx.thunk(); });
+          once('spin1', 1.6, l, () => { slots.startSpin(w.slots[1], t, true, w.rng); sfx.thunk(); });
+          if (shot) return focus(8, 496 + drift(l - sc.cuts[0], sc.dur - sc.cuts[0], -8), 168, 520, 640);
+          return camera(4, 262 + drift(l, sc.cuts[0]), 44);
         },
+        must: shot => (shot ? ['login', state] : ['login', state, '↳ leitor · login', '↳ revisor · login', '↳ busca · login']),
+        captionTop: () => true,
       };
     },
 
     smoke(sc) {
       const w = world('lobby', smokers.slice(2, 10).map((lk, i) => [`pausa-${i}`, 'smoke', lk, 'api', { hideTag: true }]));
-      return { world: w, preroll: 8, at: l => camera(5, pan(l, 180, 340, 0, sc.dur), 10) };
+      return { world: w, preroll: 8, at: l => camera(6, pan(l, 190, 340, 0, sc.dur), 14), captionTop: () => false };
     },
 
     pass(sc) {
       const w = world('floor:api', [
-        ['checkout', 'whisky', LOOKS.e, 'api', { pass: { state: 'verifying' } }],
-        worker('nf-bug', LOOKS.a, 'api'), worker('api-pix', LOOKS.b, 'api'),
+        ['checkout', 'whisky', LOOKS.d, 'api', { pass: { state: 'verifying' } }],
+        worker('pix', LOOKS.a, 'api'), worker('login', LOOKS.b, 'api'),
       ]);
       const star = w.agents[0];
-      const done = new Set();
-      const once = (key, when, l, fn) => { if (l >= when && !done.has(key)) { done.add(key); fn(); } };
-      const shout = (text, color, t, x, y, life = 1.8) => w.popups.push({ x, y, text, born: t, life, color, px: 96 });
-      let speed = 0;
-      const ISSUES = 2.2, AGAIN = 5.2, PASS = 6.4, MERGE = 7.2;
+      const once = onShot();
+      const VERIFY = 0, ISSUES = 1, FIX = 2, AGAIN = 3, PASSED = 4, MERGE = 5, SKY = 6;
+      const place = (state, pass) => { star.state = state; star.info.pass = pass && { state: pass }; agentsJs.seat(w.agents, star, floors); };
+      const close = () => focus(8, star.x, star.y - 30, size / 2, 640);
+      const beside = (l, shot) => focus(8, star.x + drift(l - sc.cuts[shot - 1], sc.cuts[shot] - sc.cuts[shot - 1], 4), star.y - 30, 205, 700);
+      let burst = 0;
       return {
         world: w,
-        hurry: () => speed,
-        at(l, t) {
-          once('check', 0.3, l, () => sfx.pop());
-          once('issues', ISSUES, l, () => {
-            star.info.pass = { state: 'issues' };
-            sfx.buzz();
-            shout('ISSUES', '#ff8b7b', t, star.x - 30, 168);
-            speed = 1.8;
-            agentsJs.go(w, star, 'work');
+        at(l, t, shot) {
+          once(shot, () => {
+            w.popups = [];
+            if (shot === VERIFY) sfx.pop();
+            if (shot === ISSUES) { star.info.pass = { state: 'issues' }; sfx.buzz(); shout(w, 'ISSUES', '#ff8b7b', t, 205, 400, 3, 72); }
+            if (shot === FIX) { place('work'); sfx.thunk(); }
+            if (shot === AGAIN) { place('whisky', 'verifying'); sfx.pop(); }
+            if (shot === PASSED) { star.info.pass = { state: 'merging' }; sfx.send(); shout(w, 'PASS', '#5fd39a', t, 205, 400, 2.4, 84); }
+            if (shot === MERGE) {
+              star.info.pass = { state: 'merged' };
+              sim.celebrate(w, w.view, t, hooks(w, t, false));
+              w.cheerUntil = t + 1.5;
+              star.state = 'dance';
+            }
+            // The same word as over the figure, so the sky reads as that merge.
+            if (shot === SKY) shout(w, tr('pop.merge'), '#ffd45c', t, size / 2, 200, 2.4, 120);
           });
-          once('again', AGAIN, l, () => { star.info.pass = { state: 'verifying' }; sfx.pop(); });
-          once('pass', PASS, l, () => { shout('PASS', '#5fd39a', t, star.x, 168, MERGE - PASS); sfx.send(); });
-          once('merge', MERGE, l, () => {
-            star.info.pass = { state: 'merged' };
-            sim.celebrate(w, w.view, t, hooks(w, t, false));
-            w.cheerUntil = t + 2.5;
-            speed = 1;
-            agentsJs.go(w, star, 'dance');
-          });
-          // The fireworks up close first, then wide: the dance floor and their window in one picture.
-          if (l >= MERGE + 1.5) return camera(3, 216, -36);
-          if (l >= MERGE) return camera(4, 306, pan(l, -30, -14, MERGE, MERGE + 1.5));
-          return camera(4, pan(l, 300, 120, ISSUES, ISSUES + 2.4), 54);
+          if (shot >= MERGE) {
+            if (shot === MERGE) return focus(7, star.x, star.y - 34, size / 2, 620);
+            // A burst every half second, each at a spot inside the close frame.
+            const since = l - sc.cuts[SKY - 1], k = Math.floor(since * 2);
+            if (k >= burst) {
+              burst = k + 1;
+              const from = w.particles.parts.length, [x, y] = [[540, 62], [562, 72], [542, 80], [560, 58], [551, 70]][k % 5];
+              particles.emitFirework(w.particles);
+              for (const p of w.particles.parts.slice(from)) { p.x = x; p.y = y; }
+              sfx.noise(0.2, 0.05);
+            }
+            const sky = skyCamera(statics.WIN, size);
+            return { ...focus(sky.s, sky.x + drift(since, sc.dur - sc.cuts[SKY - 1], -1), 70), sparks: true };
+          }
+          if (shot === ISSUES || shot === PASSED) return beside(l, shot);
+          return shot === FIX ? focus(7, 232 + drift(l - sc.cuts[FIX - 1], sc.cuts[FIX] - sc.cuts[FIX - 1], 8), 212, size / 2, 640) : close();
         },
+        panel: shot => (shot === ISSUES ? 'issues' : shot === PASSED ? 'passed' : null),
+        must: shot => (shot === SKY ? [] : ['checkout']),
+        captionTop: () => true,
       };
     },
 
     hold(sc) {
-      const w = world('floor:docs', [
-        worker('juiz', LOOKS.c, 'docs', { pass: { state: 'held' } }),
-        worker('digest', LOOKS.d, 'docs'), worker('site', LOOKS.a, 'docs'),
+      const w = world('floor:site', [
+        ['relatorio', 'whisky', LOOKS.c, 'site', { pass: { state: 'held' } }],
+        worker('pix', LOOKS.d, 'site'), worker('login', LOOKS.a, 'site'),
       ]);
       const held = w.agents[0];
-      let rung = false, again = false;
+      const once = onShot();
+      let rings = 0;
       return {
         world: w,
-        at(l, t) {
-          if (!rung) {
-            rung = true;
-            sim.ringNow(w, t, sfx);
-            w.popups.push({ x: held.x + 40, y: 150, text: 'PR retido: muda o juiz', born: t, life: sc.dur, color: '#ff8b7b', px: 64 });
-          }
-          if (l >= 1.9 && !again) { again = true; sim.ringNow(w, t, sfx); }
-          return camera(5, pan(l, held.x - 100, held.x - 76, 0, sc.dur), 90);
+        at(l, t, shot) {
+          once(shot, () => {
+            if (!shot) { shout(w, 'PR retido: muda o juiz', '#ff8b7b', t, size / 2, 300, sc.cuts[0], 62); return; }
+            setView(w, 'lobby');
+            rings = 0;
+          });
+          // The bell rings on the cut and again on every other second.
+          if (l >= (shot ? sc.cuts[0] : 0) + rings * 1.2) { rings++; sim.ringNow(w, t, sfx); }
+          return shot ? focus(8, 262 + drift(l - sc.cuts[0], sc.dur - sc.cuts[0], 14), 262, size / 2, 560)
+            : focus(7, held.x + drift(l, sc.cuts[0]), held.y - 28, size / 2, 600);
         },
+        chip: true,
+        must: shot => (shot ? [] : [tr('tag.needsYou', { name: 'relatorio' })]),
+        captionTop: () => false,
       };
     },
 
@@ -491,24 +713,19 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
         world: w,
         at(l) {
           if (!rung) { rung = true; sfx.jackpot(); }
-          return camera(3, pan(l, 101, 88, 0, sc.dur), -36);
+          return camera(3, 101 - 25 * l / sc.dur, -36);
         },
-        over(cam, shown, l) {
+        over() {
           g.fillStyle = 'rgba(8,6,16,.72)'; g.fillRect(0, 0, size, size);
-          const a = Math.min(1, l / 0.4);
-          const y = sc.card ? 250 : 420;
-          logo(size / 2, y, 190, '#ffe0ef', 1, a);
-          g.save(); g.globalAlpha = a;
+          logo(size / 2, sc.card ? 230 : 440, 190, '#ffe0ef', 1);
           if (sc.card) {
-            box(110, 440, size - 220, 90 + sc.card.length * 96, '#24100b', '#d9a441');
-            sc.card.forEach((line, i) => {
-              const fit = layoutCaption(line, measureIn(pixelify), { maxWidth: size - 300, maxSize: 84, maxLines: 1 });
-              outlined(line, size / 2, 530 + i * 96, pixelify(fit.size), i ? '#f7e7c6' : '#ffd45c');
+            box(110, 400, size - 220, 60 + sc.card.length * 100, '#24100b', '#d9a441', 'números');
+            sc.card.forEach((text, i) => {
+              const fit = layoutCaption(text, measureIn(pixelify), { maxWidth: size - 300, maxSize: 76, maxLines: 1 });
+              outlined(text, size / 2, 480 + i * 100, pixelify(fit.size), i ? '#f7e7c6' : '#ffd45c');
             });
           }
-          const fit = layoutCaption(sc.url, measureIn(pixelify), { maxWidth: size - 2 * margin, maxSize: 72, maxLines: 1 });
-          outlined(sc.url, size / 2, sc.card ? 850 : 680, pixelify(fit.size), '#ffd45c', 'center', 10);
-          g.restore();
+          line(sc.url, sc.card ? 880 : 700, '#ffd45c', 72);
         },
       };
     },
@@ -521,28 +738,40 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
       if (i !== next++) throw new Error(`frame ${i} out of order`);
       const t = i / fps;
       now = t;
+      boxes = [];
       const sc = scenes[index + 1];
       if (sc && i >= Math.round(sc.start * fps)) {
         index++;
         current = SCENES[sc.id](sc);
         preroll(current.world, t, current.preroll ?? 3);
       }
-      const active = scenes[index], local = (i - Math.round(active.start * fps)) / fps;
+      const active = scenes[index], into = i - Math.round(active.start * fps), local = into / fps;
+      const shot = active.cuts.filter(c => into >= Math.round(c * fps)).length;
       music.tick();
       const w = current.world;
-      cam = current.at(local, t);
-      if ((i - Math.round(active.start * fps)) % perStep === 0) {
+      cam = current.at(local, t, shot);
+      if (into % perStep === 0) {
         const extra = current.hurry?.() ?? 0;
         if (extra) agentsJs.stepAgents(w.agents, STEP * extra, t);
         shown = step(w, t, false, current.neonAt?.(local) ?? true);
       }
-      compose(cam, w, current.bare?.() ? { ...shown, tags: [] } : shown, t);
-      current.over?.(cam, shown, local);
-      if (active.caption) caption(active.caption, fadeAt(local - 0.2, active.dur - 0.3), current.world.here !== null);
-      // In from black, and out to it.
-      const black = 1 - fadeAt(t, total, 0.6);
-      if (black > 0) { g.fillStyle = `rgba(0,0,0,${black})`; g.fillRect(0, 0, size, size); }
-      return out.toDataURL('image/png');
+      // What lies over the scene is placed first, so the tags keep clear of it.
+      const cap = active.captions.find(c => into >= Math.round(c.from * fps) && into < Math.round(c.to * fps));
+      const capBox = cap && captionAt(cap.text, current.captionTop(shot));
+      const reserved = capBox ? [{ x: capBox.x - 6, y: capBox.y - 6, w: capBox.w + 12, h: capBox.h + 12 }] : [];
+      const name = current.panel?.(shot);
+      const panel = name && { img: art[name], name: `painel ${name}`, x: size - safe - art[name].width, y: capBox ? Math.round(capBox.y + capBox.h) + 24 : safe };
+      const chip = current.chip && { img: art.chip, name: 'faixa', x: Math.round((size - art.chip.width) / 2), y: safe };
+      const laid = [panel, chip].filter(Boolean);
+      for (const o of laid) reserved.push({ x: o.x, y: o.y, w: o.img.width, h: o.img.height });
+      compose(cam, w, shown, t, reserved, current.must?.(shot) ?? []);
+      current.over?.(cam, shown, local, shot);
+      for (const o of laid) {
+        g.drawImage(o.img, o.x, o.y);
+        note('overlay', o.name, { x: o.x, y: o.y, w: o.img.width, h: o.img.height });
+      }
+      if (capBox) caption(capBox, fadeAt(local - cap.from + 0.1, cap.to - cap.from + 0.2, 0.2));
+      return { png: out.toDataURL('image/png'), boxes };
     },
     async audio() {
       for (const [to, from] of inputs) {
@@ -563,7 +792,8 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
       let peak = 0;
       for (const c of ch) for (const v of c) peak = Math.max(peak, Math.abs(v));
       if (!peak) throw new Error('the soundtrack is silent');
-      const gain = 0.8 / peak, data = new DataView(new ArrayBuffer(44 + buf.length * 4));
+      // -2.9 dBFS: AAC overshoots, and the encoded file must stay under -1.
+      const gain = 0.72 / peak, data = new DataView(new ArrayBuffer(44 + buf.length * 4));
       const word = (o, s) => [...s].forEach((c, i) => data.setUint8(o + i, c.charCodeAt(0)));
       word(0, 'RIFF'); data.setUint32(4, 36 + buf.length * 4, true); word(8, 'WAVEfmt ');
       data.setUint32(16, 16, true); data.setUint16(20, 1, true); data.setUint16(22, 2, true);
@@ -574,14 +804,91 @@ async function installStage({ scenes, size, fps, margin, layoutSource, fadeSourc
     },
   };
   // A caption that cannot fit fails here, before any frame is drawn.
-  for (const s of scenes) if (s.caption) layoutCaption(s.caption, measureIn(silk), { maxWidth: size - 2 * margin });
+  for (const s of scenes) for (const c of s.captions) captionAt(c.text, true);
   return frames;
+}
+
+// The panels and the banner of the story, as the lounge draws them in Portuguese.
+function overlaySpecs() {
+  const now = 1_800_000_000_000;
+  const checkout = (state, steps, pass) => ({
+    id: 'checkout', label: 'checkout', state, look: { model: 'sonnet', skin: 3, hair: 0, hs: 'short', outfit: 'shirt', accent: '#f0c050' },
+    info: { live: true, since: now - 3 * 60000, task: 'Calcular o frete no checkout', where: 'api · maitre/checkout', steps, pass },
+  });
+  return {
+    issues: { px: 1.4, now, agent: checkout('work', ['Abriu o PR do frete', 'Verificador testou com cupom', 'Frete zerado quando há cupom'],
+      { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
+    passed: { px: 1.4, now, agent: checkout('whisky', ['Corrigiu o frete com cupom', 'Teste novo passou', 'Segunda rodada aprovada'],
+      { state: 'merging', round: 2, maxRounds: 3, sha: '9c1d7e4' }) },
+    chip: { px: 2.6, chip: true, agent: { id: 'relatorio', label: 'relatorio', state: 'whisky', info: { project: 'site', pass: { state: 'held' } } } },
+  };
 }
 
 // ---------- the run ----------
 
 const bytes = dataUrl => Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
 const BITEXACT = ['-map_metadata', '-1', '-fflags', '+bitexact', '-flags:v', '+bitexact', '-flags:a', '+bitexact'];
+
+function ff(args, cmd = 'ffmpeg') {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26 });
+  if (r.status !== 0) throw new CaptureError(`${cmd} failed: ${r.stderr || r.error}`);
+  return r;
+}
+
+// Reads the finished file back, writes the contact sheet and the report, and fails on anything wrong.
+function qa(file, drawn, tmpDir) {
+  const duration = Number(ff(['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], 'ffprobe').stdout);
+  const heard = ff(['-nostats', '-i', file, '-vn', '-af', 'volumedetect,silencedetect=noise=-50dB:d=0.4', '-f', 'null', '-']).stderr;
+  const lumaFile = join(tmpDir, 'luma.txt');
+  const seen = ff(['-nostats', '-i', file, '-an', '-vf',
+    `blackdetect=d=0.01,freezedetect=n=-60dB:d=0.5,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=${lumaFile}`, '-f', 'null', '-']).stderr;
+  const media = {
+    duration, peak: parseVolume(heard),
+    // The sound fades in and out on purpose.
+    silences: parseDetect(heard, 'silence').filter(s => s.start > 0.5 && s.start < duration - 1.5),
+    blacks: parseDetect(seen, 'black'), freezes: parseDetect(seen, 'freeze'),
+    luma: [...readFileSync(lumaFile, 'utf8').matchAll(/YAVG=([\d.]+)/g)].map(m => Number(m[1])),
+  };
+  const found = new Map(); // problem -> [first second, frames]
+  drawn.forEach((boxes, i) => {
+    for (const p of frameProblems(boxes)) {
+      if (!found.has(p)) found.set(p, [i / FPS, 0]);
+      found.get(p)[1]++;
+    }
+  });
+  const onScreen = [...found].map(([p, [at, n]]) => `${p} (first at ${at.toFixed(2)} s, ${n} frames)`);
+  const problems = [...mediaProblems(media), ...onScreen];
+
+  const sheet = join(dirname(file), 'qa-sheet.png');
+  // Frame 0 and every full second after it.
+  const seconds = Math.ceil(drawn.length / FPS);
+  ff(['-v', 'error', '-y', '-i', file, '-vf', `select=not(mod(n\\,${FPS})),scale=360:360,tile=6x${Math.ceil(seconds / 6)}:padding=4`, '-frames:v', '1', sheet]);
+
+  const all = drawn.flat(), count = kind => all.filter(b => b.kind === kind).length;
+  const names = [...new Set(all.filter(b => b.kind === 'tag').map(b => b.text))];
+  const row = (check, value, ok) => `| ${check} | ${value} | ${ok ? 'ok' : 'FAIL'} |`;
+  const none = re => !onScreen.some(p => re.test(p));
+  const report = join(dirname(file), 'qa-report.md');
+  writeFileSync(report, [
+    '# Promo video QA', '', `${problems.length ? `${problems.length} problem(s)` : 'No problems'} in ${drawn.length} frames.`, '',
+    '| Check | Measured | Result |', '| --- | --- | --- |',
+    row(`duration ${DURATION.join('-')} s`, `${duration.toFixed(2)} s`, duration >= DURATION[0] && duration <= DURATION[1]),
+    row('audio peak under -1 dBFS', `${media.peak} dBFS`, media.peak < -1),
+    row('silence gaps (-50 dB, 0.4 s)', media.silences.length, !media.silences.length),
+    row('black frames', media.blacks.length, !media.blacks.length),
+    row('frozen stretches (0.5 s)', media.freezes.length, !media.freezes.length),
+    row('flashes', findFlashes(media.luma).length, !findFlashes(media.luma).length),
+    row('text and overlays inside the 6% safe margin', `${count('text') + count('popup') + count('overlay')} boxes`, none(/safe margin/)),
+    row('name tags whole', `${count('tag')} tags, ${names.length} names`, none(/is cut|runs off|has no tag/)),
+    row('name tags not overlapping or covered', `${count('tag')} tags`, none(/overlap|covered/)),
+    row('no unfilled values', '', none(/unfilled/)),
+    '', `Tags read on screen: ${names.map(n => `\`${n}\``).join(', ')}.`,
+    ...(problems.length ? ['', '## Problems', '', ...problems.map(p => `- ${p}`)] : []), '',
+  ].join('\n'));
+  console.log(`  ${sheet}\n  ${report}`);
+  if (problems.length) throw new CaptureError(`QA failed:\n  ${problems.join('\n  ')}`);
+  console.log('  QA passed');
+}
 
 let tmp = null, server = null, browser = null, interrupted = false;
 
@@ -613,38 +920,47 @@ async function main() {
     const strays = [], errors = [];
     page.on('request', req => { const u = req.url(); if (!u.startsWith(origin) && !u.startsWith('data:') && !u.startsWith('blob:')) strays.push(u); });
     page.on('pageerror', err => errors.push(err.message));
+    await page.setViewport({ width: 3200, height: 1900 });
     await page.goto(server.url, { waitUntil: 'load' }); // sets the access cookie
     // banner.html is a page of the lounge with its stylesheet and no running lounge of its own.
     await page.goto(`${origin}/banner.html`, { waitUntil: 'load' });
     await fontsReady(page);
-    const frames = await page.evaluate(installStage, { scenes, size: SIZE, fps: FPS, margin: MARGIN,
-      layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString() });
+    const images = {};
+    for (const [name, { px, ...spec }] of Object.entries(overlaySpecs())) {
+      const whole = await page.evaluate(buildOverlay, { spec, px, lang: 'pt-BR' });
+      if (!whole) throw new CaptureError(`the ${name} panel does not show whole: shorten its text`);
+      const shot = await (await page.$('[data-shot]')).screenshot({ encoding: 'base64', omitBackground: true });
+      images[name] = `data:image/png;base64,${shot}`;
+    }
+    const frames = await page.evaluate(installStage, { scenes, size: SIZE, fps: FPS, safe: SAFE, images,
+      layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString(), skySource: skyCamera.toString() });
 
     const silent = join(tmp, 'video.mp4');
     // Frames go straight to ffmpeg: a few thousand PNGs would not need to touch the disk.
-    const ff = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'png', '-i', '-',
+    const encoder = spawn('ffmpeg', ['-v', 'error', '-y', '-f', 'image2pipe', '-framerate', String(FPS), '-c:v', 'png', '-i', '-',
       '-vf', 'scale=out_color_matrix=bt709,format=yuv420p', '-c:v', 'libx264', '-crf', '17', '-preset', 'slow',
       '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', ...BITEXACT, silent], { stdio: ['pipe', 'inherit', 'inherit'] });
-    const closed = once(ff, 'close');
-    ff.stdin.on('error', () => {}); // ffmpeg's own exit code says what happened
+    const closed = once(encoder, 'close');
+    encoder.stdin.on('error', () => {}); // ffmpeg's own exit code says what happened
+    const drawn = [];
     for (let i = 0; i < frames; i++) {
-      const png = bytes(await page.evaluate(n => window.__promo.frame(n), i));
-      if (ff.exitCode !== null) break;
-      if (!ff.stdin.write(png)) await Promise.race([once(ff.stdin, 'drain'), closed]);
+      const { png, boxes } = await page.evaluate(n => window.__promo.frame(n), i);
+      drawn.push(boxes);
+      if (encoder.exitCode !== null) break;
+      if (!encoder.stdin.write(bytes(png))) await Promise.race([once(encoder.stdin, 'drain'), closed]);
       if (i % (FPS * 5) === 0) console.log(`  frame ${i} of ${frames}`);
     }
-    ff.stdin.end();
+    encoder.stdin.end();
     const [status] = await closed;
     if (status !== 0) throw new CaptureError(`ffmpeg failed while encoding the frames (exit ${status})`);
 
     const wav = join(tmp, 'audio.wav');
     writeFileSync(wav, bytes(await page.evaluate(() => window.__promo.audio())));
-    const mux = spawnSync('ffmpeg', ['-v', 'error', '-y', '-i', silent, '-i', wav, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k',
-      ...BITEXACT, '-movflags', '+faststart', '-shortest', file], { encoding: 'utf8' });
-    if (mux.status !== 0) throw new CaptureError(`ffmpeg failed: ${mux.stderr || mux.error}`);
+    ff(['-v', 'error', '-y', '-i', silent, '-i', wav, '-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', ...BITEXACT, '-movflags', '+faststart', '-shortest', file]);
     if (errors.length) throw new CaptureError(`page error: ${errors.join('; ')}`);
     if (strays.length) throw new CaptureError(`the page requested non-local URLs: ${strays.join(', ')}`);
     console.log(`  ${file}  ${statSync(file).size} bytes, ${frames} frames @ ${FPS} fps`);
+    if (flags.qa) qa(file, drawn, tmp);
   } finally {
     await cleanup();
   }

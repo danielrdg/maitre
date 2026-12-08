@@ -442,16 +442,18 @@ The interface stays out of the way. The stage fills the window; one corner holds
 
 ## The promotional video
 
-`npm run promo` renders a 46-second square video (1080x1080, 60 fps, H.264 with AAC audio) from the lounge's own scenes, music and sound effects. The captions are in Portuguese and every room in it is made up. It needs Chrome or Chromium (`CHROME_PATH` overrides the lookup) and ffmpeg, takes a few minutes, and writes `dist/promo/maitre-promo.mp4`.
+`npm run promo` renders a 54-second square video (1080x1080, 60 fps, H.264 with AAC audio) from the lounge's own scenes, music and sound effects. The captions are in Portuguese and every room in it is made up. It needs Chrome or Chromium (`CHROME_PATH` overrides the lookup) and ffmpeg, takes a few minutes, and writes `dist/promo/maitre-promo.mp4`.
 
 ```bash
 npm run promo
-npm run promo -- --merged <N> --days <N> --out ~/maitre-promo.mp4
+npm run promo -- --merged <N> --issues-fixed <N> --days <N> --out ~/maitre-promo.mp4
+npm run promo -- --qa
 ```
 
-- `--merged N` adds a numbers card to the closing, and `--days N` adds the period to it. Pass figures you can back up: without `--merged` there is no card.
+- `--merged N` adds a numbers card to the closing; `--issues-fixed N` adds the problems the verifier found and the rooms fixed, and `--days N` the period. Pass figures you can back up: without `--merged` there is no card.
 - `--smoke-line "text"` replaces the caption of the smoking terrace.
 - `--out file.mp4` changes where the video is written.
+- `--qa` checks the render and writes `qa-sheet.png` (one frame per second) and `qa-report.md` next to the video: duration (50 to 60 s), audio peak under -1 dBFS and no silence gaps, no black, frozen or flashing frames, every caption and panel inside a 6% margin, and no name tag cut, covered or overlapping another. It fails with the list of what is wrong. It cannot judge how a frame looks, so open the sheet too.
 
 All random sources are seeded, so two renders on one machine produce the same file.
 

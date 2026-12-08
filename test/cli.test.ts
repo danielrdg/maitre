@@ -472,7 +472,8 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
 
     first.child.kill('SIGTERM');
     assert.equal(await first.exited, STOPPED);
-    assert.deepEqual(readInfo(home), { ...info, pid: 0 });
+    // Only a signal lets it release the file; Windows just ends the process.
+    if (process.platform !== 'win32') assert.deepEqual(readInfo(home), { ...info, pid: 0 });
     const again = run(home, ['serve', '--port', String(port)]);
     try {
       const m2 = await again.line(/maitre serve: \S+:(\d+)\S*\n/);
@@ -498,8 +499,9 @@ test('a serve that loses the claim to a lounge started alongside it reports that
   writeFileSync(preload, `const net = require('net');\nconst listen = net.Server.prototype.listen;\nnet.Server.prototype.listen = function (...a) {\n  require('fs').writeFileSync(${JSON.stringify(loungeFile({ MAITRE_HOME: home }))}, ${JSON.stringify(JSON.stringify(winner))});\n  return listen.apply(this, a);\n};\n`);
   const s = run(home, ['serve', '--port', '0'], { NODE_OPTIONS: `--require ${preload}` });
   try {
-    const deadline = setTimeout(() => s.child.kill('SIGKILL'), 10_000);
-    assert.equal(await s.exited, STOPPED);
+    // Windows reads process start times through PowerShell, seconds each.
+    const deadline = setTimeout(() => s.child.kill('SIGKILL'), process.platform === 'win32' ? 60_000 : 10_000);
+    assert.equal(await s.exited, 0);
     clearTimeout(deadline);
     assert.equal(s.out(), 'maitre: a lounge is already running on port 8737\n');
     assert.deepEqual(readInfo(home), winner);

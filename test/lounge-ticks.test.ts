@@ -501,7 +501,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) test(`maitre serve runs the
     child.kill(signal);
     assert.equal(await exited, STOPPED);
   }
-  assert.equal(JSON.parse(readFileSync(loungeFile(sb.env), 'utf8')).pid, 0, 'lounge.json released');
+  // Only a signal lets serve release the file; Windows just ends the process.
+  if (process.platform !== 'win32') assert.equal(JSON.parse(readFileSync(loungeFile(sb.env), 'utf8')).pid, 0, 'lounge.json released');
   const stray = readdirSync(sb.home, { recursive: true, encoding: 'utf8' }).filter((f) => /(\.tmp|\.lock|(^|\/)closing)$/.test(f));
   assert.deepEqual(stray, []);
 });

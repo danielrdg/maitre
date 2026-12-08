@@ -41,11 +41,6 @@
    "failed worktree add leaves no branch created by this call"
   ]
  },
- "Windows forbids a double quote in a file name": {
-  "hook.test": [
-   "the hook command runs through sh -c from a directory with spaces and quotes in its path"
-  ]
- },
  "needs mkfifo or a symlink refused by O_NOFOLLOW, which Windows lacks": {
   "jsonl-file.test": [
    "a symlink or a FIFO in place of a second file is refused, never waited on",
@@ -115,7 +110,8 @@
    "runVerify with an aborted signal kills the running verifier, throws \"cancelled\", runs the cleanup and removes the worktree",
    "runVerify runs the cleanup command in the worktree with the run folder on every exit, and passes pass.env to the verifier",
    "runVerify gives the verifier and the cleanup MAITRE_VERIFY_RUN=<run folder> and MAITRE_HOME=<run folder>/home",
-   "runVerify stops a process the verifier left behind with its run marker, and only that one"
+   "runVerify stops a process the verifier left behind with its run marker, and only that one",
+   "runVerify refuses a worktree whose run is live, and recovers one whose run is dead, cleaning up first"
   ]
  },
  "not ported: the command line maitre types into a room's pane is sh": {
@@ -144,6 +140,11 @@
   "notify.test": [
    "a notify-send that never returns is killed when the notifier stops, even one that ignores SIGTERM",
    "maitre serve notifies a block raised after it started, once, never one from before, and kills a waiting notify-send on SIGTERM"
+  ],
+  "cli.test": [
+   "maitre lounge serves the live state of real rooms",
+   "maitre serve still closes and exits 0 when lounge.json cannot be released",
+   "maitre serve releases lounge.json on SIGHUP"
   ]
  },
  "needs tmux and a Unix socket": {
@@ -257,6 +258,14 @@
    "./setup finds its folder when CDPATH is exported",
    "uninstall removes the directories left empty, and keeps one that holds something else",
    "setup ends with a Next: block: the PATH line only when needed, then maitre"
+  ]
+ },
+ "Windows forbids quotes and control characters in a file name": {
+  "hook.test": [
+   "the hook command runs through sh -c from a directory with spaces and quotes in its path"
+  ],
+  "pending.test": [
+   "uncommitted changes name up to 3 paths: a rename once, control characters replaced, long names clipped"
   ]
  }
 }

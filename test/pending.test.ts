@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { linkBinary, writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
@@ -11,6 +11,8 @@ import { checkPending, isGitHubUrl, run } from '../src/pending.js';
 import { writeIndex, type Project } from '../src/projects.js';
 import type { RoomRecord } from '../src/rooms.js';
 import { createScratch, createWorktree } from '../src/worktree.js';
+
+const test = testOn(import.meta.url);
 
 const FAKE_GH = fileURLToPath(new URL('../../test/fixtures/fake-gh.mjs', import.meta.url));
 const GITHUB = 'https://github.com/example/repo.git';
@@ -577,7 +579,7 @@ test('the fetch of a PR head runs without gc or maintenance', async () => {
   await withRoom(async ({ root, rec, env, commit, github, prs }) => {
     const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).trim();
     const log = join(root, 'git.log');
-    rmSync(join(root, 'bin', 'git'));
+    rmSync(join(root, 'bin', 'git'), { force: true });
     writeExe(join(root, 'bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`);
     commit('a.txt');
     github();
@@ -676,7 +678,7 @@ test('origin only: gh is asked for origin\'s repository alone', async () => {
 function logGit(root: string): () => string[] {
   const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).trim();
   const log = join(root, 'git.log');
-  rmSync(join(root, 'bin', 'git'));
+  rmSync(join(root, 'bin', 'git'), { force: true });
   writeExe(join(root, 'bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`);
   return () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => / fetch /.test(` ${l} `) || l.startsWith('fetch')) : []);
 }

@@ -42,7 +42,7 @@ test('darwin: setup writes a LaunchAgent and loads it with launchctl bootstrap',
   const plist = written(actions, path);
   assert.ok(plist.split('\n').includes(MARKER));
   for (const part of [
-    `<key>ProgramArguments</key><array><string>${join('/h', '.maitre', 'bin', 'maitre')}</string><string>serve</string></array>`,
+    `<key>ProgramArguments</key><array><string>${resolve('/h/.maitre', 'bin', 'maitre')}</string><string>serve</string></array>`,
     '<key>RunAtLoad</key><true/>',
     '<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>',
     '<key>AbandonProcessGroup</key><true/>',

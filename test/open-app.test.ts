@@ -42,7 +42,12 @@ function sandbox(): { fb: FakeBin; home: string; env: NodeJS.ProcessEnv } {
   const home = mkdtempSync(join(tmpdir(), 'maitre-open-'));
   cleanups.push(() => {
     fb.cleanup();
-    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch (err) {
+      // Windows keeps the folder of a process still running; the temp folder goes with the runner.
+      if (process.platform !== 'win32') throw err;
+    }
   });
   return { fb, home, env: { PATH: fb.bin, DISPLAY: ':99', MAITRE_HOME: home, HOME: home, XDG_CONFIG_HOME: join(home, 'config'), MAITRE_TOOL_TIMEOUT_MS: '30000' } };
 }

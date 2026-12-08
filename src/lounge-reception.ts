@@ -357,12 +357,20 @@ async function terminal(res: ServerResponse, room: string, env: NodeJS.ProcessEn
   }
   if (!windows.some((w) => w.id === windowOf(rec) && w.label === roomLabel(rec))) return notRunning();
   const denv = await displayEnv(env);
-  if (denv === undefined) return fail(res, 503, NO_DISPLAY);
-  // Before focusing: with no terminal to show it, nothing moves.
-  if (terminalFor(denv, []) === undefined) return fail(res, 503, NO_TERMINAL);
-  const { attach } = await backend.focus(handleOf(rec)!, env);
-  if (attach !== undefined) await spawnTerminal(attachTerminal(denv, attach)!, cleanEnv(denv));
-  send(res, 200, { kind: 'ok' });
+  // Before focusing: with no terminal to show it, nothing moves. A backend that cannot type has its own
+  // window already, and may only have a note to give.
+  if (backend.canType) {
+    if (denv === undefined) return fail(res, 503, NO_DISPLAY);
+    if (terminalFor(denv, []) === undefined) return fail(res, 503, NO_TERMINAL);
+  }
+  const { attach, note } = await backend.focus(handleOf(rec)!, env);
+  if (attach !== undefined) {
+    if (denv === undefined) return fail(res, 503, NO_DISPLAY);
+    const command = attachTerminal(denv, attach);
+    if (command === undefined) return fail(res, 503, NO_TERMINAL);
+    await spawnTerminal(command, cleanEnv(denv));
+  }
+  send(res, 200, { kind: 'ok', ...(note !== undefined ? { note } : {}) });
 }
 
 // The panel's Wake button: a parked room (or one whose Claude is gone) comes back with its session.
@@ -542,6 +550,7 @@ export async function answerBlock(room: string, body: unknown, env: NodeJS.Proce
     }
     if ('trust' in a) return moved;
     if (a.toolUseId !== undefined || block.since === undefined || a.blockSince !== block.since) return moved;
+    if (!backendFor(rec).canType) return { ok: false, lines: ['answer it in its window'] };
     if ('choice' in a && !(block.questions?.[0]?.options ?? []).some((o) => o.label === a.choice)) return moved;
     // As plan() refuses a hook question: its labels could look like each other, whichever is picked.
     const refused = ('choice' in a ? declaredRefusal(a.choice) : unsafeLine(a.text) ? HIDDEN_TEXT : undefined) ?? (blockHidden(block) ? HIDDEN_QUESTION : undefined);

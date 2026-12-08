@@ -9,7 +9,7 @@ import { createTerminalBackend, type TerminalDeps, type TerminalRoom } from '../
 import { parseArgs } from '../src/cli.js';
 import { procReader } from '../src/outside.js';
 import { roomDir } from '../src/paths.js';
-import { checkInput, closeRoomTab, CloseStopped } from '../src/room-open.js';
+import { CannotType, checkInput, closeRoomTab, CloseStopped, deliverToRoom } from '../src/room-open.js';
 import { writeRoom } from '../src/rooms.js';
 import { appendRoomLine } from '../src/status.js';
 
@@ -216,6 +216,19 @@ test('maitre room close stops a live terminal room; the janitor does not', posix
   await closeRoomTab(rec, r.env, { by: 'user' });
   await gone;
   assert.equal(r.claude.signalCode, 'SIGTERM');
+});
+
+test('a follow-up to a live terminal room is CannotType', posix, async (t) => {
+  const r = room(t);
+  const was = process.env;
+  process.env = r.env;
+  t.after(() => void (process.env = was));
+  writeRoom({ room: 'fix-it', kind: 'scratch', dir: r.dir, model: 'haiku', taskType: 'bug', createdAt: 1, run: 'r1', terminal: r.h }, r.env);
+  r.line('MaitreStart', { run: 'r1' });
+  r.runFile();
+  r.hook('SessionStart');
+  r.registry(SESSION);
+  await assert.rejects(deliverToRoom('fix-it', 'hello', r.env), CannotType);
 });
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));

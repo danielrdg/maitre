@@ -1909,3 +1909,18 @@ test('LiveRooms: a very long project or branch is clipped, on the room, its gues
   assert.equal(floors.find((f) => f.project === snap[0]!.project)?.openers?.length, 1);
   assert.ok(floors.every((f) => f.project.length <= 100));
 });
+
+test('LiveRooms: a declared block in a room that cannot be typed into is marked to be answered in its window', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-') };
+  const base = { kind: 'scratch' as const, dir: env.MAITRE_HOME, model: 'sonnet', taskType: 'simple', createdAt: 0 };
+  writeRoomRecord({ ...base, room: 'win', terminal: { platform: 'linux', run: '1' } }, env);
+  writeRoomRecord({ ...base, room: 'tab', herdr: { session: 'maitre', workspaceId: 'w1', paneId: 'w1:p1' } }, env);
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  for (const room of ['win', 'tab']) {
+    rooms.apply({ ...START(room), ts: 10 });
+    rooms.apply({ room, event: 'MaitreStatus', status: 'blocked', text: 'which?', options: ['a'], session: '', ts: 20 } as unknown as HookLine);
+  }
+  const by = Object.fromEntries(rooms.snapshot().map((r) => [r.room, r]));
+  assert.equal((by.win?.block as { inWindow?: boolean }).inWindow, true);
+  assert.equal('inWindow' in by.tab!.block!, false);
+});

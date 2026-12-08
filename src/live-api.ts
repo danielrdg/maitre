@@ -3,7 +3,7 @@ import { isClosing } from './closing.js';
 import { bootId, countsAsActivity, type HookLine } from './events.js';
 import { DEFAULTS, loadConfig, passSettings } from './config.js';
 import { SCRATCH, openFloors, warnOnce, type Floor, type Warn } from './floors.js';
-import { foreign } from './room-backend.js';
+import { backendFor, foreign } from './room-backend.js';
 import type { LoungeAuth, TicketStore } from './lounge-server.js';
 import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -14,7 +14,7 @@ import { ownsPr, patchPr, readPr, readsNotice, type PrState } from './pr-state.j
 import { queueFile, readQueue, type QueueEntry } from './queue.js';
 import { isRecord } from './room-open.js';
 import { couchHolds, parked, readRoom, type RoomRecord } from './rooms.js';
-import { RoomSessions, isStartingNote, newRun, modelKey, shownBlock, startingOnly, type RoomState } from './room-state.js';
+import { DECLARED_TOOL, RoomSessions, isStartingNote, newRun, modelKey, shownBlock, startingOnly, type RoomState } from './room-state.js';
 import { safeLine } from './text.js';
 import { isSessionId, offersWake, unfinishedClose } from './wake.js';
 import { notAllowed } from './lounge-server.js';
@@ -70,6 +70,15 @@ function queuedState(e: QueueEntry, position: number): RoomState {
 // A session that opened rooms of a floor that are not closed: how many, and when it opened the first.
 export type Opener = { session: string; rooms: number; since: number };
 export type LiveFloor = Floor & { openers?: Opener[] };
+
+// A room whose backend cannot be typed into: an unreadable record is left to fail where it is used.
+function cannotType(rec: RoomRecord): boolean {
+  try {
+    return !backendFor(rec).canType;
+  } catch {
+    return false;
+  }
+}
 
 export class LiveRooms {
   // Holds the reducer's own return values: they carry its private bookkeeping into the next reduce.
@@ -266,6 +275,7 @@ export class LiveRooms {
     const out: RoomState = { ...state };
     // As the answer, message and conversation routes read the registry; a hand-run room has no record.
     if (isRecord(rec) && rec.closedBy === undefined) out.registered = true;
+    if (out.block?.tool === DECLARED_TOOL && cannotType(rec)) out.block = Object.assign({}, out.block, { inWindow: true });
     if (typeof rec.project === 'string' && rec.project !== '') out.project = shownName(rec.project);
     if (typeof rec.branch === 'string' && rec.branch !== '') out.branch = shownName(rec.branch);
     out.kind = rec.kind === 'code' || rec.kind === 'scratch' ? rec.kind : out.project !== undefined ? 'code' : 'scratch';

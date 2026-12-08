@@ -443,6 +443,15 @@ export class DeliveryBusy extends Error {
   }
 }
 
+// The room runs in a backend that cannot type. lounge/js/panel.js matches this text to offer the copy button.
+export const CANNOT_TYPE = 'needs you: type it in its window';
+export class CannotType extends Error {
+  constructor(room: string) {
+    super(`${room}: ${CANNOT_TYPE}`);
+    this.name = 'CannotType';
+  }
+}
+
 // The caller's own last check before typing (beforeTyping) failed.
 export class StaleDelivery extends Error {
   constructor(room: string) {
@@ -555,6 +564,7 @@ async function deliverHeld(slug: string, text: string, env: NodeJS.ProcessEnv, o
     markNotRunning(rec, env);
     throw notRunning(rec, env);
   }
+  if (!backend.canType) throw new CannotType(slug);
   if (live === 'blocked') throw waitingOnYou(slug);
   closing();
   // The last look before typing: whatever the box holds would be sent along with the text.

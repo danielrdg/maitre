@@ -17,7 +17,7 @@ import { openingFile, writeQueue } from '../src/queue.js';
 import { readPr, writePr } from '../src/pr-state.js';
 import { prTick, type Gh, type PrEvent } from '../src/pr-watch.js';
 import type { LiveState, RoomState } from '../src/room-state.js';
-import { DeliveryBusy, DraftInBox, UNSENT_TEXT, openRoom, type RoomLiveness } from '../src/room-open.js';
+import { CANNOT_TYPE, CannotType, DeliveryBusy, DraftInBox, UNSENT_TEXT, openRoom, type RoomLiveness } from '../src/room-open.js';
 import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
 import type { WakeDeps, Woken } from '../src/wake.js';
 import type { Route } from '../src/router.js';
@@ -977,4 +977,19 @@ test('tellFailure: a closed room or one that cannot be woken is final; a busy on
   assert.equal(tellFailure('it is not running, and its record predates waking').transient, false);
   assert.equal(tellFailure(AUTOWAKE_DRAFT).transient, true);
   assert.equal(tellFailure('another message to it is on its way').transient, true);
+});
+
+test('autoWake on: a live room that cannot be typed into rings and says to type it in its window; the pass tries again', async () => {
+  writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ roots: [], projects: {}, pr: { autoWake: true } }));
+  const { gh } = prRoom('alpha', failingCheck);
+  const { deps } = autoWakeDeps(gh, 'idle');
+  const out: string[] = [];
+  const rung: string[] = [];
+  ticks = startTicks(process.env, { ...deps, log: (l) => out.push(l), notify: (m) => rung.push(m), deliver: async (r) => { throw new CannotType(r); } });
+  await ticks.idle();
+  await ticks.stop();
+  assert.ok(out.includes('maitre: pr: did not tell alpha about its PR: needs you: type it in its window'), out.join('\n'));
+  assert.deepEqual(rung, ['alpha: needs you: type it in its window']);
+  assert.deepEqual(tellFailure(CANNOT_TYPE), { why: CANNOT_TYPE, transient: true });
+  assert.equal(isClosing('alpha'), false);
 });

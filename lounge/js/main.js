@@ -8,7 +8,7 @@ import { THEMES, themeOf } from './themes.js';
 import { go, rehome, stateAfterAnswer, calls } from './agents.js';
 import { startSpin, isSpinning } from './slots.js';
 import { createSfx } from './sfx.js';
-import { panelModel, renderPanel, refreshUsage, musicMenuModel, renderMusicMenu, appendMarked, stateText } from './panel.js';
+import { panelModel, renderPanel, refreshUsage, musicMenuModel, renderMusicMenu, appendMarked, stateText, cannotType } from './panel.js';
 import { MusicController } from './music.js';
 import { hudModel, renderHud, renderHelp, viewsModel, renderViews, chipModel, chipText, themeButtonModel, tagRise } from './hud.js';
 import { demoFloors } from './demo.js';
@@ -570,7 +570,7 @@ export function boot(doc = document) {
   const messages = answerStates({
     send: (a, body) => sendMessage(a.id, body.text, undefined, lang),
     onChange: a => { if (panelFor === a) openPanel(a); },
-    onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (message?.agent === a) message = null; convo.want(a); } },
+    onResult: (a, r) => { if (r.kind === 'ok') { sfx.send(); if (message?.agent === a) message = null; convo.want(a); } else if (cannotType(r.lines)) sfx.ding(); },
   });
   // A session's follow-up: its own answer states, and the text being typed ({ agent, text }), like a room's message.
   let followDraft = null;
@@ -605,9 +605,10 @@ export function boot(doc = document) {
     termBusy = true;
     let r;
     try { r = await (a.info.outside ? (hasSession(a) ? openSession(a.info.session, undefined, lang) : { ok: false, message: tr('session.answerInSession') }) : openTerminal(a.id, undefined, lang)); } finally { termBusy = false; }
-    termError = r.ok ? null : { agent: a, message: r.message };
+    const said = r.ok ? (r.note ? { note: r.note } : null) : r.message;
+    termError = said ? { agent: a, message: said } : null;
     if (termError && panelFor === a) openPanel(a);
-    return r.ok ? null : r.message;
+    return said;
   }
   function openPanel(a) {
     const switched = panelFor !== a;

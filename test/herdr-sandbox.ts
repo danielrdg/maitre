@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { herdrBackend } from '../src/backends/herdr.js';
 import { findBinary } from '../src/open-app.js';
 import { writeExe } from './fake-exe.js';
 import { tmpdir } from 'node:os';
@@ -44,6 +45,8 @@ export function basePath(): string[] {
 // (most herdr calls read it). `env` is the same setup for spawned CLIs, with a minimal PATH.
 export function herdrSandbox(): HerdrSandbox {
   const saved = { ...process.env };
+  // A test may turn a capability off on the backend itself: restore() puts it back.
+  const backend = { ...herdrBackend };
   const dir = mkdtempSync(join(tmpdir(), 'maitre-rooms-'));
   const bin = join(dir, 'bin');
   const home = join(dir, 'home');
@@ -81,6 +84,7 @@ export function herdrSandbox(): HerdrSandbox {
       renameSync(`${stateFile}.tmp`, stateFile);
     },
     restore: () => {
+      Object.assign(herdrBackend, backend);
       for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k];
       Object.assign(process.env, saved);
       rmSync(dir, { recursive: true, force: true });

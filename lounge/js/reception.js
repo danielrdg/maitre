@@ -102,7 +102,7 @@ async function openAt(url, fetchImpl = fetch, lang = 'en') {
   } catch {
     return { ok: false, message: t('reception.offline', lang) };
   }
-  if (res.ok && res.body?.kind === 'ok') return { ok: true };
+  if (res.ok && res.body?.kind === 'ok') return { ok: true, ...(isStr(res.body.note) ? { note: res.body.note } : {}) };
   const message = isStr(res.body?.message) ? res.body.message : t('reception.badReply', lang, { status: res.status });
   return { ok: false, message };
 }

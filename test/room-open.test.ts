@@ -13,7 +13,8 @@ import { readPr, writePr } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
 import { closeRoom, closeWithMinutes, forTests } from '../src/janitor.js';
 import { closingFile, releaseClosing, takeClosing } from '../src/closing.js';
-import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, deliverToRoom, unwrapPasted } from '../src/room-open.js';
+import { herdrBackend } from '../src/backends/herdr.js';
+import { BRIEF_HEADER, CannotType, DeliveryBusy, DraftInBox, StaleDelivery, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, deliverToRoom, unwrapPasted } from '../src/room-open.js';
 import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
@@ -1245,4 +1246,15 @@ test('openRoom records the Claude session above it, never for the doorman, and n
   assert.deepEqual(readRoom('mine')!.openedBy, { session: 'sess-opener' });
   await openRoom({ name: 'queued', model: 'sonnet', taskType: 'simple', brief: 'x', fromQueue: 1 }, process.env, FAST);
   assert.equal(readRoom('queued')!.openedBy, undefined);
+});
+
+test('a backend that cannot type: CannotType before anything is read or typed', async () => {
+  await openScratch();
+  Object.assign(herdrBackend, { canType: false });
+  const before = sb.calls().length;
+  let typed = false;
+  await assert.rejects(deliverToRoom('x', 'hello', process.env, { typed: () => (typed = true) }), (e: unknown) => e instanceof CannotType && e.message === 'x: needs you: type it in its window');
+  assert.equal(typed, false);
+  const after = sb.calls().slice(before);
+  assert.deepEqual(after.filter((c) => c[1] === 'prompt' || c[1] === 'send-keys' || c[1] === 'send-text' || c[1] === 'read'), []);
 });

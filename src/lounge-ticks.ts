@@ -8,7 +8,7 @@ import { passTicker } from './pass.js';
 import { NOTICE_PROMPT, readPr } from './pr-state.js';
 import { prTick, type PrEvent } from './pr-watch.js';
 import { liveReservations } from './queue.js';
-import { DeliveryBusy, DraftInBox, UNSENT_TEXT, deliverToRoom, isRecord, probeRoom, type Delivered, type RoomLiveness } from './room-open.js';
+import { CANNOT_TYPE, CannotType, DeliveryBusy, DraftInBox, UNSENT_TEXT, deliverToRoom, isRecord, probeRoom, type Delivered, type RoomLiveness } from './room-open.js';
 import { listRooms, readRoom, type RoomRecord } from './rooms.js';
 import type { RoomState } from './room-state.js';
 import { offersWake, wakeRoom, type WakeDeps, type Woken } from './wake.js';
@@ -278,6 +278,7 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
         } catch (err) {
           if (err instanceof DraftInBox) return { result: 'not told', why: err.reason === UNSENT_TEXT ? AUTOWAKE_DRAFT : err.reason };
           if (err instanceof DeliveryBusy) return { result: 'not told', why: AUTOWAKE_BUSY };
+          if (err instanceof CannotType) return { result: 'not told', why: CANNOT_TYPE };
           throw err;
         }
         if (sent.result === 'unsent') return { result: 'not told', why: 'the line may be typed in its input, not sent' };
@@ -297,6 +298,8 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
     const lines = events.map((e) => noticeLine(e.kind as 'ci' | 'review', pr.url, e.login));
     const told = await wakeThenDeliver(room, lines, 'pr');
     if (told.result === 'not told' && told.why !== undefined) log(`maitre: pr: did not tell ${room} about its PR: ${told.why}`);
+    // Only the user can reach that room: ring. The pass rings on its own, when it holds the job.
+    if (told.result === 'not told' && told.why === CANNOT_TYPE) notify(`${room}: ${CANNOT_TYPE}`);
     if (told.result === 'told') log(`maitre: pr: told ${room} about its PR (${events.map((e) => e.kind).join(', ')})`);
   };
 

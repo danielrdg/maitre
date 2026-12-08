@@ -492,7 +492,7 @@ test('the transcript cache holds 256 entries and drops the oldest', withWorld((w
   assert.equal(reads, 258, 'the oldest of 257 was dropped');
 }));
 
-test('real /proc, isolated: a spawned fake session is read through onlyPids and listed as terminal', withWorld(async (w) => {
+test('real /proc, isolated: a spawned fake session is read through onlyPids and listed as terminal', { skip: process.platform !== 'linux' && 'reads the real /proc' }, withWorld(async (w) => {
   const cwd = w.work;
   let child: ChildProcess | undefined;
   try {

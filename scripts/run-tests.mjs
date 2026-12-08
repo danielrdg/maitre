@@ -1,4 +1,5 @@
-import { readdirSync, statSync, existsSync } from 'node:fs';
+import { readdirSync, realpathSync, statSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -30,5 +31,10 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const res = spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit' });
+// macOS's temp folder is behind a symlink (/var) and Windows' may be a short 8.3 name: tests compare the
+// paths git and the shell print, which are the real ones.
+const env = { ...process.env };
+if (process.platform === 'darwin') env.TMPDIR = realpathSync(tmpdir());
+if (process.platform === 'win32') env.TEMP = env.TMP = realpathSync.native(tmpdir());
+const res = spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit', env });
 process.exit(res.status ?? 1);

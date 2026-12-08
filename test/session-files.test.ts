@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +31,7 @@ test('appendSessionLine writes 0600 under state/sessions/<id> and rotates past 1
     const file = sessionEventsFile('s-a', sb.env);
     assert.equal(file, join(sb.env.MAITRE_HOME!, 'state', 'sessions', 's-a', 'events.jsonl'));
     assert.equal(sessionsStateDir(sb.env), join(sb.env.MAITRE_HOME!, 'state', 'sessions'));
-    assert.equal(statSync(file).mode & 0o777, 0o600);
+    assert.equal(statSync(file).mode & 0o777, mode(0o600));
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), line('s-a', 'SessionStart', 1));
     const filler = 'x'.repeat(60 * 1024);
     for (let i = 0; i < 20; i++) appendSessionLine(line('s-a', 'Notification', 2 + i, { text: filler }), sb.env);

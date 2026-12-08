@@ -262,7 +262,7 @@ test('amend, reset and a squashing rebase leave nothing only in the worktree his
     commit('d.txt');
     execFileSync('git', ['rebase', '-q', '-i', 'origin/main'], {
       cwd: dir,
-      env: { ...process.env, ...GIT_ENV, GIT_SEQUENCE_EDITOR: "sed -i '2,$s/^pick/squash/'", GIT_EDITOR: 'true' },
+      env: { ...process.env, ...GIT_ENV, GIT_SEQUENCE_EDITOR: "sed -i.bak '2,$s/^pick/squash/'", GIT_EDITOR: 'true' },
       stdio: 'ignore',
     });
     git(dir, 'push', '-q', '-u', 'origin', rec.branch!);

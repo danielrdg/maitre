@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { createHmac } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
@@ -146,7 +147,7 @@ test('buildReceptionCommand is exactly the reception call, with markers stripped
     assert.equal(out.MAITRE_RECEPTION, '1', "marks the reception's claude as maître's own");
     assert.ok(readFileSync(join(home, 'settings', 'reception.json'), 'utf8').includes(herdrHook), "the herdr hook comes from the given user home");
     const dir = join(home, 'reception');
-    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.equal(statSync(dir).mode & 0o777, mode(0o700));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -275,7 +276,7 @@ test('maitre: creates the reception and the lounge once, quoted tokens only, and
     ['workspace', 'create', '--cwd', dir, '--label', 'reception', '--env', `MAITRE_HOME=${sb.home}`, '--env', 'MAITRE_HERDR_SESSION=maitre-test', '--no-focus'],
     ['workspace', 'create', '--cwd', sb.home, '--label', 'lounge', '--env', `MAITRE_HOME=${sb.home}`, '--env', 'MAITRE_HERDR_SESSION=maitre-test', '--no-focus'],
   ]);
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(dir).mode & 0o777, mode(0o700));
   const runs = herdrCalls('pane', 'run').map((c) => c[3]);
   assert.deepEqual(runs, [
     [MAITRE, 'reception'].map(shellQuote).join(' '),

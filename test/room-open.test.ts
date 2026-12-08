@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
@@ -96,7 +97,7 @@ test('openRoom: a code room gets a worktree, a herdr tab running only quoted maÃ
 
   const briefPath = join(roomDir('nf-bug'), 'brief.md');
   assert.equal(readFileSync(briefPath, 'utf8'), `${BRIEF_HEADER}\n\n${HOSTILE}`);
-  assert.equal(statSync(briefPath).mode & 0o777, 0o600);
+  assert.equal(statSync(briefPath).mode & 0o777, mode(0o600));
 
   const run = herdrCalls('pane', 'run');
   assert.equal(run.length, 1);
@@ -1235,7 +1236,7 @@ test("room close closes the record's own tab under another label: a bare shell i
   }
 });
 
-test('openRoom records the Claude session above it, never for the doorman, and nothing without one', async () => {
+test('openRoom records the Claude session above it, never for the doorman, and nothing without one', { skip: process.platform !== 'linux' && 'reads the opener from /proc (src/outside.ts)' }, async () => {
   assert.equal((await openScratch('none')).openedBy, undefined);
   writeEntry(process.env.MAITRE_CLAUDE_SESSIONS_DIR!, { pid: process.pid, procStart: procReader().read(process.pid)!.start, sessionId: 'sess-opener', cwd: '/p' });
   await openScratch('mine');

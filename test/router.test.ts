@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -333,7 +334,7 @@ test('maitre route 7 8 joins both request files, stores routes/8.json (0600) and
   const stored = JSON.parse(readFileSync(routeFile(8), 'utf8')) as { route: unknown; requestIds: string[] };
   assert.deepEqual(stored.requestIds, ['7', '8']);
   assert.deepEqual(stored.route, { project: 'backend', room: { kind: 'new', name: 'nf-bug' }, taskType: 'build', model: 'opus', hasCode: true, confidence: 0.9 });
-  assert.equal(statSync(routeFile(8)).mode & 0o777, 0o600);
+  assert.equal(statSync(routeFile(8)).mode & 0o777, mode(0o600));
   assert.deepEqual(readdirSync(join(sb.home, 'reception', 'routes')), ['8.json']);
   const prompt = claudeCalls()[0].argv[1];
   assert.ok(prompt.includes(`first request\n---\n${HOSTILE}`));

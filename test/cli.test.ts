@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, request, type Server } from 'node:http';
@@ -319,8 +320,8 @@ test('maitre status appends a MaitreStatus line to the room', () => {
     assert.equal(l.text, 'CI');
     assert.deepEqual(l.options, []);
     assert.ok(Number.isFinite(l.ts));
-    assert.equal(statSync(file).mode & 0o777, 0o600);
-    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.equal(statSync(file).mode & 0o777, mode(0o600));
+    assert.equal(statSync(dir).mode & 0o777, mode(0o700));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -442,7 +443,7 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
     const info = readInfo(home);
     assert.deepEqual(info, { port, token: info.token, pid: first.child.pid });
     assert.match(info.token, /^[0-9a-f]{64}$/);
-    assert.equal(statSync(loungeFile({ MAITRE_HOME: home })).mode & 0o777, 0o600);
+    assert.equal(statSync(loungeFile({ MAITRE_HOME: home })).mode & 0o777, mode(0o600));
     assert.doesNotMatch(first.out(), /key=/);
     assert.ok(!first.out().includes(info.token), 'the token is never printed');
 
@@ -557,7 +558,7 @@ test('maitre serve takes over after a crashed owner, on another port with a new 
     const api = await fetch(`http://127.0.0.1:${info.port}/api/state`, { headers: { 'x-maitre-token': info.token } });
     assert.equal(api.status, 200);
     assert.deepEqual(await liveLounge({ MAITRE_HOME: home }), info);
-    assert.equal(statSync(loungeFile({ MAITRE_HOME: home })).mode & 0o777, 0o600);
+    assert.equal(statSync(loungeFile({ MAITRE_HOME: home })).mode & 0o777, mode(0o600));
     assert.doesNotMatch(s.out(), /key=/);
   } finally {
     s.child.kill('SIGTERM');

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,7 +34,7 @@ test('pr.json round-trips, 0600, no temp file left behind', () => {
     writePr('r1', pr, env);
     assert.deepEqual(readPr('r1', env), pr);
     const dir = roomDir('r1', env);
-    assert.equal(statSync(join(dir, 'pr.json')).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dir, 'pr.json')).mode & 0o777, mode(0o600));
     assert.deepEqual(readdirSync(dir), ['pr.json']);
     writePr('r1', { ...pr, state: 'MERGED' }, env);
     assert.equal(readPr('r1', env)?.state, 'MERGED');

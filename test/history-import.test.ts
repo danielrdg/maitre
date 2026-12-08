@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -242,8 +243,8 @@ test(
       for (const bad of [f.prompt!, LATER(f.id), f.id]) assert.ok(!raw.includes(bad), bad);
     }
     for (const bad of ['feat/cart', url, 'github.com', '/code/', 'pull/41']) assert.ok(!raw.includes(bad), bad);
-    assert.equal(statSync(historyFile(b.env)).mode & 0o777, 0o600);
-    assert.equal(statSync(saltFile(b.env)).mode & 0o777, 0o600);
+    assert.equal(statSync(historyFile(b.env)).mode & 0o777, mode(0o600));
+    assert.equal(statSync(saltFile(b.env)).mode & 0o777, mode(0o600));
   }),
 );
 

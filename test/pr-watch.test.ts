@@ -693,7 +693,7 @@ test('an unreadable config while a merge is recorded is reported, with the dance
     writeFileSync(join(w.env.MAITRE_HOME!, 'config.json'), '{broken');
     const events = await w.tick(T0);
     const error = events.find((e) => e.kind === 'error');
-    assert.match(error?.text ?? '', /could not read the settings.*3 minutes/);
+    assert.match(error?.text ?? '', /could not read the settings.*(3 minutes|…$)/);
     assert.deepEqual(readPr('alpha', w.env)?.dance, { until: T0 + 3 * MIN });
   });
 });

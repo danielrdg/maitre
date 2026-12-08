@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeProjectsDir, findTranscripts, TranscriptSkip, transcriptLines } from '../src/transcripts.js';
@@ -86,17 +86,18 @@ test('a file over maxFileBytes is too big before any line', () => {
   });
 });
 
-test('an early break by the consumer closes the file', () => {
+test('an early break by the consumer closes the file', { skip: process.platform === 'win32' && 'Windows lists no open descriptors' }, () => {
+  const fds = process.platform === 'linux' ? '/proc/self/fd' : '/dev/fd';
   withDir((d) => {
     const path = writeTranscript(d, 'p', 's', ['one', 'two', 'three']);
-    const before = execFileSync('ls', [`/proc/${process.pid}/fd`], { encoding: 'utf8' }).split('\n').length;
+    const before = readdirSync(fds).length;
     for (let i = 0; i < 50; i++) {
       for (const l of transcriptLines(path)) {
         assert.equal(l, 'one');
         break;
       }
     }
-    const after = execFileSync('ls', [`/proc/${process.pid}/fd`], { encoding: 'utf8' }).split('\n').length;
+    const after = readdirSync(fds).length;
     assert.ok(after - before < 5, `fds leaked: ${before} -> ${after}`);
   });
 });

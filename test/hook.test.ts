@@ -513,7 +513,7 @@ test('the hook stores transcript_path as transcript, capped, and omits it when a
 
 // Claude Code's background sessions keep the room's env (MAITRE_ROOM, MAITRE_RUN_PID) but live in a daemon that
 // does not descend from the room's `maitre room run`: the hook tells them apart by ancestry alone.
-test("a line from a process that does not descend from the room's run is marked outside, and the lounge shows it apart", async () => {
+test("a line from a process that does not descend from the room's run is marked outside, and the lounge shows it apart", { skip: process.platform !== 'linux' && 'hooks/maitre-hook.mjs reads ancestry from /proc' }, async () => {
   const home = tmpHome();
   const sibling = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
   try {
@@ -541,7 +541,7 @@ test("a line from a process that does not descend from the room's run is marked 
   }
 });
 
-test("the room's own Claude several processes below the run (a shell between) is still the room's", () => {
+test("the room's own Claude several processes below the run (a shell between) is still the room's", { skip: process.platform !== 'linux' && 'hooks/maitre-hook.mjs reads ancestry from /proc' }, () => {
   const home = tmpHome();
   const sibling = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
   try {

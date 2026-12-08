@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
@@ -149,7 +150,7 @@ test('an idle, clean code room is closed: minutes, tab closed, worktree removed,
   assert.match(text, /Ignored files that went with the worktree:\n\n- `node_modules\/`/);
   assert.equal(existsSync(closingFile('a')), false);
   assert.deepEqual(logLines().map(({ room, decision, reasons }) => ({ room, decision, reasons })), [{ room: 'a', decision: 'close', reasons: ['idle, nothing pending'] }]);
-  assert.equal(statSync(janitorLog()).mode & 0o777, 0o600);
+  assert.equal(statSync(janitorLog()).mode & 0o777, mode(0o600));
 
   assert.deepEqual(await janitorTick(), [], 'a closed room is not looked at again');
 });
@@ -624,7 +625,7 @@ test('a reused pid (another start time) is stale; age counts only without a star
   try {
     const pid = child.pid!;
     const start = processStart(pid);
-    assert.ok(start, 'this platform exposes /proc/<pid>/stat');
+    assert.ok(start, 'this platform tells a process start time');
     writeFileSync(closingFile('x'), JSON.stringify({ pid, token: 't', start }));
     assert.equal(isClosing('x'), true);
     writeFileSync(closingFile('x'), JSON.stringify({ pid, token: 't', start: `${start}9` }));
@@ -1584,7 +1585,7 @@ test('an idle close appends one outcome line with the blocks of its events, and 
   assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: ['idle, nothing pending'] }]);
   assert.deepEqual(outcomes(), [outcomeOf('a', 'janitor', 'idle', null, 3, last)]);
   assert.deepEqual(readRoom('a')!.follow, { lastState: null });
-  assert.equal(statSync(outcomesFile()).mode & 0o777, 0o600);
+  assert.equal(statSync(outcomesFile()).mode & 0o777, mode(0o600));
   await janitorTick();
   assert.equal(outcomes().length, 1);
 });

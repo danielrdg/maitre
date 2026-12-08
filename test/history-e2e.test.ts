@@ -1,5 +1,6 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -189,7 +190,7 @@ test('4. yes imports A (once, from its newest copy), B and C', () => {
   assert.ok(ghCalls.length <= 10 * 3);
   for (const argv of ghCalls) assert.match(argv[2]!, /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/);
 
-  assert.equal(statSync(historyFile(sb.env)).mode & 0o777, 0o600);
+  assert.equal(statSync(historyFile(sb.env)).mode & 0o777, mode(0o600));
   assert.equal(historyText().trim().split('\n').length, 3);
   const salt = readFileSync(saltFile(sb.env), 'utf8');
   const by = new Map(readHistory(sb.env).sessions.map((h) => [h.session, h]));

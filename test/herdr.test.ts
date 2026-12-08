@@ -236,7 +236,8 @@ test('ensureServer gives up with server_timeout when the server never becomes re
 });
 
 test('a herdr call that cannot start names the subcommand only, never its arguments', async () => {
-  const secret = `SECRET-${'x'.repeat(200_000)}`;
+  // Past Linux's 128 KiB per argument and macOS's 1 MiB for all of them.
+  const secret = `SECRET-${'x'.repeat(2_000_000)}`;
   await assert.rejects(prompt('w1:p1', secret, { wait: false }), (e: unknown) => {
     const err = e as { code?: string; message: string };
     assert.equal(err.code, 'exec_failed');

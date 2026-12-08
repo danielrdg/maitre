@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -541,10 +542,10 @@ test('vault folders are created private (0700)', async () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'a.txt'), 'a');
     moveScratch(c.rec({ room: 'notes', kind: 'scratch', dir }), c.env);
-    for (const d of [c.vault, join(c.vault, 'rooms'), join(c.vault, 'rooms', 'notes')]) assert.equal(statSync(d).mode & 0o777, 0o700, d);
+    for (const d of [c.vault, join(c.vault, 'rooms'), join(c.vault, 'rooms', 'notes')]) assert.equal(statSync(d).mode & 0o777, mode(0o700), d);
     rmSync(c.vault, { recursive: true });
     await writeMinutes({ rec: c.rec({ kind: 'scratch', project: undefined }), activity: ACT, closedBy: 'user', looseEnds: [], ignoredGone: [] }, c.env);
-    for (const d of [c.vault, join(c.vault, 'minutes')]) assert.equal(statSync(d).mode & 0o777, 0o700, d);
+    for (const d of [c.vault, join(c.vault, 'minutes')]) assert.equal(statSync(d).mode & 0o777, mode(0o700), d);
   });
 });
 

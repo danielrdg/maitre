@@ -1,5 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -254,7 +255,7 @@ test('ensureLounge without a unit starts serve detached over a stale file from a
     assert.deepEqual(readLoungeInfo(env), info);
     const ping = (await (await fetch(`http://127.0.0.1:${info.port}/api/ping`)).json()) as { pid: number };
     assert.equal(ping.pid, info.pid);
-    assert.equal(statSync(join(home, 'serve.log')).mode & 0o777, 0o600);
+    assert.equal(statSync(join(home, 'serve.log')).mode & 0o777, mode(0o600));
     assert.match(readFileSync(join(home, 'serve.log'), 'utf8'), /maitre serve: http:\/\/127\.0\.0\.1:\d+\/\n/);
     assert.deepEqual(fb.calls('systemctl'), [], 'no unit, no systemctl');
   } finally {

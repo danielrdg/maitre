@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -248,7 +249,7 @@ test('appendOutcomeLine leaves a file left readable by others at 0600', () => {
     writeFileSync(outcomesFile(h.env), '{"old":1}\n', { mode: 0o644 });
     chmodSync(outcomesFile(h.env), 0o644);
     appendOutcomeLine({ a: 1 }, h.env);
-    assert.equal(statSync(outcomesFile(h.env)).mode & 0o777, 0o600);
+    assert.equal(statSync(outcomesFile(h.env)).mode & 0o777, mode(0o600));
     assert.equal(readFileSync(outcomesFile(h.env), 'utf8'), '{"old":1}\n{"a":1}\n');
   } finally {
     h.done();

@@ -61,6 +61,10 @@ function queuedState(e: QueueEntry, position: number): RoomState {
   };
 }
 
+// A session that opened rooms of a floor that are not closed: how many, and when it opened the first.
+export type Opener = { session: string; rooms: number; since: number };
+export type LiveFloor = Floor & { openers?: Opener[] };
+
 export class LiveRooms {
   // Holds the reducer's own return values: they carry its private bookkeeping into the next reduce.
   private readonly rooms = new Map<string, RoomState>();
@@ -73,10 +77,10 @@ export class LiveRooms {
   private readonly lastEvent = new Map<string, number>();
   // What each room was last sent as, so refresh() sends only what changed.
   private readonly shown = new Map<string, { state: string; json: string; floor: string | undefined }>();
-  private readonly floorListeners = new Set<(floors: Floor[]) => void>();
+  private readonly floorListeners = new Set<(floors: LiveFloor[]) => void>();
   // The floors last told, and the open projects they came from. Unset until the first refresh: the boot
   // replay passes rooms that ended long ago through live states, and must not give them a floor.
-  private told: { json: string; floors: Floor[]; open: string } | undefined;
+  private told: { json: string; floors: LiveFloor[]; open: string } | undefined;
   private readonly warn: Warn;
   private queue: { stamp: string; rooms: Map<string, RoomState> } = { stamp: '', rooms: new Map() };
   // Entries the doorman opened (a record stamped with their queuedAt): shown queued until the room's own
@@ -345,12 +349,32 @@ export class LiveRooms {
     if (this.told !== undefined && this.openProjects().join('\0') !== this.told.open) this.refreshFloors();
   }
 
+  // By floor, most rooms first, then who opened first: the lounge seats them in that order.
+  private openers(): Map<string, Opener[]> {
+    const floors = new Map<string, Map<string, Opener>>();
+    for (const room of this.rooms.keys()) {
+      const rec = this.record(room);
+      const session: unknown = rec?.openedBy?.session;
+      if (rec === undefined || rec.closedBy !== undefined || !isSessionId(session)) continue;
+      const floor = rec.kind !== 'scratch' && typeof rec.project === 'string' && rec.project !== '' ? rec.project : SCRATCH;
+      const list = floors.get(floor) ?? new Map<string, Opener>();
+      floors.set(floor, list);
+      const o = list.get(session) ?? { session, rooms: 0, since: rec.createdAt };
+      list.set(session, { session, rooms: o.rooms + 1, since: Math.min(o.since, rec.createdAt) });
+    }
+    return new Map([...floors].map(([floor, list]) => [floor, [...list.values()].sort((a, b) => b.rooms - a.rooms || a.since - b.since || a.session.localeCompare(b.session))]));
+  }
+
   // Reads floors.json and config.json (each parsed again only when it changed) and tells a change.
   refreshFloors(): void {
     const open = this.openProjects();
-    let floors: Floor[];
+    let floors: LiveFloor[];
     try {
-      floors = openFloors(open, this.env, this.warn);
+      const openers = this.openers();
+      floors = openFloors(open, this.env, this.warn).map((f) => {
+        const list = openers.get(f.project);
+        return list === undefined ? f : { ...f, openers: list };
+      });
     } catch (err) {
       this.warn(`floors: ${(err as Error).message}`);
       return;
@@ -368,13 +392,13 @@ export class LiveRooms {
     }
   }
 
-  floors(): Floor[] {
+  floors(): LiveFloor[] {
     if (this.told === undefined) this.refreshFloors();
     return this.told?.floors ?? [];
   }
 
-  onFloors(fn: (floors: Floor[]) => void): () => void {
-    const entry = (floors: Floor[]) => fn(floors);
+  onFloors(fn: (floors: LiveFloor[]) => void): () => void {
+    const entry = (floors: LiveFloor[]) => fn(floors);
     this.floorListeners.add(entry);
     return () => {
       this.floorListeners.delete(entry);

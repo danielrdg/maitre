@@ -130,5 +130,5 @@ export function shade(g, light, w, h) {
 // The maître sign's canvas glow, stronger as the night draws in.
 export const neonGlow = (light, alpha) => `rgba(255,60,150,${(alpha + ((light?.neon ?? 1) - 1) * 0.6).toFixed(2)})`;
 
-const WORKING = new Set(['work', 'slot', 'coffee', 'visitor']);
+const WORKING = new Set(['work', 'slot', 'coffee', 'visitor', 'bossSide']);
 export const working = a => WORKING.has(a.state);

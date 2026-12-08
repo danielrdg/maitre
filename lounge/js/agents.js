@@ -293,6 +293,7 @@ export function poseFor(a, t, cheerUntil = 0) {
     }
     case 'blocked': pose.ra = (Math.floor(t * 2.5) % 2) ? 'cheer' : 'half'; pose.mouth = 'o'; break;
     case 'boss': pose.legs = 'sit'; pose.acc = 'cigar'; ember = [13, 11]; pose.mouth = 'smile'; break;
+    case 'bossSide': pose.la = 'hip'; break;
     case 'visitor': pose.la = 'hip'; flip = false; break;
     case 'slot': pose.ra = (((t + a.off) % 2.8) < 0.35) ? 'half' : 'down'; break;
     case 'coffee': { const c = (t + a.off * 3) % 6; if (c < 1.3) { pose.ra = 'mouth'; pose.acc = 'cupMouth'; } else { pose.acc = 'cupHold'; steam = [16, 20]; } break; }

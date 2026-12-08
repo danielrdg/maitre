@@ -23,6 +23,7 @@ import {
   shellQuote,
   type AgentInfo,
 } from './herdr.js';
+import { defaultScanDeps, openerSession } from './outside.js';
 import { maitreHome, roomDir, roomSlug } from './paths.js';
 import { shownText } from './pending.js';
 import { cells, plainOf } from './prompt-screen.js';
@@ -230,6 +231,8 @@ export async function openRoom(
     ws = await createRoomTab({ room, project: project?.name, dir }, env);
     const run = randomBytes(8).toString('hex');
     const trust = await startInTab(room, dir, ws.paneId, roomPaneCommand(room, opts.model, { briefPath, run }), env, timing);
+    // The doorman's own ancestors never asked for the room.
+    const opener = opts.fromQueue === undefined ? openerSession(defaultScanDeps(env)) : undefined;
     const rec: RoomRecord = {
       room,
       ...(project !== undefined ? { project: project.name } : {}),
@@ -240,6 +243,7 @@ export async function openRoom(
       taskType: opts.taskType,
       herdr: { session: herdrSession(env), workspaceId: ws.workspaceId, paneId: ws.paneId },
       createdAt: Date.now(),
+      ...(opener !== undefined ? { openedBy: { session: opener } } : {}),
       ...(opts.fromQueue !== undefined ? { fromQueue: opts.fromQueue } : {}),
       ...(opts.via !== undefined ? { via: opts.via } : {}),
       ...(opts.tableModel !== undefined ? { tableModel: opts.tableModel } : {}),

@@ -1861,3 +1861,31 @@ test('LiveRooms: an earlier run of a shared room name exiting leaves the room in
   assert.equal(rooms.snapshot().length, 1);
   assert.ok(!seen.includes('exit'));
 });
+
+test('LiveRooms: each floor lists the sessions that opened its rooms still open, most rooms first', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-openers-') };
+  const rec = (room: string, project: string, session: string, createdAt: number) => ({ ...onFloor(room, project), createdAt, openedBy: { session } });
+  writeRoomRecord(rec('a1', 'webshop', 'sess-a', 5), env);
+  writeRoomRecord(rec('b1', 'webshop', 'sess-b', 2), env);
+  writeRoomRecord(rec('b2', 'webshop', 'sess-b', 7), env);
+  writeRoomRecord(rec('c1', 'webshop', 'sess-c', 3), env);
+  writeRoomRecord(rec('a2', 'api', 'sess-a', 9), env);
+  writeRoomRecord(onFloor('hand', 'docs'), env);
+  const rooms = new LiveRooms(env, { warn: () => {}, now: () => 100_000 });
+  for (const room of ['a1', 'b1', 'b2', 'c1', 'a2', 'hand']) rooms.apply(at(room, 'SessionStart', 10, { session: `own-${room}` }));
+  rooms.refresh();
+  const openers = () => Object.fromEntries((rooms.floors() as { project: string; openers?: unknown }[]).map((f) => [f.project, f.openers]));
+  assert.deepEqual(openers(), {
+    webshop: [{ session: 'sess-b', rooms: 2, since: 2 }, { session: 'sess-c', rooms: 1, since: 3 }, { session: 'sess-a', rooms: 1, since: 5 }],
+    api: [{ session: 'sess-a', rooms: 1, since: 9 }],
+    docs: undefined,
+  });
+  const told: unknown[] = [];
+  rooms.onFloors((f) => told.push(f));
+  writeRoomRecord({ ...rec('b2', 'webshop', 'sess-b', 7), closedAt: 20, closedBy: 'user' }, env);
+  rooms.refresh();
+  assert.deepEqual(openers().webshop, [
+    { session: 'sess-b', rooms: 1, since: 2 }, { session: 'sess-c', rooms: 1, since: 3 }, { session: 'sess-a', rooms: 1, since: 5 },
+  ]);
+  assert.equal(told.length > 0, true, 'a count that changed is told');
+});

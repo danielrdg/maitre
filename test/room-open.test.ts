@@ -16,6 +16,8 @@ import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+import { procReader } from '../src/outside.js';
+import { writeEntry } from './outside-fixtures.js';
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MAITRE = join(ROOT, 'bin', 'maitre');
@@ -1215,4 +1217,13 @@ test("room close closes the record's own tab under another label: a bare shell i
     await closeRoom(name, process.env, { exitTimeoutMs: 200 });
     assert.deepEqual(Object.keys(sb.state().workspaces), left, name);
   }
+});
+
+test('openRoom records the Claude session above it, never for the doorman, and nothing without one', async () => {
+  assert.equal((await openScratch('none')).openedBy, undefined);
+  writeEntry(process.env.MAITRE_CLAUDE_SESSIONS_DIR!, { pid: process.pid, procStart: procReader().read(process.pid)!.start, sessionId: 'sess-opener', cwd: '/p' });
+  await openScratch('mine');
+  assert.deepEqual(readRoom('mine')!.openedBy, { session: 'sess-opener' });
+  await openRoom({ name: 'queued', model: 'sonnet', taskType: 'simple', brief: 'x', fromQueue: 1 }, process.env, FAST);
+  assert.equal(readRoom('queued')!.openedBy, undefined);
 });

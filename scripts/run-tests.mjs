@@ -15,7 +15,7 @@ function collect(dir, suffix) {
 
 const suites = [
   ['dist/test', '.test.js'],
-  ['test/lounge', '.test.mjs'],
+  ['test', '.test.mjs'],
 ];
 
 const files = [];

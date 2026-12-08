@@ -4,9 +4,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { cleanEnv } from './env.js';
 import { liveLounge } from './lounge-file.js';
-import { findBinary, unitFile } from './open-app.js';
+import { findBinary } from './open-app.js';
 import { readIndex } from './projects.js';
-import { onPath, pluginInstalled, systemProbe } from './setup.js';
+import { LAUNCH_LABEL, onPath, pluginInstalled, serviceFile, systemProbe } from './setup.js';
 import { safeLine } from './text.js';
 
 export interface DoctorProbes {
@@ -19,6 +19,7 @@ export interface DoctorProbes {
   projectCount(): number;
   pluginInstalled(): boolean;
   loungePort(): Promise<number | undefined>;
+  platform?: NodeJS.Platform;
 }
 
 export interface Check {
@@ -39,8 +40,15 @@ function checkHerdr(p: DoctorProbes): Check {
 }
 
 function checkService(p: DoctorProbes): Check {
-  if (!p.serviceInstalled()) return { ok: false, text: 'lounge service not installed', fix: 'run ./setup in the maître folder' };
-  return check(p.serviceActive(), 'lounge service active', 'lounge service not active', 'systemctl --user enable --now maitre');
+  const platform = p.platform ?? process.platform;
+  if (!p.serviceInstalled()) return { ok: false, text: 'lounge service not installed', fix: `run ${platform === 'win32' ? 'setup.cmd' : './setup'} in the maître folder` };
+  // Windows has no service manager to ask: the Startup entry is the service, and "lounge answering" tells whether it runs.
+  if (platform === 'win32') return { ok: true, text: 'lounge service starts at sign-in' };
+  const fix =
+    platform === 'darwin'
+      ? `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/${LAUNCH_LABEL}.plist (if already loaded: launchctl kickstart gui/$(id -u)/${LAUNCH_LABEL})`
+      : 'systemctl --user enable --now maitre';
+  return check(p.serviceActive(), 'lounge service active', 'lounge service not active', fix);
 }
 
 function checkIndex(p: DoctorProbes): Check {
@@ -73,7 +81,7 @@ export const formatCheck = (c: Check): string => (c.ok ? `ok    ${c.text}` : `FA
 const TOOL_MS = 10_000;
 
 // Read-only: nothing here starts herdr, the lounge or the service.
-export function systemDoctorProbes(env: NodeJS.ProcessEnv = process.env): DoctorProbes {
+export function systemDoctorProbes(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): DoctorProbes {
   const output = (name: string, args: string[]): string | undefined => {
     const bin = findBinary(name, env);
     if (bin === undefined) return undefined;
@@ -88,8 +96,12 @@ export function systemDoctorProbes(env: NodeJS.ProcessEnv = process.env): Doctor
       return first ? safeLine(first) : undefined;
     },
     localBinOnPath: () => onPath(join(env.HOME || homedir(), '.local', 'bin'), env.PATH),
-    serviceInstalled: () => existsSync(unitFile(env)),
-    serviceActive: () => output('systemctl', ['--user', 'is-active', 'maitre']) !== undefined,
+    platform,
+    serviceInstalled: () => existsSync(serviceFile(env, platform)),
+    serviceActive: () =>
+      platform === 'darwin'
+        ? /^\s*state = running$/m.test(output('launchctl', ['print', `gui/${process.getuid?.()}/${LAUNCH_LABEL}`]) ?? '')
+        : output('systemctl', ['--user', 'is-active', 'maitre']) !== undefined,
     projectCount: () => readIndex(env).length,
     pluginInstalled: () => pluginInstalled(systemProbe(env)),
     loungePort: async () => (await liveLounge(env))?.port,

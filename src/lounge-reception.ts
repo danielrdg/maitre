@@ -223,8 +223,10 @@ function userManagerEnv(env: NodeJS.ProcessEnv): Promise<Record<string, string>>
   });
 }
 
-export async function displayEnv(env: NodeJS.ProcessEnv): Promise<NodeJS.ProcessEnv | undefined> {
+export async function displayEnv(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): Promise<NodeJS.ProcessEnv | undefined> {
   if (hasDisplay(env)) return { ...env };
+  // Only Linux has a systemd user manager to ask.
+  if (platform === 'darwin' || platform === 'win32') return undefined;
   const found = await userManagerEnv(env);
   if (!hasDisplay(found)) return undefined;
   const out: NodeJS.ProcessEnv = { ...env };

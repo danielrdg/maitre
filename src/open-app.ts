@@ -27,16 +27,20 @@ export interface Screen {
   y: number;
 }
 
-export function findBinary(name: string, env: NodeJS.ProcessEnv): string | undefined {
+export function findBinary(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string | undefined {
+  // Windows commands are files with one of PATHEXT's extensions.
+  const names = platform === 'win32' ? [...(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((e) => name + e), name] : [name];
   for (const dir of (env.PATH ?? '').split(delimiter)) {
     if (dir === '') continue;
-    const path = join(dir, name);
-    try {
-      if (!statSync(path).isFile()) continue;
-      accessSync(path, constants.X_OK);
-      return path;
-    } catch {
-      // Not here.
+    for (const file of names) {
+      const path = join(dir, file);
+      try {
+        if (!statSync(path).isFile()) continue;
+        accessSync(path, constants.X_OK);
+        return path;
+      } catch {
+        // Not here.
+      }
     }
   }
   return undefined;

@@ -115,3 +115,14 @@ test('a whole write waits for the record lock too: it lands after the other proc
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test('readRoom gives nothing for a record that is not an object with a room name', () => {
+  withHome((env) => {
+    mkdirSync(roomDir('alpha', env), { recursive: true });
+    for (const body of ['null', '"x"', '[]', '{}', '{"room":5}']) {
+      writeFileSync(join(roomDir('alpha', env), 'room.json'), body);
+      assert.equal(readRoom('alpha', env), undefined, body);
+      assert.deepEqual(patchRoom(rec, (r) => ({ ...r, closedAt: 9 }), env), rec, body);
+    }
+  });
+});

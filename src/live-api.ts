@@ -23,6 +23,7 @@ const PING_MS = 15_000;
 const SSE_BACKLOG = 1024 * 1024;
 const WATCH_MS = 1_000;
 const NOTICE_MAX = 200;
+const NAME_MAX = 100;
 const DANCES_OVER = new Set(['ready', 'coffee', 'whisky', 'couch', 'parked']);
 // How long a room with no record waits in the lobby before it counts under scratch: an open writes room.json
 // right after the room's first event, while one run by hand never does.
@@ -42,9 +43,12 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+// A project or branch name as it goes on the stream, floor keys included.
+const shownName = (name: string): string => shownText(name, NAME_MAX);
+
 // A queued room has no events: what the lounge shows comes from its queue entry alone.
 function queuedState(e: QueueEntry, position: number): RoomState {
-  const project = typeof e.route.project === 'string' && e.route.project !== '' ? e.route.project : undefined;
+  const project = typeof e.route.project === 'string' && e.route.project !== '' ? shownName(e.route.project) : undefined;
   return {
     room: e.room,
     session: '',
@@ -214,7 +218,6 @@ export class LiveRooms {
     } catch {
       rec = undefined;
     }
-    if (typeof rec !== 'object' || rec === null || Array.isArray(rec)) rec = undefined;
     this.registry.set(room, { stamp, rec });
     return rec;
   }
@@ -257,8 +260,8 @@ export class LiveRooms {
     const out: RoomState = { ...state };
     // As the answer, message and conversation routes read the registry; a hand-run room has no record.
     if (isRecord(rec) && rec.closedBy === undefined) out.registered = true;
-    if (typeof rec.project === 'string' && rec.project !== '') out.project = rec.project;
-    if (typeof rec.branch === 'string' && rec.branch !== '') out.branch = rec.branch;
+    if (typeof rec.project === 'string' && rec.project !== '') out.project = shownName(rec.project);
+    if (typeof rec.branch === 'string' && rec.branch !== '') out.branch = shownName(rec.branch);
     out.kind = rec.kind === 'code' || rec.kind === 'scratch' ? rec.kind : out.project !== undefined ? 'code' : 'scratch';
     if (state.model === 'unknown' && typeof rec.model === 'string') out.model = modelKey(rec.model);
     const couch = parked(rec.couch);
@@ -270,7 +273,7 @@ export class LiveRooms {
     if (out.state === 'exit') return out;
     const pr = this.prOf(rec);
     if (out.prUrl === undefined && pr !== undefined && PR_LINK.test(pr.url)) out.prUrl = pr.url;
-    const pass = pr !== undefined && out.project !== undefined ? this.passOf(out.project, pr.number) : undefined;
+    const pass = pr !== undefined && out.project !== undefined ? this.passOf(rec.project!, pr.number) : undefined;
     if (pass !== undefined) out.pass = pass;
     const n = pr?.notice;
     if (n !== undefined && (this.lastPrompt.get(state.room) ?? -Infinity) <= n.since) {
@@ -356,7 +359,7 @@ export class LiveRooms {
       const rec = this.record(room);
       const session: unknown = rec?.openedBy?.session;
       if (rec === undefined || rec.closedBy !== undefined || !isSessionId(session)) continue;
-      const floor = rec.kind !== 'scratch' && typeof rec.project === 'string' && rec.project !== '' ? rec.project : SCRATCH;
+      const floor = rec.kind !== 'scratch' && typeof rec.project === 'string' && rec.project !== '' ? shownName(rec.project) : SCRATCH;
       const list = floors.get(floor) ?? new Map<string, Opener>();
       floors.set(floor, list);
       const o = list.get(session) ?? { session, rooms: 0, since: rec.createdAt };
@@ -454,8 +457,8 @@ export class LiveRooms {
     const out: RoomState = { ...state, room: guestKey(room, state.session), guestOf: room, ...(block !== undefined ? { block } : {}) };
     const rec = this.record(room);
     if (rec !== undefined) {
-      if (typeof rec.project === 'string' && rec.project !== '') out.project = rec.project;
-      if (typeof rec.branch === 'string' && rec.branch !== '') out.branch = rec.branch;
+      if (typeof rec.project === 'string' && rec.project !== '') out.project = shownName(rec.project);
+      if (typeof rec.branch === 'string' && rec.branch !== '') out.branch = shownName(rec.branch);
       out.kind = rec.kind === 'code' || rec.kind === 'scratch' ? rec.kind : out.project !== undefined ? 'code' : 'scratch';
     } else out.kind = 'scratch';
     return out;

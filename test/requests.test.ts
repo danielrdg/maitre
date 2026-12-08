@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { storeRequest } from '../src/requests.js';
 
 function tmpHome(): string {
@@ -111,6 +112,20 @@ test('four processes allocating at once never get the same id', async () => {
     results.forEach((ids, k) => ids.forEach((id, i) => assert.equal(readFileSync(join(dir, `${id}.md`), 'utf8'), `${children[k]!.tag}-${i}`)));
   } finally {
     for (const c of children) c.child.kill('SIGKILL');
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the reception hook stores nothing for a paste that is only its wrapper', () => {
+  const home = tmpHome();
+  try {
+    const hook = fileURLToPath(new URL('../../hooks/reception-request.mjs', import.meta.url));
+    const prompt = '<pasted_content id="a1">\n  \n</pasted_content id="a1">';
+    const r = spawnSync(process.execPath, [hook], { input: JSON.stringify({ prompt }), env: { MAITRE_HOME: home }, encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, '');
+    assert.equal(existsSync(join(home, 'reception', 'requests')), false);
+  } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });

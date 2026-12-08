@@ -19,6 +19,10 @@ export function roomSlug(name: string): string {
   return slug;
 }
 
+export function roomsRoot(env: NodeJS.ProcessEnv = process.env): string {
+  return join(maitreHome(env), 'state', 'rooms');
+}
+
 export function roomDir(room: string, env: NodeJS.ProcessEnv = process.env): string {
-  return join(maitreHome(env), 'state', 'rooms', roomSlug(room));
+  return join(roomsRoot(env), roomSlug(room));
 }

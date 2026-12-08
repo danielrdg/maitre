@@ -521,7 +521,7 @@ test('hookLine keeps only the whitelist, re-caps every string, and drops an inpu
   assert.equal(line.v, 1);
   assert.ok((line.tool?.length ?? 0) <= HOOK_CAPS.tool.chars);
   assert.ok((line.tool_use_id?.length ?? 0) <= HOOK_CAPS.id.chars);
-  assert.ok((line.message?.length ?? 0) <= HOOK_CAPS.message.chars);
+  assert.equal('message' in line, false);
   assert.ok((line.last_message?.length ?? 0) <= HOOK_CAPS.last_message.chars);
   assert.ok((line.cwd?.length ?? 0) <= HOOK_CAPS.path.chars);
   assert.ok((line.transcript?.length ?? 0) <= HOOK_CAPS.path.chars);
@@ -575,8 +575,6 @@ test("the route's copies of the plugin's trimming agree with trim.mjs, field by 
         agent_id: payload.agent_id,
         agent_type: payload.agent_type,
         input: payload.tool_input,
-        notification_type: payload.notification_type,
-        message: payload.message,
         last_message: payload.last_assistant_message,
         background_running: trimmed.background_running,
         model: payload.model,

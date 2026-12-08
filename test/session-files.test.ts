@@ -33,10 +33,10 @@ test('appendSessionLine writes 0600 under state/sessions/<id> and rotates past 1
     assert.equal(statSync(file).mode & 0o777, 0o600);
     assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), line('s-a', 'SessionStart', 1));
     const filler = 'x'.repeat(60 * 1024);
-    for (let i = 0; i < 20; i++) appendSessionLine(line('s-a', 'Notification', 2 + i, { message: filler }), sb.env);
+    for (let i = 0; i < 20; i++) appendSessionLine(line('s-a', 'Notification', 2 + i, { text: filler }), sb.env);
     assert.equal(existsSync(`${file}.1`), true, 'the first MiB rotated');
     assert.ok(statSync(file).size < 1024 * 1024 + 70 * 1024);
-    assert.throws(() => appendSessionLine(line('s-a', 'Notification', 99, { message: 'y'.repeat(70 * 1024) }), sb.env), /line over 64 KB/);
+    assert.throws(() => appendSessionLine(line('s-a', 'Notification', 99, { text: 'y'.repeat(70 * 1024) }), sb.env), /line over 64 KB/);
   } finally {
     sb.done();
   }
@@ -75,7 +75,7 @@ test('replaySessions applies at most a rotation cap tail per file', () => {
     mkdirSync(join(file, '..'), { recursive: true });
     const filler = 'x'.repeat(60 * 1024);
     // Over the cap without rotating, as when the rotation lock is lost.
-    const lines = [line('s-a', 'SessionStart', 1), ...Array.from({ length: 20 }, (_, i) => line('s-a', 'Notification', 100 + i, { message: filler }))];
+    const lines = [line('s-a', 'SessionStart', 1), ...Array.from({ length: 20 }, (_, i) => line('s-a', 'Notification', 100 + i, { text: filler }))];
     writeFileSync(file, lines.map((l) => JSON.stringify(l) + '\n').join(''));
     appendSessionLine(line('s-b', 'SessionStart', 5), sb.env);
     const seen: HookLine[] = [];
@@ -96,7 +96,7 @@ test('replaySessions reads every line of a rotated file and of the one after it'
     const filler = 'x'.repeat(30 * 1024);
     appendSessionLine(line('s-a', 'SessionStart', 1), sb.env);
     // 60 lines of 30 KiB: one rotation, and both files end up over 256 KiB.
-    for (let i = 0; i < 60; i++) appendSessionLine(line('s-a', 'Notification', 2 + i, { message: filler }), sb.env);
+    for (let i = 0; i < 60; i++) appendSessionLine(line('s-a', 'Notification', 2 + i, { text: filler }), sb.env);
     const file = sessionEventsFile('s-a', sb.env);
     assert.ok(statSync(`${file}.1`).size > 1024 * 1024);
     assert.ok(statSync(file).size > 256 * 1024);

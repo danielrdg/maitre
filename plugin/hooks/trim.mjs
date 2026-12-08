@@ -9,7 +9,6 @@ export const CAP = {
   askedInput: { chars: 4096, bytes: 4096 },
   prompt: { chars: 300, bytes: 400 },
   last_message: { chars: 500, bytes: 600 },
-  message: { chars: 500, bytes: 250 },
   answers: { bytes: 300 },
   tool: { chars: 96, bytes: 96 },
   id: { chars: 48, bytes: 48 },
@@ -120,8 +119,6 @@ export function trimEvent(p) {
     // Never inside `input`: a PreToolUse and its PermissionRequest are paired on it.
     input_truncated: input !== p.tool_input || undefined,
     response: response(p),
-    notification_type: str(p.notification_type, CAP.id),
-    message: str(p.message, CAP.message),
     last_message: str(p.last_assistant_message, CAP.last_message),
     background_running: tasks && tasks.filter((t) => isObject(t) && t.type === 'subagent' && t.status === 'running').length,
     model: str(p.model, CAP.id),

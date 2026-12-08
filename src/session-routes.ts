@@ -36,7 +36,6 @@ export const HOOK_CAPS = {
   askedInput: { chars: 4096, bytes: 4096 },
   prompt: { chars: 300, bytes: 400 },
   last_message: { chars: 500, bytes: 600 },
-  message: { chars: 500, bytes: 250 },
   answers: { bytes: 300 },
   tool: { chars: 96, bytes: 96 },
   id: { chars: 48, bytes: 48 },
@@ -126,8 +125,6 @@ export function hookLine(body: unknown, now: number): HookLine | 'outdated' | st
   put('input', input);
   put('input_truncated', truncated ?? (raw.input_truncated === true ? true : undefined));
   put('response', responseOf(raw.response));
-  put('notification_type', str(raw.notification_type, HOOK_CAPS.id));
-  put('message', str(raw.message, HOOK_CAPS.message));
   put('last_message', str(raw.last_message, HOOK_CAPS.last_message));
   if (typeof raw.background_running === 'number' && Number.isInteger(raw.background_running) && raw.background_running >= 0) put('background_running', Math.min(raw.background_running, MAX_COUNT));
   put('model', str(raw.model, HOOK_CAPS.id));

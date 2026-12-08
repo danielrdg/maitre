@@ -1036,7 +1036,7 @@ test('room list shows a couch that holds with its reasons, a dead room\'s pendin
   const append = (room: string, line: Partial<HookLine>) =>
     appendFileSync(join(roomDir(room), 'events.jsonl'), JSON.stringify({ v: 1, room, session: 's1', ...line }) + '\n');
   writeRoom({ ...readRoom('a')!, couch: { since: now, reasons: ['uncommitted changes: f.txt', 'an open PR'] } });
-  append('a', { ts: now + 5, event: 'Notification', notification_type: 'idle_prompt' });
+  append('a', { ts: now + 5, event: 'Notification' });
   writeRoom({ ...readRoom('b')!, couch: { since: now, reasons: ['uncommitted changes'] } });
   append('b', { ts: now + 5, event: 'UserPromptSubmit', prompt: 'more' });
   append('b', { ts: now + 6, event: 'Stop' });

@@ -572,7 +572,7 @@ test("LiveRooms: Claude Code's Notification after the couch does not make it sta
   const rooms = new LiveRooms(env);
   rooms.apply(at('r1', 'SessionStart', 10));
   rooms.apply(at('r1', 'Stop', 50));
-  rooms.apply(at('r1', 'Notification', 160, { notification_type: 'idle_prompt' }));
+  rooms.apply(at('r1', 'Notification', 160));
   assert.deepEqual([rooms.snapshot()[0]?.state, rooms.snapshot()[0]?.couchReasons], ['couch', COUCH.reasons]);
 });
 

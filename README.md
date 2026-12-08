@@ -304,7 +304,7 @@ herdr gives each room a real tab you can walk into, plus the commands the lounge
 No. maître never writes `~/.claude/settings.json`, `~/.claude.json` or anything else of Claude Code's. The plugin is installed only with your yes, by Claude Code's own `claude plugin install`, and removed with `claude plugin uninstall maitre@maitre`. Setup writes one small file of its own, `~/.config/maitre/runtime.json`, so the plugin can find your Node and the lounge. [The guide](docs/guide.md#every-claude-code-session-the-plugin) has the details.
 
 **Can it answer the Claude desktop app?**
-Yes, with the plugin. A permission in Claude Code's ask mode gets **Yes, this time** and **No**, and a question with one answer gets its options, in any mode; the card closes if you answer in the app first. Questions answered through the plugin were tried only in an early spike, not in the end-to-end test. The real test drove a session that reports the desktop app's entrypoint, not the app itself, so a check with the real app is still the last step. What it cannot do on Linux is open the exact conversation in the desktop app, so the panel says to switch to the app. Sessions in herdr and tmux get an **Open in terminal** button.
+Yes, with the plugin. A permission in Claude Code's ask mode gets **Yes, this time** and **No**, and a question with one answer gets its options, in any mode; the card closes if you answer in the app first. Questions answered through the plugin were tried only in an early spike, not in the end-to-end test. The real test drove a session that reports the desktop app's entrypoint, not the app itself, so a check with the real app is still the last step. What it cannot do is open the exact conversation in the desktop app, so the panel says to switch to the app. Sessions in herdr and tmux get an **Open in terminal** button.
 
 **Why only Claude Code?**
 Rooms are your own Claude Code sessions, so your skills, plugins and global rules keep working inside them. Other harnesses are a non-goal for v1.
@@ -320,7 +320,8 @@ The maître d' greets you at the door, finds you the right table and keeps the r
 - Early, and Claude Code only.
 - **Linux** is where maître is developed and tried on real tools.
 - **macOS and Windows:** CI runs the test suite (with some tests skipped) and starts the demo lounge on both. Setup, the login service, `doctor`, the lounge window and notifications are covered by unit tests with the platform injected. None of this has run on a real Mac or Windows desktop: not a herdr room with a real Claude Code, the login service, a notification or the lounge window.
-- **Known gaps on both:** **Open in terminal** looks only for Linux terminals, and parts that read Claude Code sessions and processes still read `/proc`. On macOS, notifications have no buttons.
+- **Known gaps on both:** **Open in terminal** looks only for Linux terminals, and parts that read Claude Code sessions and processes still read `/proc`.
+- **Known gap on macOS:** notifications have no buttons.
 - **Known gaps on Windows:** the plugin does nothing, the command maître types into a room's pane is written for `sh`, a command line is capped at 32 KiB (below the brief limit), and there are no desktop notifications.
 - Working today: the reception, rooms in git worktrees, the lounge, answering from it, the janitor, and the pass.
 - [The roadmap](docs/roadmap.md) says what was checked on real tools and what was not; [maître vs firstmate](docs/firstmate.md) compares it with a mature alternative.

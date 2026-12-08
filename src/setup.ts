@@ -217,7 +217,7 @@ export function parseManifest(text: string | undefined): Manifest {
   };
 }
 
-function onPath(dir: string, path: string | undefined): boolean {
+export function onPath(dir: string, path: string | undefined): boolean {
   return (path ?? '').split(delimiter).some((d) => d !== '' && resolve(d) === dir);
 }
 

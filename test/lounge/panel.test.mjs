@@ -1291,6 +1291,22 @@ test('the turns list of one session does not hand its scroll position to another
   assert.equal(second.scrollTop, 1000, 'another session starts at its newest');
 });
 
+test('the last reply keeps its scroll for the same figure and reply, and starts at the top otherwise', () => {
+  const root = clickDoc();
+  const create = root.ownerDocument.createElement;
+  root.ownerDocument.createElement = tag => Object.assign(create(tag), { scrollTop: 0 });
+  const shown = (id, reply) => {
+    renderPanel(root, { ...panelModel(liveAgent(id)), reply }, () => {});
+    return walkNodes(root).find(n => n.className === 'reply');
+  };
+  shown('api', 'first').scrollTop = 120;
+  const same = shown('api', 'first');
+  assert.equal(same.scrollTop, 120, 'the same figure and reply keep their place');
+  assert.equal(shown('web', 'first').scrollTop, 0, 'another figure starts at the top');
+  shown('web', 'first').scrollTop = 80;
+  assert.equal(shown('web', 'second').scrollTop, 0, 'a new reply starts at the top');
+});
+
 test('the drawer, the sans-serif reading text and the tool lines are styled', () => {
   const css = readFileSync(new URL('../../lounge/style.css', import.meta.url), 'utf8');
   assert.match(css, /\.panel\.drawer\s*\{[^}]*width:\s*max\(38%, min\(380px, 100%\)\)/);

@@ -414,6 +414,10 @@ export function renderPanel(root, model, onAnswer, {
   const scroll = before !== undefined && before.figure === figure && typeof before.list.scrollTop === 'number'
     ? (before.list.scrollHeight - before.list.scrollTop - before.list.clientHeight < 24 ? 'end' : before.list.scrollTop) : 'end';
   turnLists.delete(root);
+  // The last reply stays where the user scrolled it; a new one starts at the top. Read before the node is detached.
+  const reply = replies.get(root);
+  const replyScroll = reply !== undefined && reply.figure === figure && reply.text === model.reply ? reply.node.scrollTop : undefined;
+  replies.delete(root);
   usageNodes.delete(root);
   root.replaceChildren();
 
@@ -500,7 +504,12 @@ export function renderPanel(root, model, onAnswer, {
     el(doc, 'div', 'lbl', t('panel.where', lang)), el(doc, 'div', 'val', model.where),
     el(doc, 'div', 'lbl', t('panel.steps', lang)), list,
   );
-  if (model.reply) root.append(el(doc, 'div', 'lbl', t('panel.lastReply', lang)), el(doc, 'div', 'reply', model.reply));
+  if (model.reply) {
+    const node = el(doc, 'div', 'reply', model.reply);
+    root.append(el(doc, 'div', 'lbl', t('panel.lastReply', lang)), node);
+    if (replyScroll !== undefined) node.scrollTop = replyScroll;
+    replies.set(root, { figure, text: model.reply, node });
+  }
   if (model.usage != null) {
     const usage = el(doc, 'div', 'val', model.usage);
     usageNodes.set(root, usage);
@@ -563,6 +572,7 @@ export function renderPanel(root, model, onAnswer, {
 
 
 const turnLists = new WeakMap();
+const replies = new WeakMap();
 // Per panel root: the line that ages on its own.
 const usageNodes = new WeakMap();
 

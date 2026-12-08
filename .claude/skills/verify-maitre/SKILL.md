@@ -39,6 +39,15 @@ It prints the node version, the run folder, the `MAITRE_HOME` every command will
 node scripts/verify-run.mjs doctor "$RUN" > "$RUN/doctor.txt"
 ```
 
+## Budget
+
+The run has a time limit, set by the pass (45 minutes for maitre today). A run that hits it is BLOCKED, whatever it had already proved: the pass takes the verdict only from your final answer. Plan the proof to end by half the limit.
+
+- A test-only PR is proved by one run of the reached test files and one forced failure that the new or changed test catches: the bug put back, or a mutation of the line under test. Make it in `dist/` when you can; a tracked file you edit must be back to its original before you answer.
+- When the PR is about flakiness, add at most two runs under load.
+- As soon as the evidence is enough, write the verdict to `$RUN/verdict.json`, in the shape of the final answer, then clean up and answer.
+- Never start a long step without `$RUN/verdict.json` already written, and let that step only improve it. The pass does not read the file; it stays in the run folder for the owner if the run is cut.
+
 ## Drive
 
 Pick the kinds the diff reaches. Most PRs need one or two.
@@ -108,4 +117,4 @@ node scripts/verify-run.mjs cli "$RUN" --name pass -- pass verify https://github
 node scripts/verify-run.mjs cleanup "$RUN"
 ```
 
-It stops every process started for the run (the lounge, a Chrome left by a crash): each process whose environment has `MAITRE_VERIFY_RUN=$RUN`, with TERM and then KILL. It deletes nothing, so the evidence stays. Run it before you write the verdict; maitre runs it again when the run ends (`projects.<name>.pass.cleanup`), and then stops any process still marked with the run folder.
+It stops every process started for the run (the lounge, a Chrome left by a crash): each process whose environment has `MAITRE_VERIFY_RUN=$RUN`, with TERM and then KILL. It deletes nothing, so the evidence stays. Run it before your final answer; maitre runs it again when the run ends (`projects.<name>.pass.cleanup`), and then stops any process still marked with the run folder.

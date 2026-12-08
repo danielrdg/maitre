@@ -1,17 +1,12 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:os';
-import { delimiter, dirname } from 'node:path';
-import { cleanEnv } from './env.js';
-import { writeHookSettings } from './hook-settings.js';
-import { maitreHome, roomSlug, MAITRE_BIN } from './paths.js';
+import { claudeAdapter, type AgentLaunch } from './agent.js';
+import { maitreHome, roomSlug } from './paths.js';
 import { START_EVENT, bootId } from './events.js';
 import { appendRoomLine } from './status.js';
 
-const BIN_DIR = dirname(MAITRE_BIN);
-
-export const ROOM_PROMPT =
-  'You are running inside a maître room. When you start waiting on something outside your control (CI, a build, a review bot), run `maitre status waiting "<what>"`. When you resume, run `maitre status working "<what>"`.';
+export { ROOM_AGENTS, ROOM_PROMPT } from './agent.js';
 
 // The child shares our foreground process group, so the TTY already delivers these to it:
 // forwarding would double them. We only outlive them to record the exit.
@@ -20,43 +15,16 @@ const GROUP_SIGNALS = ['SIGINT', 'SIGHUP', 'SIGQUIT'] as const;
 // Would silently replace the room's hooks, prompt or subagents.
 const RESERVED_FLAGS = ['--settings', '--append-system-prompt', '--append-system-prompt-file', '--agents'];
 
-export const ROOM_AGENTS = JSON.stringify({
-  reader: {
-    description: 'Reads and searches files to gather facts for the main agent. Use it for any reading or searching that does not need judgment.',
-    prompt: 'You read and search files and report exactly what you find, with paths and line numbers. You never edit anything.',
-    model: 'haiku',
-    tools: ['Read', 'Grep', 'Glob'],
-  },
-  explorer: {
-    description: 'Explores code and documentation to answer a question that needs some reasoning, without changing anything.',
-    prompt: 'You explore code and documentation to answer the question you are given, citing paths and line numbers. You never edit anything.',
-    model: 'sonnet',
-    tools: ['Read', 'Grep', 'Glob', 'WebFetch', 'WebSearch'],
-  },
-});
-
 export function reservedFlag(extra: string[]): string | undefined {
   return extra.find((a) => RESERVED_FLAGS.some((f) => a === f || a.startsWith(`${f}=`)));
 }
 
-export interface RoomCommand {
-  cmd: 'claude';
-  args: string[];
-  env: NodeJS.ProcessEnv;
-}
+export type RoomCommand = AgentLaunch;
+
+const agent = claudeAdapter;
 
 export function buildRoomCommand(name: string, extra: string[], env: NodeJS.ProcessEnv, brief?: string): RoomCommand {
-  const room = roomSlug(name);
-  const home = maitreHome(env);
-  const settings = writeHookSettings({ ...env, MAITRE_HOME: home });
-  const out: NodeJS.ProcessEnv = { ...cleanEnv(env), MAITRE_ROOM: room, MAITRE_HOME: home, MAITRE_RUN_PID: String(process.pid) };
-  out.PATH = env.PATH ? `${BIN_DIR}${delimiter}${env.PATH}` : BIN_DIR;
-  const args = ['--settings', settings, '--append-system-prompt', ROOM_PROMPT, '--agents', ROOM_AGENTS];
-  if (!extra.some((a) => a === '--permission-mode' || a.startsWith('--permission-mode='))) args.push('--permission-mode', 'auto');
-  args.push(...extra);
-  // A leading dash would be read as an option.
-  if (brief !== undefined) args.push(...(brief.startsWith('-') ? ['--', brief] : [brief]));
-  return { cmd: 'claude', args, env: out };
+  return agent.launch({ name, env }, undefined, brief, extra);
 }
 
 function exitCode(code: number | null, signal: NodeJS.Signals | null): number {
@@ -123,7 +91,7 @@ export async function runRoom(name: string, extra: string[], env: NodeJS.Process
   } catch (err) {
     console.error(`maitre: could not record the room start: ${(err as Error).message}`);
   }
-  const code = await runForeground(command.cmd, command.args, { env: command.env, notFound: '`claude` was not found on PATH; install Claude Code first' });
+  const code = await runForeground(command.cmd, command.args, { env: command.env, notFound: agent.notFoundMessage });
   recordRoomExit(name, env, run);
   return code;
 }

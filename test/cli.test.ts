@@ -50,12 +50,12 @@ test('parseArgs: a missing or invalid port is a usage error, never a swallowed f
   assert.equal((parseArgs(['lounge', '--port', '65535']) as { port: number }).port, 65535);
 });
 
-test('maitre with an unknown command prints help to stderr and exits 2; help still exits 0', () => {
+test('maitre with an unknown command prints one line to stderr and exits 2; help still exits 0', () => {
   for (const argv of [['bogus'], ['--demo'], ['bogus', 'lounge']]) {
     const r = spawnSync(process.execPath, [MAITRE, ...argv], { encoding: 'utf8' });
     assert.equal(r.status, 2, argv.join(' '));
     assert.equal(r.stdout, '');
-    assert.equal(r.stderr, `maitre: unknown command: ${argv[0]}\n\n${HELP}\n`);
+    assert.equal(r.stderr, `maitre: unknown command: ${argv[0]}; run maitre --help\n`);
   }
   for (const argv of [['help'], ['--help'], ['-h'], ['lounge', '--help']]) {
     const r = spawnSync(process.execPath, [MAITRE, ...argv], { encoding: 'utf8' });

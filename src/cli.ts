@@ -15,7 +15,8 @@ import { startLoungeServer, TicketStore } from './lounge-server.js';
 import { ensureLounge, hasDisplay, notifyDesktop, openWindow, ticketUrl, uiLang } from './open-app.js';
 import { configPath, loadConfig, passSettings, saveConfig, settings } from './config.js';
 import { maitreHome, roomSlug } from './paths.js';
-import { readIndex, scanProjects, writeIndex } from './projects.js';
+import { NO_PROJECTS, readIndex, scanProjects, writeIndex } from './projects.js';
+import { formatCheck, runChecks, systemDoctorProbes } from './doctor.js';
 import { closeRoom, formatDecisions, janitorTick } from './janitor.js';
 import { defaultScanDeps, scanOutside } from './outside.js';
 import { reserve } from './queue.js';
@@ -74,6 +75,7 @@ export type CliArgs =
   | { cmd: 'status'; status: RoomStatus; text: string; options: string[] }
   | { cmd: 'index'; roots: string[] }
   | { cmd: 'projects' }
+  | { cmd: 'doctor' }
   | { cmd: 'route'; ids: string[]; json: boolean }
   | { cmd: 'dispatch'; id: string }
   | { cmd: 'start' }
@@ -262,6 +264,7 @@ export function parseArgs(argv: string[]): CliArgs {
   if (argv[0] === 'route') return parseRoute(argv.slice(1));
   if (argv[0] === 'dispatch') return argv.length === 2 && isRequestId(argv[1]) ? { cmd: 'dispatch', id: argv[1] } : usage(DISPATCH_USAGE);
   if (argv[0] === 'projects') return argv.length === 1 ? { cmd: 'projects' } : { cmd: 'usage', error: 'usage: maitre projects' };
+  if (argv[0] === 'doctor') return argv.length === 1 ? { cmd: 'doctor' } : usage('usage: maitre doctor');
   if (argv[0] === 'stats') {
     if (argv.length === 1) return { cmd: 'stats', days: 90 };
     const n = daysOf(argv[2]);
@@ -278,7 +281,7 @@ export function parseArgs(argv: string[]): CliArgs {
     if (argv.length === 1) return { cmd: 'janitor', dryRun: false };
     return argv.length === 2 && argv[1] === '--dry-run' ? { cmd: 'janitor', dryRun: true } : usage(JANITOR_USAGE);
   }
-  if (!LOUNGE_WORDS.includes(argv[0])) return usage(`unknown command: ${safeLine(argv[0])}\n\n${HELP}`);
+  if (!LOUNGE_WORDS.includes(argv[0])) return usage(`unknown command: ${safeLine(argv[0])}; run maitre --help`);
   const out: LoungeArgs = { cmd: 'help', demo: false, port: 8737, open: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -353,6 +356,15 @@ function passStatsLines(days: number, now: number, env: NodeJS.ProcessEnv = proc
 
 export const HELP = `maitre ${VERSION}
 
+Start here:
+  maitre                 Open the maître herdr session (reception and lounge)
+  ./setup                Install maître (run it in the maître folder)
+  maitre lounge --demo   Try the lounge with simulated agents
+  maitre doctor          Check what is missing and how to fix it
+  maitre history import  Import your own Claude Code sessions as context for stats
+
+More:
+
 Usage:
   maitre
   maitre lounge [--demo] [--port <n>] [--no-open] [--lang en|pt-BR]
@@ -369,6 +381,7 @@ Usage:
   maitre status <working|waiting|blocked> "<text>" [--option <o>]...
   maitre index [--root <dir>]...
   maitre projects
+  maitre doctor
   maitre route <id> [<id>...] [--json]
   maitre dispatch <id>
   maitre janitor [--dry-run]
@@ -396,6 +409,7 @@ Commands:
   room run      Start Claude Code in a named room the lounge can see
   index         Scan roots for git repos and write the project index
   projects      List indexed projects
+  doctor        Check the tools, service, project index, plugin and lounge (exit 1 if any fails)
   route         Classify captured reception requests and store the route
   dispatch      Open or feed the room a stored route points to
   janitor       Close rooms idle with nothing pending, with minutes (--dry-run: only print the decisions)
@@ -612,11 +626,19 @@ export async function main(argv: string[]): Promise<void> {
   }
   if (args.cmd === 'projects') {
     try {
-      for (const p of readIndex()) console.log(`${p.name}  ${p.base}  ${p.path}`);
+      const projects = readIndex();
+      if (projects.length === 0) console.log(NO_PROJECTS);
+      for (const p of projects) console.log(`${p.name}  ${p.base}  ${p.path}`);
     } catch (err) {
       console.error(`maitre: ${(err as Error).message}`);
       process.exitCode = 1;
     }
+    return;
+  }
+  if (args.cmd === 'doctor') {
+    const checks = await runChecks(systemDoctorProbes());
+    for (const c of checks) console.log(formatCheck(c));
+    if (checks.some((c) => !c.ok)) process.exitCode = 1;
     return;
   }
   if (args.cmd === 'route' || args.cmd === 'dispatch') {

@@ -32,6 +32,7 @@ maitre serve [--port <n>]                run the live lounge with no window (wha
 maitre setup [--dry-run] [--uninstall]   install the command, the service, the icon and the shortcut
 maitre index [--root <dir>]...           scan your repos for the project index
 maitre projects                          list the indexed projects
+maitre doctor                            check what is missing and how to fix it
 maitre room list                         rooms, their herdr status and lounge state, queued and failed rooms
 maitre room send <room> "<text>"         send a room a message without waiting for its turn
 maitre room close <room>                 write a room's minutes, exit it and close its tab (its folder is kept)

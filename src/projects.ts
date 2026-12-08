@@ -14,6 +14,8 @@ export interface Project {
 
 const MAX_DEPTH = 2;
 
+export const NO_PROJECTS = 'No projects are indexed; run: maitre index --root <dir>';
+
 function gitOut(cwd: string, args: string[]): string | undefined {
   try {
     return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;

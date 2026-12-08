@@ -6,7 +6,7 @@ import { readJson, writeJsonAtomic } from './config.js';
 import { cleanEnv } from './env.js';
 import { tryFileLock } from './file-lock.js';
 import { maitreHome, roomDir, roomSlug } from './paths.js';
-import { readIndex, type Project } from './projects.js';
+import { NO_PROJECTS, readIndex, type Project } from './projects.js';
 import { BRIEF_HEADER, deliverToRoom, describeDelivery, describeOpen, isRecord, listRoomRows, MaybeTyped, openRoom, probeRoom, type Delivered } from './room-open.js';
 import { ensureServer } from './herdr.js';
 import { admit, appendToQueued, queuedEntry, queuedRooms, readFailed, readQueue, RoomOpening, runningHead, type QueueEntry } from './doorman.js';
@@ -223,7 +223,7 @@ export function parseRoute(raw: string, projects: Project[], openRooms: string[]
     if (hit !== undefined) resolved = hit.name;
     // An open room already has its project.
     else if (ask === undefined && kind === 'new') {
-      ask = projects.length === 0 ? 'No projects are indexed; run: maitre index --root <dir>' : `Which project: ${projects.map((p) => p.name).join(', ')}?`;
+      ask = projects.length === 0 ? NO_PROJECTS : `Which project: ${projects.map((p) => p.name).join(', ')}?`;
     }
   }
 

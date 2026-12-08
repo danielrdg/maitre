@@ -222,7 +222,8 @@ async function openStartedLounge(tabs: Tabs, env: NodeJS.ProcessEnv, result: Sta
   tab.loungePid = info.pid;
   try {
     const ticketed = await ticketUrl(info, '/', uiLang(env));
-    (open ?? ((u: string) => void openWindow('lounge', u, env)))(ticketed);
+    if (open) open(ticketed);
+    else await openWindow('lounge', ticketed, env);
   } catch (err) {
     result.warnings.push(`could not open the lounge window (${(err as Error).message}); open it with: maitre open`);
   }

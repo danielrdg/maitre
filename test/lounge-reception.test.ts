@@ -753,6 +753,14 @@ test('displayEnv keeps an env that has a display and asks the user manager only 
   assert.equal(await displayEnv({ PATH: join(sb.dir, 'nothing-here') }), undefined);
 });
 
+test('displayEnv defaults XDG_RUNTIME_DIR so systemctl --user can reach the user manager', async () => {
+  const dir = join(sb.dir, 'xdg');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'systemctl'), `#!${process.execPath}\nconsole.log('DISPLAY=' + process.env.XDG_RUNTIME_DIR);\n`, { mode: 0o755 });
+  assert.equal((await displayEnv({ PATH: dir }))?.DISPLAY, `/run/user/${process.getuid!()}`);
+  assert.equal((await displayEnv({ PATH: dir, XDG_RUNTIME_DIR: '/tmp/own' }))?.DISPLAY, '/tmp/own');
+});
+
 // --- wake
 
 function wakeSpy(reply: { resumed: boolean; lines: string[]; needsYou: boolean } | Error = { resumed: true, lines: ['woke p: resumed its session'], needsYou: false }) {

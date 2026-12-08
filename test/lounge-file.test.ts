@@ -2,12 +2,13 @@ import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  LoungeTaken,
   claimLounge,
   liveLounge,
   loungeFile,
@@ -125,6 +126,22 @@ test('claimLounge rotates the token when the recorded port changes, and keeps on
   assert.deepEqual(readLoungeInfo(env), { port: 8738, token: rotated, pid: process.pid });
   writeFileSync(loungeFile(env), JSON.stringify({ port: 0, token: TOKEN, pid: 0 }));
   assert.equal(claimLounge(8738, env), TOKEN);
+});
+
+test('claimLounge refuses a live owner the caller never judged, and takes over the one it judged stale', () => {
+  const env = home();
+  const winner = { port: 8737, token: TOKEN, pid: process.ppid };
+  writeFileSync(loungeFile(env), JSON.stringify(winner));
+  assert.throws(() => claimLounge(8738, env), (err) => err instanceof LoungeTaken && err.port === 8737);
+  assert.deepEqual(readLoungeInfo(env), winner);
+  claimLounge(8737, env, process.ppid);
+  assert.equal(readLoungeInfo(env)?.pid, process.pid);
+});
+
+test('claimLounge creates a missing home and leaves no lock behind', () => {
+  const env = { MAITRE_HOME: join(home().MAITRE_HOME!, 'new') };
+  claimLounge(8737, env);
+  assert.deepEqual(readdirSync(env.MAITRE_HOME), ['lounge.json']);
 });
 
 test('releaseLounge keeps a file whose pid is not ours', () => {

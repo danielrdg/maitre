@@ -53,7 +53,7 @@ const chromeArgs = (home: string, url: string) => [
 test('openWindow is false without a display and starts nothing', async () => {
   const { fb, env } = sandbox();
   fb.add('google-chrome');
-  assert.equal(openWindow('lounge', 'http://127.0.0.1:1/?ticket=x', { ...env, DISPLAY: undefined }), false);
+  assert.equal(await openWindow('lounge', 'http://127.0.0.1:1/?ticket=x', { ...env, DISPLAY: undefined }), false);
   await new Promise((r) => setTimeout(r, 200));
   assert.deepEqual(fb.calls('google-chrome'), []);
 });
@@ -63,7 +63,7 @@ test('openWindow opens the lounge as a google-chrome app window on maître\'s ow
   fb.add('google-chrome');
   fb.add('xdg-open');
   const url = `http://127.0.0.1:8737/?ticket=${TICKET}`;
-  assert.equal(openWindow('lounge', url, env), true);
+  assert.equal(await openWindow('lounge', url, env), true);
   assert.deepEqual(await fb.waitCalls('google-chrome'), [chromeArgs(home, url)]);
   assert.deepEqual(fb.calls('xdg-open'), []);
 });
@@ -73,7 +73,7 @@ test('openWindow sizes the prompt window and centers it on the primary screen, o
   fb.add('google-chrome');
   fb.add('xrandr', { stdout: XRANDR });
   const url = `http://127.0.0.1:8737/prompt.html?ticket=${TICKET}`;
-  assert.equal(openWindow('prompt', url, env), true);
+  assert.equal(await openWindow('prompt', url, env), true);
   assert.deepEqual(await fb.waitCalls('google-chrome'), [[...chromeArgs(home, url), '--window-size=560,180', '--window-position=2920,630']]);
   assert.deepEqual(fb.calls('xrandr'), [['--current']]);
 });
@@ -82,7 +82,7 @@ test('openWindow still sizes the prompt when the screen size is unknown', async 
   const { fb, home, env } = sandbox();
   fb.add('google-chrome');
   const url = `http://127.0.0.1:8737/prompt.html?ticket=${TICKET}`;
-  assert.equal(openWindow('prompt', url, env), true);
+  assert.equal(await openWindow('prompt', url, env), true);
   assert.deepEqual(await fb.waitCalls('google-chrome'), [[...chromeArgs(home, url), '--window-size=560,180']]);
 });
 
@@ -92,14 +92,14 @@ test('openWindow falls back to google-chrome-stable, never to chromium, then to 
   fb.add('chromium-browser');
   fb.add('google-chrome-stable');
   const url = `http://127.0.0.1:8737/?ticket=${TICKET}`;
-  assert.equal(openWindow('lounge', url, env), true);
+  assert.equal(await openWindow('lounge', url, env), true);
   assert.deepEqual(await fb.waitCalls('google-chrome-stable'), [chromeArgs(home, url)]);
 
   const other = sandbox();
   other.fb.add('chromium');
   other.fb.add('chromium-browser');
   other.fb.add('xdg-open');
-  assert.equal(openWindow('prompt', url, other.env), true);
+  assert.equal(await openWindow('prompt', url, other.env), true);
   assert.deepEqual(await other.fb.waitCalls('xdg-open'), [[url]]);
   await new Promise((r) => setTimeout(r, 200));
   assert.deepEqual(other.fb.calls('chromium'), []);
@@ -107,7 +107,17 @@ test('openWindow falls back to google-chrome-stable, never to chromium, then to 
 
   const none = sandbox();
   none.fb.add('chromium');
-  assert.equal(openWindow('lounge', url, none.env), false);
+  assert.equal(await openWindow('lounge', url, none.env), false);
+});
+
+test('openWindow is false when the spawn itself fails: a missing interpreter or no permission', async () => {
+  const { fb, home, env } = sandbox();
+  writeFileSync(join(fb.bin, 'google-chrome'), '#!/nonexistent/interpreter\n', { mode: 0o755 });
+  assert.equal(await openWindow('lounge', 'http://127.0.0.1:1/', env), false, 'ENOENT');
+  const plain = join(home, 'plain');
+  writeFileSync(plain, '', { mode: 0o644 });
+  writeFileSync(join(fb.bin, 'google-chrome'), `#!${plain}\n`);
+  assert.equal(await openWindow('lounge', 'http://127.0.0.1:1/', env), false, 'EACCES');
 });
 
 test('screenSize reads the primary output, else the first current mode, else nothing', () => {
@@ -282,6 +292,52 @@ test('ensureLounge reports where to look when the lounge does not come up', asyn
   await assert.rejects(ensureLounge(env, { timeoutMs: 300, pollMs: 20 }), {
     message: 'the lounge did not start; see journalctl --user -u maitre',
   });
+});
+
+test('ensureLounge counts a hung systemctl against the same deadline as the poll', async () => {
+  const { fb, home, env } = sandbox();
+  const unitDir = join(home, 'config', 'systemd', 'user');
+  mkdirSync(unitDir, { recursive: true });
+  writeFileSync(join(unitDir, 'maitre.service'), '# Managed by maitre setup\n');
+  writeFileSync(join(fb.bin, 'systemctl'), `#!${process.execPath}\nsetTimeout(() => {}, 8000);\n`, { mode: 0o755 });
+  const t0 = Date.now();
+  await assert.rejects(ensureLounge(env, { timeoutMs: 300, pollMs: 20 }), /the lounge did not start/);
+  assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`);
+});
+
+test('ensureLounge keeps waiting for the winner after its own serve exits 0', async () => {
+  const { home, env } = sandbox();
+  const preload = join(home, 'lost.cjs');
+  writeFileSync(preload, 'process.exit(0);\n');
+  const s = await fakeLounge();
+  const later = setTimeout(() => writeFileSync(loungeFile(env), JSON.stringify(s.info)), 800);
+  try {
+    assert.deepEqual(await ensureLounge({ ...env, NODE_OPTIONS: `--require ${preload}` }), s.info);
+  } finally {
+    clearTimeout(later);
+    await s.close();
+  }
+});
+
+test('ensureLounge probes no further once a probe ends past the deadline', async () => {
+  const { fb, home, env } = sandbox();
+  const unitDir = join(home, 'config', 'systemd', 'user');
+  mkdirSync(unitDir, { recursive: true });
+  writeFileSync(join(unitDir, 'maitre.service'), '# Managed by maitre setup\n');
+  fb.add('systemctl');
+  // Accepts and never answers: every probe takes its full 2 s.
+  const server = createServer(() => {});
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  writeFileSync(loungeFile(env), JSON.stringify({ port: (server.address() as AddressInfo).port, token: TOKEN, pid: process.pid }));
+  try {
+    const t0 = Date.now();
+    // The first probe ends at 2 s and the next one straddles the 3 s deadline: done at 4 s, not at 6.
+    await assert.rejects(ensureLounge(env, { timeoutMs: 3000, pollMs: 20 }), /the lounge did not start/);
+    assert.ok(Date.now() - t0 < 5200, `took ${Date.now() - t0} ms`);
+  } finally {
+    server.close();
+    server.closeAllConnections();
+  }
 });
 
 test('uiLang follows the config, else the locale, else English', () => {

@@ -10,7 +10,7 @@ import { LiveRooms, forTicks, liveRoutes } from './live-api.js';
 import { startTicks, type Ticks } from './lounge-ticks.js';
 import { blockNotifier, type BlockNotifier } from './notify.js';
 import { ReceptionQueue, receptionRoutes } from './lounge-reception.js';
-import { claimLounge, liveLounge, releaseLounge } from './lounge-file.js';
+import { LoungeTaken, claimLounge, liveLounge, readLoungeInfo, releaseLounge } from './lounge-file.js';
 import { startLoungeServer, TicketStore } from './lounge-server.js';
 import { ensureLounge, hasDisplay, notifyDesktop, openWindow, ticketUrl, uiLang } from './open-app.js';
 import { configPath, loadConfig, passSettings, saveConfig, settings } from './config.js';
@@ -451,7 +451,7 @@ async function openDoor(cmd: 'open' | 'prompt', env: NodeJS.ProcessEnv = process
     const ms = Number(env.MAITRE_LOUNGE_WAIT_MS);
     const info = await ensureLounge(env, Number.isFinite(ms) && ms > 0 ? { timeoutMs: ms } : {});
     const url = await ticketUrl(info, cmd === 'open' ? '/' : '/prompt.html', uiLang(env));
-    if (openWindow(cmd === 'open' ? 'lounge' : 'prompt', url, env)) return 0;
+    if (await openWindow(cmd === 'open' ? 'lounge' : 'prompt', url, env)) return 0;
     const why = noWindowReason(env);
     console.error(`maitre: ${why}; open ${shellQuote(url)} within a minute`);
     notifyDesktop(why, env);
@@ -764,16 +764,18 @@ export async function main(argv: string[]): Promise<void> {
   };
   if (!isDir(root)) return startFailed(`${root} is missing`);
   const live = !args.demo;
+  const alreadyRunning = (port: number): void => {
+    console.error(`maitre: a lounge is already running on port ${port}`);
+    // serve exits 0 so the unit's Restart=on-failure does not loop while a terminal lounge runs.
+    process.exitCode = args.cmd === 'serve' ? 0 : 1;
+  };
+  // Read before the probe: an owner recorded after this is a lounge that started alongside this one.
+  const seen = live ? readLoungeInfo()?.pid : undefined;
   if (live) {
     const running = await liveLounge();
-    if (running) {
-      console.error(`maitre: a lounge is already running on port ${running.port}`);
-      // serve exits 0 so the unit's Restart=on-failure does not loop while a terminal lounge runs.
-      process.exitCode = args.cmd === 'serve' ? 0 : 1;
-      return;
-    }
+    if (running) return alreadyRunning(running.port);
   }
-  const token = live ? (port: number) => claimLounge(port) : randomBytes(32).toString('hex');
+  const token = live ? (port: number) => claimLounge(port, process.env, seen) : randomBytes(32).toString('hex');
   const rooms = live ? new LiveRooms() : undefined;
   const tickets = new TicketStore();
   const reception = rooms && receptionRoutes({ queue: new ReceptionQueue(), env: process.env, floorsChanged: () => rooms.refresh() });
@@ -802,6 +804,7 @@ export async function main(argv: string[]): Promise<void> {
       routes: loungeRoutes && ((req, res, url, auth) => hookRoutes?.(req, res, url, auth) === true || loungeRoutes(req, res, url, auth)),
     });
   } catch (err) {
+    if (err instanceof LoungeTaken) return alreadyRunning(err.port);
     return startFailed((err as Error).message);
   }
   const tail = rooms && new EventTail(join(maitreHome(), 'state'), (line) => rooms.apply(line));
@@ -852,7 +855,11 @@ export async function main(argv: string[]): Promise<void> {
       clearInterval(scanTimer);
       clearInterval(pruneTimer);
       tail?.stop();
-      if (live) releaseLounge();
+      try {
+        if (live) releaseLounge();
+      } catch (err) {
+        console.error(`maitre: could not release lounge.json: ${(err as Error).message}`);
+      }
       await server.close();
       process.exit(0);
     })();
@@ -869,7 +876,7 @@ export async function main(argv: string[]): Promise<void> {
     if (args.lang !== 'en') query += `&lang=${args.lang}`;
     console.log(`maitre lounge: ${server.url}${query}`);
     // The window gets a one-time ticket: the key URL above is for this terminal only.
-    if (args.open && !openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${query}`)) {
+    if (args.open && !(await openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${query}`))) {
       console.error(`maitre: ${noWindowReason(process.env)}; open ${shellQuote(server.url + query)} by hand`);
     }
     console.log('Press Ctrl+C to stop.');
@@ -886,7 +893,7 @@ export async function main(argv: string[]): Promise<void> {
       ...(sessions !== undefined ? { answerSession: (session: string, body: Record<string, unknown>) => answerSession(sessions, board, session, body) } : {}),
       open: (denv) => {
         const lang = uiLang(process.env);
-        openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${lang === 'en' ? '' : `&lang=${lang}`}`, denv);
+        openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${lang === 'en' ? '' : `&lang=${lang}`}`, denv).catch((err: Error) => warnOnce(`lounge window: ${err.message}`));
       },
     });
     notes.watch(rooms);

@@ -1,7 +1,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './config.js';
+import { withFileLock } from './file-lock.js';
 import { pingProof } from './lounge-server.js';
 import { maitreHome } from './paths.js';
 
@@ -9,6 +11,12 @@ export interface LoungeInfo {
   port: number;
   token: string;
   pid: number;
+}
+
+export class LoungeTaken extends Error {
+  constructor(readonly port: number) {
+    super(`a lounge is already running on port ${port}`);
+  }
 }
 
 const PROBE_MS = 2000;
@@ -94,11 +102,18 @@ export async function liveLounge(env: NodeJS.ProcessEnv = process.env): Promise<
 
 // Cookies are not isolated by port: a window of the old port keeps sending its token to whoever holds that port now,
 // so a new port gets a new token. Port 0 was never bound, so no window holds a cookie for it.
-export function claimLounge(port: number, env: NodeJS.ProcessEnv = process.env): string {
-  const old = readLoungeInfo(env);
-  const token = old && (old.port === 0 || old.port === port) ? old.token : randomBytes(32).toString('hex');
-  writeJsonAtomic(loungeFile(env), { port, token, pid: process.pid });
-  return token;
+// `stale` is the owner the caller saw and found dead: its pid may since belong to an unrelated process. Any other
+// live owner claimed while this one was starting.
+export function claimLounge(port: number, env: NodeJS.ProcessEnv = process.env, stale?: number): string {
+  // Without the directory the lock cannot be made, and withFileLock would go on unlocked.
+  mkdirSync(maitreHome(env), { recursive: true, mode: 0o700 });
+  return withFileLock(`${loungeFile(env)}.lock`, () => {
+    const old = readLoungeInfo(env);
+    if (old && old.pid > 0 && old.pid !== process.pid && old.pid !== stale && ownProcessAlive(old.pid)) throw new LoungeTaken(old.port);
+    const token = old && (old.port === 0 || old.port === port) ? old.token : randomBytes(32).toString('hex');
+    writeJsonAtomic(loungeFile(env), { port, token, pid: process.pid });
+    return token;
+  });
 }
 
 // Keeps the token so a restart on the same port leaves open windows' cookies valid; pid 0 never passes the probe.

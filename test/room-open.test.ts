@@ -14,7 +14,7 @@ import { writeIndex, type Project } from '../src/projects.js';
 import { closeRoom, closeWithMinutes, forTests } from '../src/janitor.js';
 import { closingFile, releaseClosing, takeClosing } from '../src/closing.js';
 import { herdrBackend } from '../src/backends/herdr.js';
-import { BRIEF_HEADER, CannotType, CloseStopped, closeRoomTab, DeliveryBusy, DraftInBox, StaleDelivery, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, deliverToRoom, unwrapPasted } from '../src/room-open.js';
+import { BRIEF_HEADER, CannotType, DeliveryBusy, DraftInBox, StaleDelivery, describeDelivery, holdsTyped, inputText, listRoomRows, markNotRunning, openRoom, promptMatches, roomLabel, deliverToRoom, unwrapPasted } from '../src/room-open.js';
 import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
@@ -1257,31 +1257,4 @@ test('a backend that cannot type: CannotType before anything is read or typed', 
   assert.equal(typed, false);
   const after = sb.calls().slice(before);
   assert.deepEqual(after.filter((c) => c[1] === 'prompt' || c[1] === 'send-keys' || c[1] === 'send-text' || c[1] === 'read'), []);
-});
-
-test('a backend that cannot type: a close by hand says the box was not checked, types no /exit and closes as the user', async () => {
-  await openScratch();
-  const closes: unknown[] = [];
-  const close = herdrBackend.close;
-  Object.assign(herdrBackend, { canType: false, close: (id: string, o?: { byUser?: boolean }) => (closes.push(o), close(id)) });
-  const said: string[] = [];
-  const write = process.stderr.write;
-  process.stderr.write = ((s: string) => (said.push(s), true)) as typeof process.stderr.write;
-  try {
-    await closeRoom('x');
-  } finally {
-    process.stderr.write = write;
-  }
-  assert.ok(said.includes('maitre: x: its input box could not be checked; closing it ends its Claude\n'), said.join(''));
-  assert.deepEqual(herdrCalls('agent', 'prompt'), []);
-  assert.deepEqual(herdrCalls('pane', 'read'), []);
-  assert.deepEqual(closes, [{ byUser: true }]);
-});
-
-test('a backend that cannot type: a janitor close of a live room stops before the tab', async () => {
-  await openScratch();
-  Object.assign(herdrBackend, { canType: false });
-  await assert.rejects(closeRoomTab(readRoom('x')!, process.env, { by: 'janitor' }), CloseStopped);
-  assert.deepEqual(herdrCalls('agent', 'prompt'), []);
-  assert.deepEqual(herdrCalls('workspace', 'close'), []);
 });

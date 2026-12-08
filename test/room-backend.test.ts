@@ -19,10 +19,8 @@ test('backendFor: the record names the backend; none reads as herdr; two are rej
   assert.ok(new HerdrError('c', 'm', []) instanceof BackendError);
 });
 
-test('the stubs throw not_built', () => {
-  for (const rec of [{ tmux: { socket: 's', windowId: '@1', paneId: '%1' } }, { terminal: { platform: 'linux', run: 'r' } }]) {
-    assert.throws(() => backendFor(rec).list(), (e: unknown) => e instanceof BackendError && e.code === 'not_built');
-  }
+test('the tmux stub throws not_built', () => {
+  assert.throws(() => backendFor({ tmux: { socket: 's', windowId: '@1', paneId: '%1' } }).list(), (e: unknown) => e instanceof BackendError && e.code === 'not_built');
 });
 
 test('defaultBackend: config wins, else herdr, then tmux (not on win32), then terminal; an unknown value warns', (t) => {

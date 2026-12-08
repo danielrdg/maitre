@@ -502,6 +502,7 @@ All random sources are seeded, so two renders on one machine produce the same fi
 | `routing.models` | none | `routing.models` in `$MAITRE_HOME/config.json`: a model (`haiku`, `sonnet` or `opus`) per task type, on top of the routing table. See [Which model](#your-first-reception-works-today). | **today** |
 | `routing.learn` | `false` | `routing.learn` in `$MAITRE_HOME/config.json`: `true` makes `maitre stats` suggest routing-table changes from the outcome record. It only prints; you apply it. See [Which model](#your-first-reception-works-today). | **today** |
 | Project roots | none | `roots` in `$MAITRE_HOME/config.json`: folders `maitre index` scans for repos. `./setup` asks for them. | **today** |
+| `exclude` | none | `exclude` in `$MAITRE_HOME/config.json`: folders the scan leaves out, with everything under them, e.g. `["~/old/my-app"]`. Each is an absolute path or starts with `~/`; other entries are ignored with a warning. Run `maitre index` after a change. The projects that stay keep their names. | **today** |
 | Window language | your `LANG` | `lang` in `$MAITRE_HOME/config.json`: `en` or `pt-BR`, for the windows `maitre open`, `maitre prompt` and `maitre` open, and for `maitre lounge` and its URL. `pt`, `pt_BR` and `pt-br` also mean `pt-BR`. | **today** |
 | Base branch | the remote's `HEAD` | Per project, e.g. `"projects": { "backend": { "base": "dev" } }`. Worktrees branch from it. | **today** |
 | Branch prefix | `maitre/` | Per project, `"branchPrefix"`, to match each repo's convention. | **today** |

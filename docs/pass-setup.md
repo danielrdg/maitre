@@ -41,7 +41,7 @@ maitre index --root ~/code
 maitre projects                # name, base branch, path
 ```
 
-The project's name is the folder's name (`<parent>-<folder>`, for example `work-my-app`, when two folders share it). Keep one indexed clone per `origin`: with two, verification stops with an error that names both.
+The project's name is the folder's name (`<parent>-<folder>`, for example `work-my-app`, when two folders share it). With several indexed clones of one `origin`, verification uses the one whose project has a `pass` entry; when none or more than one does, it stops with an error that names them. `exclude` in `config.json` leaves a clone out of the index.
 
 **The default branch** is the base: rooms branch from it, and the gate waits on any PR that targets another one. maître takes it from `projects.<name>.base`, else from the clone's `origin/HEAD`, else `main`. If `origin/HEAD` is missing or old, run `git remote set-head origin --auto` in the clone, then `maitre index` again.
 
@@ -386,7 +386,8 @@ Start with `maitre pass status`, then the lounge log and the evidence folder.
 | `BLOCKED: the verifier timed out after 30 minutes` | Make the skill cheaper (targeted checks, no full suite) or raise `verifyMinutes`. Then `maitre pass release`. |
 | `the verifier failed: no verify skill for …` | Set `projects.<name>.pass.skill`, with the name `maitre projects` shows. Release. |
 | `… does not contain the verify skill …` | Rebase the PR onto the base branch. |
-| `no indexed project has origin …` or `more than one indexed clone …` | Run `maitre index --root <dir>`, or keep one clone of that repository under your roots. |
+| `no indexed project has origin …` | Run `maitre index --root <dir>`. |
+| `more than one indexed clone …` | The pass picks the clone whose project has a `pass` entry when exactly one does. Otherwise list the clones you do not use in `exclude` in `config.json` and run `maitre index`. |
 | `BLOCKED: the worktree has tracked changes after the run` | The skill or the build rewrote a tracked file. Use `npm ci` or your tool's equivalent, and write elsewhere. |
 | Other BLOCKED | Read `verdict.json` (`reason`, `denials`) and the run folder. A usage limit or an expired `claude` login shows up here. |
 | Gate waiting: `checks: no checks ran` | No CI ran on the PR. Make a workflow run on `pull_request` and check that Actions is enabled. |

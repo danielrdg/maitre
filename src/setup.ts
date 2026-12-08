@@ -873,7 +873,7 @@ function showIndex(roots: string[], env: NodeJS.ProcessEnv): void {
   // `maitre index` adds the chosen roots to the configured ones and scans them all.
   const cfg = loadConfig(env);
   const all = [...new Set([...cfg.roots, ...roots])].filter(isDir);
-  console.log(`maitre: would index ${scanProjects(all, cfg).length} project(s) under ${all.join(', ')}`);
+  console.log(`maitre: would index ${scanProjects(all, cfg, env).length} project(s) under ${all.join(', ')}`);
 }
 
 function nextSteps(env: NodeJS.ProcessEnv, probe: Probe): string[] {

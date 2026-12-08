@@ -401,6 +401,9 @@ interface Tick {
 // A room's live state between turns: nothing it does can be cut by closing it or stopping its Claude.
 const RESTING = new Set(['ready', 'coffee', 'whisky', 'couch']);
 
+// A merged or closed PR ends the wait a room declared for it and never took back.
+const restsAfterPr = (a: RoomActivity): boolean => RESTING.has(a.state) || a.waitingAtPrompt === true;
+
 // A dead room waits the idle time too, so a room whose Claude stopped (a reboot) can still be walked back into.
 // A parked room's own SessionEnd, written as its Claude stopped, does not restart that wait.
 function deadLongEnough(rec: RoomRecord, a: RoomActivity, t: Tick): boolean {
@@ -488,15 +491,18 @@ async function closeIfClean(s: Seen, t: Tick, why: string, opts: { waitDead: boo
 }
 
 // A merged PR closes its room once the dance is over, a PR closed without merge at once: if nothing is
-// pending, else the room goes to the couch. A parked room does not wait like a dead one.
+// pending, else the room goes to the couch. A parked room, or a merged one whose Claude is gone, does not
+// wait like a dead one.
 async function prEnded(s: Seen, pr: PrState, t: Tick): Promise<JanitorDecision | undefined> {
   const { rec, live, running, activity, notes } = s;
   const out = (decision: JanitorDecision['decision'], reasons: string[]): JanitorDecision => ({ room: rec.room, decision, reasons });
   if (pr.state === 'MERGED' && pr.dance !== undefined && t.now < pr.dance.until) return out('skip', [...notes, 'dancing']);
-  if (running && (live !== 'idle' || !RESTING.has(activity.state) || activity.othersBusy === true)) return out('skip', [...notes, 'not idle']);
+  if (running && (live !== 'idle' || !restsAfterPr(activity) || activity.othersBusy === true)) return out('skip', [...notes, 'not idle']);
+  // A wake's tab still starting is not running for herdr, and may show no input box yet.
+  if (!running && stillStarting(rec, t.workspaces, t.env)) return out('skip', [...notes, 'still starting']);
   const label = pr.state === 'MERGED' ? 'PR merged' : 'PR closed without merge';
   const cause = pr.state === 'MERGED' ? 'merged' : 'pr-closed';
-  return closeIfClean(s, t, `${label}: ${pr.url}`, { waitDead: rec.seat === undefined, minutes: `${label}: ${pr.url}`, cause });
+  return closeIfClean(s, t, `${label}: ${pr.url}`, { waitDead: pr.state !== 'MERGED' && rec.seat === undefined, minutes: `${label}: ${pr.url}`, cause });
 }
 
 async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
@@ -542,7 +548,9 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
   // The couch holds only while the room stays at rest with nothing after `since`. A parked room has no
   // Claude: only a wake (which clears the seat) can make it active.
   const parked = !running && rec.seat !== undefined;
-  const busy = running && (live !== 'idle' || !RESTING.has(activity.state));
+  const pr = rec.kind === 'code' ? roomPr(rec, env) : undefined;
+  const ended = pr !== undefined && pr.state !== 'OPEN';
+  const busy = running && (live !== 'idle' || !(ended ? restsAfterPr(activity) : RESTING.has(activity.state)));
   if (rec.couch !== undefined && !parked && ((activity.lastEventAt ?? -Infinity) > rec.couch.since || busy)) {
     if (!dryRun) rec = patchRoom(rec, withoutCouch, env);
     else rec = withoutCouch(rec);
@@ -551,7 +559,6 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
   // A wake left its tab still starting: not running for herdr, but no dead room's closedAt (it would show parked).
   if (!running && !dryRun && !stillStarting(rec, t.workspaces, env)) rec = patchRoom(rec, (r) => (r.closedAt !== undefined ? r : { ...r, closedAt: Date.now() }), env);
   if (running && !dryRun) rec = markRunning(rec, env);
-  const pr = rec.kind === 'code' ? roomPr(rec, env) : undefined;
   const why = running ? whyPark(rec, activity, pr) : undefined;
   const parkWhy = why !== undefined && isQuiet(activity, live, now, t.releaseMs) ? why : undefined;
   const seen: Seen = { rec, live, running, activity, marker, notes, ...(parkWhy !== undefined ? { parkWhy } : {}) };

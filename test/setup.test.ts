@@ -857,25 +857,6 @@ test('the plugin question is asked on a terminal, in two lines, and only a yes i
   assert.ok(dry.out.includes('write '), dry.out);
 });
 
-test('without --roots or --yes, a terminal is asked where the repos live; Enter takes the default', { skip: SCRIPT === undefined && 'script(1) is not installed' }, () => {
-  const asked = (reply: string) => {
-    const b = sandbox();
-    const typed = [join(b.root, 'one'), join(b.root, 'two')];
-    const dflt = join(b.home, 'code');
-    for (const dir of [dflt, ...typed]) mkdirSync(dir, { recursive: true });
-    const command = [process.execPath, MAITRE, 'setup', '--no-service', '--no-shortcut', '--no-plugin'].map((a) => `'${a}'`).join(' ');
-    const r = spawnSync(SCRIPT!, ['-qec', command, '/dev/null'], { env: b.env, encoding: 'utf8', input: reply.replace('TYPED', typed.join(', ')) });
-    const out = r.stdout.replace(/\r/g, '');
-    assert.equal(r.status, 0, out);
-    assert.ok(out.includes(`Where do your repos live? Comma-separated [${dflt}]: `), out);
-    return { roots: (JSON.parse(read(join(b.mh, 'config.json'))) as { roots: string[] }).roots, typed, dflt };
-  };
-  const answered = asked('TYPED\n');
-  assert.deepEqual(answered.roots, answered.typed);
-  const empty = asked('\n');
-  assert.deepEqual(empty.roots, [empty.dflt]);
-});
-
 test('setup refuses to run inside a verifier run (MAITRE_VERIFY_RUN set), except with --dry-run', () => {
   const tmp = mkdtempSync(join(tmpdir(), 'maitre-setup-vr-'));
   try {
@@ -1188,4 +1169,20 @@ test('on a terminal with no past sessions, setup offers no import and counts not
   assert.equal(r.status, 0, r.out);
   assert.doesNotMatch(r.out, /from the last 90 days|You ran|to classify|Import them/);
   assert.ok(r.out.includes('With the maître plugin, every new session shows in the lounge and can be answered there.\nWithout it, the lounge only lists the live ones, read-only. Install it? [y/N] '), r.out);
+});
+
+test('the roots typed at the prompt are saved in config.json; Enter saves the default ones', PTY, async () => {
+  const saved = async (answer: (typed: string[]) => string) => {
+    const b = sandbox();
+    const typed = [join(b.root, 'one'), join(b.root, 'two')];
+    const dflt = join(b.home, 'code');
+    for (const dir of [dflt, ...typed]) mkdirSync(dir, { recursive: true });
+    const r = await onTerminal(b, ['--no-service', '--no-shortcut', '--no-plugin'], [[ROOTS_ASK, answer(typed)]]);
+    assert.equal(r.status, 0, r.out);
+    return { roots: (JSON.parse(read(join(b.mh, 'config.json'))) as { roots: string[] }).roots, typed, dflt };
+  };
+  const answered = await saved((typed) => typed.join(', '));
+  assert.deepEqual(answered.roots, answered.typed);
+  const empty = await saved(() => '');
+  assert.deepEqual(empty.roots, [empty.dflt]);
 });

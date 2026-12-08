@@ -889,6 +889,8 @@ const NO_TERMINAL = SCRIPT === undefined && 'util-linux script(1) is not install
 test('the plugin question is asked on a terminal, in two lines, and only a yes installs', { skip: NO_TERMINAL }, () => {
   const asked = (reply: string, ...flags: string[]) => {
     const b = sandbox();
+    mkdirSync(b.mh, { recursive: true });
+    writeFileSync(join(b.mh, 'config.json'), JSON.stringify({ rooms: { backend: 'herdr' } }));
     const command = [process.execPath, MAITRE, 'setup', '--roots', b.code, '--no-service', '--no-shortcut', ...flags].map((a) => `'${a}'`).join(' ');
     const r = spawnSync(SCRIPT!, ['-qec', command, '/dev/null'], { env: b.env, encoding: 'utf8', input: reply });
     return { b, out: r.stdout.replace(/\r/g, '') };
@@ -1034,6 +1036,11 @@ test('setup stops with an install line for each missing tool, before writing any
   const one = sandbox({ herdr: false }).run('--no-plugin');
   assert.equal(one.status, 1, one.out);
   assert.match(one.out, NEEDED[0]);
+  // The sandbox runs as Linux, except on Windows, where tmux is not offered.
+  if (REAL_PLATFORM !== 'win32') {
+    assert.match(one.out, /tmux was not found on PATH/);
+    assert.match(one.out, /no terminal was found \(x-terminal-emulator, gnome-terminal\)/);
+  }
   assert.doesNotMatch(one.out, /(claude|git) was not found/);
 });
 
@@ -1044,6 +1051,28 @@ test('with a missing tool, --yes and --dry-run warn and go on', () => {
     assert.equal(r.status, 0, r.out);
     for (const line of NEEDED) assert.match(r.out, line);
   }
+});
+
+test('a rooms value in config.json that is not an object is replaced, not spread into the saved one', { skip: process.platform === 'win32' && 'Linux setup' }, () => {
+  const b = sandbox();
+  mkdirSync(b.mh, { recursive: true });
+  writeFileSync(join(b.mh, 'config.json'), JSON.stringify({ rooms: 'tmux' }));
+  const r = b.run('--yes', '--roots', b.code, '--no-service', '--no-shortcut', '--no-plugin');
+  assert.equal(r.status, 0, r.out);
+  assert.deepEqual(JSON.parse(read(join(b.mh, 'config.json'))).rooms, { backend: 'herdr' });
+});
+
+test('without herdr, setup completes with tmux and saves it beside the indexed roots', { skip: process.platform === 'win32' && 'tmux does not run on Windows' }, () => {
+  const b = sandbox({ herdr: false });
+  writeExe(join(b.fakes, 'tmux'), '#!/bin/sh\n');
+  const dry = b.run('--yes', '--dry-run', '--roots', b.code);
+  assert.match(dry.out, /set rooms\.backend to "tmux"/);
+  assert.ok(!existsSync(join(b.mh, 'config.json')), dry.out);
+  const r = b.run('--yes', '--roots', b.code);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /room backends this machine can run:\n {2}tmux \(default\)\n/);
+  const saved = JSON.parse(read(join(b.mh, 'config.json')));
+  assert.deepEqual([saved.rooms, saved.roots], [{ backend: 'tmux' }, [b.code]]);
 });
 
 test('maitre without herdr prints the install line, not ENOENT', () => {
@@ -1075,7 +1104,7 @@ test('with no dev folder nothing is indexed (never the clone\'s parent), and set
   const r = b.run('--yes');
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /no repo folder to index; add one with: maitre index --root <dir>/);
-  assert.ok(!existsSync(join(b.mh, 'config.json')), r.out);
+  assert.deepEqual(JSON.parse(read(join(b.mh, 'config.json'))), { roots: [], projects: {}, rooms: { backend: 'herdr' } });
   assert.ok(!r.out.includes(`--root ${dirname(REPO)}`), r.out);
 });
 
@@ -1100,6 +1129,7 @@ test('setup ends with a Next: block: the PATH line only when needed, then maitre
 const DAY = 24 * 60 * 60 * 1000;
 const PLUGIN_ASK = /With the maître plugin/;
 const ROOTS_ASK = /Where do your repos live\?.*: /;
+const BACKEND_ASK = /Open rooms with herdr\?.*\[y\/N\] /;
 const PTY = { skip: existsSync('/usr/bin/script') ? false : 'needs util-linux script for a terminal' };
 
 // Two sessions in ~/work/shop (from a subfolder and from a worktree) and one in ~/work/blog, plus ones that must not count.
@@ -1158,7 +1188,7 @@ const classified = (b: Box) => b.calls('claude').filter((a) => a.includes('--no-
 test('on a terminal, setup counts past sessions, suggests their folder, and imports them on a yes', { ...PTY, skip: NO_TERMINAL }, async () => {
   const b = sandbox();
   const work = withSessions(b);
-  const r = await onTerminal(b, [], [[ROOTS_ASK, ''], [/Install it\? \[y\/N\] /, ''], [/Import them\? \[y\/N\] /, 'y']]);
+  const r = await onTerminal(b, [], [[ROOTS_ASK, ''], [BACKEND_ASK, ''], [/Install it\? \[y\/N\] /, ''], [/Import them\? \[y\/N\] /, 'y']]);
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /found 3 Claude Code sessions from the last 90 days, in 2 projects/);
   assert.ok(r.out.includes(`[${work}]`), r.out);
@@ -1175,7 +1205,7 @@ test('on a terminal, setup counts past sessions, suggests their folder, and impo
 test('declining the import classifies and writes nothing', { ...PTY, skip: NO_TERMINAL }, async () => {
   const b = sandbox();
   withSessions(b);
-  const r = await onTerminal(b, ['--no-plugin'], [[ROOTS_ASK, ''], [/Import them\? \[y\/N\] /, '']]);
+  const r = await onTerminal(b, ['--no-plugin'], [[ROOTS_ASK, ''], [BACKEND_ASK, ''], [/Import them\? \[y\/N\] /, '']]);
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /Import them\?/);
   assert.match(r.out, /maitre history import/);
@@ -1189,7 +1219,7 @@ test('an import that fails leaves setup done', { ...PTY, skip: NO_TERMINAL }, as
   withSessions(b);
   mkdirSync(join(b.mh, 'state'), { recursive: true });
   writeFileSync(join(b.mh, 'state', 'history.salt'), 'not a salt');
-  const r = await onTerminal(b, ['--no-plugin'], [[ROOTS_ASK, '']]);
+  const r = await onTerminal(b, ['--no-plugin'], [[ROOTS_ASK, ''], [BACKEND_ASK, '']]);
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /history not imported: history\.salt/);
   assert.match(r.out, /maitre: set up/);
@@ -1214,7 +1244,7 @@ test('--yes, --dry-run and no terminal say nothing about past sessions', { ...PT
 
 test('on a terminal with no past sessions, setup offers no import and counts nothing', { ...PTY, skip: NO_TERMINAL }, async () => {
   const b = sandbox();
-  const r = await onTerminal(b, [], [[ROOTS_ASK, ''], [/Install it\? \[y\/N\] /, '']]);
+  const r = await onTerminal(b, [], [[ROOTS_ASK, ''], [BACKEND_ASK, ''], [/Install it\? \[y\/N\] /, '']]);
   assert.equal(r.status, 0, r.out);
   assert.doesNotMatch(r.out, /from the last 90 days|You ran|to classify|Import them/);
   assert.ok(r.out.includes('With the maître plugin, every new session shows in the lounge and can be answered there.\nWithout it, the lounge only lists the live ones, read-only. Install it? [y/N] '), r.out);
@@ -1226,7 +1256,7 @@ test('the roots typed at the prompt are saved in config.json; Enter saves the de
     const typed = [join(b.root, 'one'), join(b.root, 'two')];
     const dflt = join(b.home, 'code');
     for (const dir of [dflt, ...typed]) mkdirSync(dir, { recursive: true });
-    const r = await onTerminal(b, ['--no-service', '--no-shortcut', '--no-plugin'], [[ROOTS_ASK, answer(typed)]]);
+    const r = await onTerminal(b, ['--no-service', '--no-shortcut', '--no-plugin'], [[ROOTS_ASK, answer(typed)], [BACKEND_ASK, '']]);
     assert.equal(r.status, 0, r.out);
     return { roots: (JSON.parse(read(join(b.mh, 'config.json'))) as { roots: string[] }).roots, typed, dflt };
   };
@@ -1234,4 +1264,14 @@ test('the roots typed at the prompt are saved in config.json; Enter saves the de
   assert.deepEqual(answered.roots, answered.typed);
   const empty = await saved(() => '');
   assert.deepEqual(empty.roots, [empty.dflt]);
+});
+
+test('on a terminal, the backend is saved on a yes and not otherwise', { ...PTY, skip: NO_TERMINAL }, async () => {
+  for (const reply of ['y', '']) {
+    const b = sandbox();
+    const r = await onTerminal(b, ['--roots', b.code, '--no-service', '--no-shortcut', '--no-plugin'], [[BACKEND_ASK, reply]]);
+    assert.equal(r.status, 0, r.out);
+    const saved = JSON.parse(read(join(b.mh, 'config.json'))) as { rooms?: unknown };
+    assert.deepEqual(saved.rooms, reply === 'y' ? { backend: 'herdr' } : undefined, r.out);
+  }
 });

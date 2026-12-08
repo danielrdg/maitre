@@ -4,11 +4,12 @@ import { chmodSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmdirSync
 import { homedir, tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { loadConfig, writeJsonAtomic } from './config.js';
+import { configPath, loadConfig, saveConfig, writeJsonAtomic } from './config.js';
 import { HERDR_INSTALL } from './herdr.js';
 import { importHistory } from './history-import.js';
 import { HISTORY, summarizeSession } from './history.js';
 import { findBinary, unitFile } from './open-app.js';
+import type { BackendKind } from './room-backend.js';
 import { maitreHome, MAITRE_BIN, REPO_ROOT, userHome } from './paths.js';
 import { scanProjects } from './projects.js';
 import { runtimeContent, runtimeFile } from './runtime-pointer.js';
@@ -35,7 +36,6 @@ const PLUGIN_LISTED = new RegExp(`(^|[^\\w@.-])${PLUGIN_ID}(?![\\w@.-])`, 'm');
 const PLUGIN_LATER = `install it later with: claude plugin marketplace add ${MARKETPLACE} && claude plugin install ${PLUGIN_ID} --scope user`;
 // What maître cannot run without, each with the line that installs it.
 const NEEDED: [string, string][] = [
-  ['herdr', HERDR_INSTALL],
   ['claude', 'claude was not found on PATH; install it with: curl -fsSL https://claude.ai/install.sh | bash'],
   ['git', 'git was not found on PATH; install it with your package manager (on Ubuntu: sudo apt install git)'],
 ];
@@ -61,6 +61,8 @@ export type Action =
   | { kind: 'gset'; schema: string; path?: string; key: string; value: string; previous?: string; forget?: true }
   | { kind: 'remove'; path: string }
   | { kind: 'rmdir'; path: string }
+  // Merged into config.json when applied: the index run before it writes the same file.
+  | { kind: 'backend'; backend: BackendKind; path: string }
   | { kind: 'note'; text: string };
 
 export interface Probe {
@@ -452,7 +454,48 @@ function desktopContent(p: Paths): string {
   ].join('\n');
 }
 
-export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe, answer?: boolean): Action[] {
+// What a terminal window is opened with on each platform (backends/terminal.ts).
+export function terminalNames(platform: NodeJS.Platform): string[] {
+  if (platform === 'darwin') return ['osascript'];
+  return platform === 'win32' ? ['wt', 'conhost'] : ['x-terminal-emulator', 'gnome-terminal'];
+}
+
+export interface RoomBackends {
+  // In the order that picks the default.
+  runnable: BackendKind[];
+  // rooms.backend in config.json, when it names a backend.
+  configured?: BackendKind;
+}
+
+export function roomBackends(env: NodeJS.ProcessEnv, probe: Probe): RoomBackends {
+  const platform = probe.platform ?? process.platform;
+  const can: [BackendKind, boolean][] = [
+    ['herdr', probe.which('herdr') !== undefined],
+    ['tmux', platform !== 'win32' && probe.which('tmux') !== undefined],
+    ['terminal', terminalNames(platform).some((n) => probe.which(n) !== undefined)],
+  ];
+  let value: unknown;
+  try {
+    value = (JSON.parse(probe.read(configPath(env)) ?? 'null') as { rooms?: { backend?: unknown } } | null)?.rooms?.backend;
+  } catch {
+    // loadConfig reports an unreadable config.json, by name, before anything is written.
+  }
+  const configured = can.find(([k]) => k === value)?.[0];
+  return { runnable: can.filter(([, ok]) => ok).map(([k]) => k), ...(configured !== undefined ? { configured } : {}) };
+}
+
+// The backend still to be chosen: none when the configured one can run.
+const backendToSave = ({ runnable, configured }: RoomBackends): BackendKind | undefined => (configured !== undefined && runnable.includes(configured) ? undefined : runnable[0]);
+
+function planBackend(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe, answer: boolean | undefined): Action[] {
+  const rooms = roomBackends(env, probe);
+  const backend = backendToSave(rooms);
+  if (backend !== undefined && (opts.yes || answer === true)) return [{ kind: 'backend', backend, path: configPath(env) }];
+  if (rooms.configured !== undefined) return [{ kind: 'note', text: `rooms.backend stays "${rooms.configured}"${backend === undefined ? '' : ', which cannot run here'}; change it in ${configPath(env)}` }];
+  return backend === undefined ? [] : [{ kind: 'note', text: `rooms.backend is not saved; to keep "${backend}", set it in ${configPath(env)} or run maitre setup --yes` }];
+}
+
+export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe, answer?: boolean, backendAnswer?: boolean): Action[] {
   const platform = probe.platform ?? process.platform;
   const p = setupPaths(env, platform);
   const manifest = parseManifest(probe.read(p.manifest));
@@ -467,6 +510,7 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
   if (opts.roots !== undefined && opts.roots.length > 0) {
     actions.push({ kind: 'run', argv: [process.execPath, MAITRE_BIN, 'index', ...opts.roots.flatMap((r) => ['--root', r])] });
   }
+  actions.push(...planBackend(opts, env, probe, backendAnswer));
   // A home chosen at setup reaches the app entry and the shortcut too, which run without the caller's env.
   const home = env.MAITRE_HOME ? [`[ -n "\${MAITRE_HOME:-}" ] || MAITRE_HOME=${shQuote(p.mh)}; export MAITRE_HOME`] : [];
   const node = shQuote(process.execPath), bin = shQuote(MAITRE_BIN);
@@ -646,6 +690,7 @@ export function describe(a: Action): string {
   if (a.kind === 'gset') return `gset ${a.schema}${a.path !== undefined ? `:${a.path}` : ''} ${a.key} ${a.value}`;
   if (a.kind === 'remove') return `remove ${a.path}`;
   if (a.kind === 'rmdir') return `remove ${a.path} if empty`;
+  if (a.kind === 'backend') return `set rooms.backend to "${a.backend}" in ${a.path}`;
   return a.text;
 }
 
@@ -762,6 +807,12 @@ function apply(actions: Action[], env: NodeJS.ProcessEnv, record: boolean, log: 
         if (a.optional === undefined) throw err;
         log(`maitre: ${a.argv.join(' ')} failed; ${a.optional}`);
       }
+    } else if (a.kind === 'backend') {
+      const cfg = loadConfig(env);
+      const kept = typeof cfg.rooms === 'object' && !Array.isArray(cfg.rooms) ? cfg.rooms : {};
+      const rooms = { ...kept, backend: a.backend };
+      // rooms first, where a later load and save puts it: a second setup leaves the file byte for byte.
+      saveConfig(Object.assign({ rooms }, cfg, { rooms }), env);
     } else if (a.kind === 'remove') {
       rmSync(a.path, { force: true });
     } else if (a.kind === 'rmdir') {
@@ -907,6 +958,25 @@ async function askPlugin(opts: SetupOptions, probe: Probe, past: PastSessions | 
   return askYes(pluginQuestion(past.count));
 }
 
+function noBackend(platform: NodeJS.Platform): string[] {
+  return [
+    HERDR_INSTALL,
+    ...(platform === 'win32' ? [] : ['tmux was not found on PATH; install it with your package manager']),
+    `no terminal was found (${terminalNames(platform).join(', ')})`,
+  ];
+}
+
+// Printed ahead of the plan, like the index; asks only when there is a choice to save.
+async function askBackend(env: NodeJS.ProcessEnv, probe: Probe, interactive: boolean): Promise<boolean | undefined> {
+  const rooms = roomBackends(env, probe);
+  if (rooms.runnable.length === 0) return undefined;
+  const mark = (k: BackendKind): string => (k === rooms.configured ? ' (configured)' : k === rooms.runnable[0] ? ' (default)' : '');
+  console.log(['maitre: room backends this machine can run:', ...rooms.runnable.map((k) => `  ${k}${mark(k)}`)].join('\n'));
+  const backend = backendToSave(rooms);
+  if (backend === undefined || !interactive) return undefined;
+  return askYes(`Open rooms with ${backend}? A yes saves rooms.backend in config.json. [y/N] `);
+}
+
 // Runs after the plan is applied: the import names each session's project from the index. A failure leaves setup done.
 async function offerImport(env: NodeJS.ProcessEnv): Promise<void> {
   const opts = { days: HISTORY.days, yes: true };
@@ -934,8 +1004,11 @@ export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = proc
       }
       actions = planUninstall(parseManifest(text), env, probe, opts.plugin);
     } else {
-      const missing = NEEDED.filter(([name]) => probe.which(name) === undefined);
-      for (const [, line] of missing) console.error(`maitre: ${line}`);
+      const missing = [
+        ...(roomBackends(env, probe).runnable.length === 0 ? noBackend(probe.platform ?? process.platform) : []),
+        ...NEEDED.filter(([name]) => probe.which(name) === undefined).map(([, line]) => line),
+      ];
+      for (const line of missing) console.error(`maitre: ${line}`);
       if (missing.length > 0 && !opts.yes && !opts.dryRun) {
         console.error('maitre: nothing was set up; install the above and run setup again, or pass --yes to go on without it');
         return 1;
@@ -946,7 +1019,8 @@ export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = proc
       }
       const roots = await chooseRoots(opts, env, past?.repos ?? []);
       showIndex(roots, env);
-      actions = planSetup({ ...opts, roots }, env, probe, await askPlugin(opts, probe, past));
+      const backendYes = await askBackend(env, probe, interactive);
+      actions = planSetup({ ...opts, roots }, env, probe, await askPlugin(opts, probe, past), backendYes);
     }
     if (opts.dryRun) {
       console.log('maitre setup --dry-run: nothing is changed; this is what setup would do');

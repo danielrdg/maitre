@@ -19,7 +19,9 @@ const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 const healthy: DoctorProbes = {
   nodeVersion: '20.19.2',
   which: (name) => `/usr/bin/${name}`,
+  backend: () => 'herdr',
   herdrVersion: () => 'herdr 0.8.2',
+  tmuxVersion: () => 'tmux 3.4',
   localBinOnPath: () => true,
   serviceInstalled: () => true,
   serviceActive: () => true,
@@ -52,7 +54,9 @@ test('doctor: every failing check says how to fix it', async () => {
   const checks = await runChecks({
     nodeVersion: '18.20.0',
     which: () => undefined,
+    backend: () => 'herdr',
     herdrVersion: () => undefined,
+    tmuxVersion: () => undefined,
     localBinOnPath: () => false,
     serviceInstalled: () => false,
     serviceActive: () => false,
@@ -83,6 +87,56 @@ test('doctor: a herdr that gives no version, a stopped service and an unreadable
     ['herdr --version failed', 'lounge service not active', 'project index unreadable: bad JSON'],
   );
   assert.equal(checks[6].fix, 'systemctl --user enable --now maitre');
+});
+
+const backendCheck = async (over: Partial<DoctorProbes>) => (await runChecks({ ...healthy, platform: 'linux', ...over }))[1];
+const missing = (...names: string[]): DoctorProbes['which'] => (n) => (names.includes(n) ? undefined : `/usr/bin/${n}`);
+
+test('doctor: the herdr backend present, missing and old', async () => {
+  assert.deepEqual(await backendCheck({}), { ok: true, text: 'herdr 0.8.2' });
+  assert.deepEqual(await backendCheck({ which: missing('herdr') }), { ok: false, text: 'herdr not found on PATH', fix: 'install herdr: https://herdr.dev' });
+  assert.deepEqual(await backendCheck({ herdrVersion: () => 'herdr 0.7.9' }), { ok: true, text: 'herdr 0.7.9 (older than 0.8.2, the version maître is tested with)' });
+  assert.deepEqual(await backendCheck({ herdrVersion: () => 'herdr 0.10.0' }), { ok: true, text: 'herdr 0.10.0' });
+});
+
+test('doctor: the tmux backend present, missing, old and on Windows', async () => {
+  const tmux = (over: Partial<DoctorProbes>) => backendCheck({ backend: () => 'tmux', ...over });
+  assert.deepEqual(await tmux({}), { ok: true, text: 'tmux 3.4' });
+  assert.equal((await tmux({ which: missing('tmux') })).text, 'tmux not found on PATH');
+  assert.match((await tmux({ which: missing('tmux') })).fix!, /install tmux/);
+  assert.deepEqual(await tmux({ tmuxVersion: () => 'tmux 3.3a' }), { ok: true, text: 'tmux 3.3a (older than 3.4, the version maître is measured with)' });
+  assert.deepEqual(await tmux({ tmuxVersion: () => 'tmux next-3.5' }), { ok: true, text: 'tmux next-3.5' });
+  assert.equal((await tmux({ tmuxVersion: () => undefined })).text, 'tmux -V failed');
+  const win = await tmux({ platform: 'win32' });
+  assert.deepEqual([win.ok, win.text], [false, 'tmux does not run on Windows']);
+});
+
+test('doctor: the terminal backend names the terminal and what it gives up', async () => {
+  const limits = 'no screen-matched answers, no automatic close or park, no typed follow-ups';
+  for (const [platform, found] of [['linux', 'x-terminal-emulator'], ['linux', 'gnome-terminal'], ['darwin', 'osascript'], ['win32', 'wt'], ['win32', 'conhost']] as const) {
+    const c = await backendCheck({ backend: () => 'terminal', platform, which: (n) => (n === found ? `/bin/${n}` : undefined) });
+    assert.deepEqual(c, { ok: true, text: `terminal backend (${found}): ${limits}` });
+  }
+  const none = await backendCheck({ backend: () => 'terminal', which: () => undefined });
+  assert.equal(none.ok, false);
+  assert.equal(none.text, `no terminal found (x-terminal-emulator, gnome-terminal) for the terminal backend, which has ${limits}`);
+  assert.match(none.fix!, /gnome-terminal/);
+});
+
+test('doctor: the system probes report the configured backend and the tmux version', { skip: process.platform === 'win32' && 'a stand-in sh script' }, () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-doctor-backend-'));
+  try {
+    writeExe(join(home, 'tmux'), "#!/bin/sh\necho 'tmux 3.4'\n");
+    const env = { HOME: home, MAITRE_HOME: join(home, 'mh'), PATH: home };
+    const probes = systemDoctorProbes(env, 'linux');
+    assert.equal(probes.backend(), 'tmux');
+    assert.equal(probes.tmuxVersion(), 'tmux 3.4');
+    mkdirSync(env.MAITRE_HOME);
+    writeFileSync(join(env.MAITRE_HOME, 'config.json'), JSON.stringify({ rooms: { backend: 'terminal' } }));
+    assert.equal(probes.backend(), 'terminal');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('doctor: the service check and its fix follow the platform', async () => {

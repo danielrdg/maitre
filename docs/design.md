@@ -727,11 +727,11 @@ The calls `src/herdr.ts` makes for rooms, the reception and the lounge, and what
 | `sendText` (`pane send-text`) | answer (free text) | `text()` | `load-buffer -b <name> -` from stdin, then `paste-buffer -r -d -b <name> -t <pane>` | none |
 | `prompt` (`agent prompt`) | room-open (`deliverHeld`, `/exit` in `closeRoomTab`) | `prompt()` | hook state checked for `blocked`, then `text()` and `send-keys Enter` | none; `/exit` is replaced by `close()` on a user's close only |
 | `closeWorkspace` (`workspace close`) | room-open, wake (`dropTab`), reception | `close()` | `kill-window -t <window>` | `close()`: SIGTERM or `taskkill` |
-| `focusWorkspace` (`workspace focus`) | lounge-reception (Open in terminal) | `focus()` | `select-window` and `select-pane` | `focus()` per platform |
+| `focusWorkspace` (`workspace focus`) | lounge-reception (Open in terminal), reception (`startMaitre` shows the reception tab before attaching) | `focus()` | `select-window` and `select-pane` | Open in terminal: `focus()` per platform; `startMaitre`: not needed, the reception runs in the foreground |
 | `listPanes`, `paneCwd` (`pane list`, `pane get`) | room-open (`closeRoomTabs`), reception | `list()` detail | `list-panes -t <window> -F '#{pane_id} #{pane_current_path}'` | not needed: a window is never reused for another room |
 | `paneProcess` (`pane process-info`) | reception (the lounge tab's pid) | as today | `#{pane_pid}` and its process tree | not needed: the lounge is not in a window |
 | `herdrSession` | live-api, janitor, wake, room-open, reception, lounge-reception | the backend's own instance: the herdr session | the tmux socket name | `MAITRE_HOME` |
-| `herdr --session` (attach, in reception) | reception (`startMaitre`) | `attach()` | `tmux -L maitre attach -t maitre` | runs the reception in the foreground |
+| `herdr --session` (attach, in reception; through `terminalCommand` in lounge-reception) | reception (`startMaitre`), lounge-reception (`terminalCommand`, run by `terminalFor` for Open in terminal) | `attach()`, and `focus()`'s `attach` argv | `tmux -L maitre attach -t maitre`; for Open in terminal, `tmux -L maitre attach-session -t <window>` | `startMaitre`: runs the reception in the foreground; Open in terminal: nothing to attach, `focus()` gives a note or brings the window forward |
 | `shellQuote` | cli, reception, room-open | stays in `herdr.ts` (POSIX) | POSIX | the platform's quoting, inside the backend |
 | `HERDR_INSTALL` | setup, reception | stays in `herdr.ts`; each backend has its own install hint | `tmux was not found on PATH` | the terminal that was not found |
 

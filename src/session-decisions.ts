@@ -30,7 +30,10 @@ export const PROMPT_ID = /^[A-Za-z0-9_-]{1,32}$/;
 const TEXT_MAX = 500;
 const KEYS = new Set(['prompt', 'choice', 'message']);
 
-// The prompts the plugin's hooks wait on. A decision is the hook's until its response was written (delivered): a poll
+// A room's place on the board: no session id can hold a ':'.
+export const roomKey = (room: string): string => `room:${room}`;
+
+// The prompts the plugin's hooks wait on, and those of rooms that cannot be typed into. A decision is the hook's until its response was written (delivered): a poll
 // that dies before that does not consume it, and the next poll gets it again.
 export class DecisionBoard {
   private readonly entries = new Map<string, Entry>();

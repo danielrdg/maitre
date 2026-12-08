@@ -30,7 +30,7 @@ test('hookSettings registers exactly the 13 events, each with one quoted absolut
   assert.deepEqual(Object.keys(s.hooks).sort(), [...EVENTS].sort());
   for (const ev of EVENTS) {
     assert.deepEqual(s.hooks[ev], [
-      { hooks: [{ type: 'command', command: `"/opt/node/bin/node" "${slash(resolve('/opt/maitre/hooks/maitre-hook.mjs'))}"` }] },
+      { hooks: [{ type: 'command', command: `"/opt/node/bin/node" "${slash(resolve('/opt/maitre/hooks/maitre-hook.mjs'))}"`, ...(ev === 'PermissionRequest' ? { timeout: 600 } : {}) }] },
     ], ev);
   }
 });
@@ -148,4 +148,9 @@ test('the hook slug() agrees with roomSlug() on tricky names', () => {
       rmSync(home, { recursive: true, force: true });
     }
   }
+});
+
+test('only PermissionRequest waits, up to 600 s: a room that cannot type is answered while its hook runs', () => {
+  const s = hookSettings('/opt/maitre/hooks/maitre-hook.mjs', '/opt/node/bin/node') as Settings;
+  for (const [event, [entry]] of Object.entries(s.hooks)) assert.equal(entry!.hooks[0]!.timeout, event === 'PermissionRequest' ? 600 : undefined, event);
 });

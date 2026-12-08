@@ -1,7 +1,10 @@
 import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -585,5 +588,103 @@ test('a walk that runs out of steps before pid 1 is not known: no mark, never a 
   } finally {
     sibling.kill();
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// A room whose backend cannot type waits on the lounge for its PermissionRequest (docs/design.md §6.15.3).
+const TOKEN = 'a'.repeat(64);
+const ASK = { hook_event_name: 'PermissionRequest', session_id: 's1', tool_name: 'Bash', tool_input: { command: 'ls' } };
+const QUESTION = { ...ASK, tool_name: 'AskUserQuestion', tool_input: { questions: [{ question: 'Env?', options: [{ label: 'dev' }, { label: 'prod' }] }] } };
+const printed = (decision: object): object => ({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision } });
+const TERMINAL = { terminal: { platform: 'linux', run: 'r1' } };
+
+interface Waited {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  requests: string[];
+  posted: unknown[];
+  lines: HookLine[];
+}
+
+async function askRoom(opts: { record?: object; payload?: object; reply?: object; down?: boolean; env?: Record<string, string> }): Promise<Waited> {
+  const home = tmpHome();
+  const requests: string[] = [];
+  const posted: unknown[] = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url!, 'http://x');
+    requests.push(url.pathname);
+    const send = (json: object): void => void res.end(JSON.stringify(json));
+    const { port } = server.address() as AddressInfo;
+    if (url.pathname === '/api/ping') return send({ app: 'maitre', pid: process.pid, proof: createHmac('sha256', TOKEN).update(`${port}:${url.searchParams.get('nonce')}`).digest('hex') });
+    if (url.pathname === '/api/hook') {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        const parsed = JSON.parse(body) as { prompt: string };
+        posted.push(parsed);
+        send({ kind: 'ok', prompt: parsed.prompt });
+      });
+      return;
+    }
+    send(opts.reply ?? { kind: 'wait' });
+  });
+  await new Promise<void>((ok) => server.listen(0, '127.0.0.1', ok));
+  const { port } = server.address() as AddressInfo;
+  try {
+    mkdirSync(roomDir('t1', { MAITRE_HOME: home }), { recursive: true });
+    writeFileSync(join(roomDir('t1', { MAITRE_HOME: home }), 'room.json'), JSON.stringify({ room: 't1', ...(opts.record ?? TERMINAL) }));
+    writeFileSync(join(home, 'lounge.json'), JSON.stringify({ port, token: TOKEN, pid: process.pid }), { mode: 0o600 });
+    if (opts.down) await new Promise((ok) => server.close(ok));
+    const child = spawn(process.execPath, [HOOK], { env: { PATH: process.env.PATH ?? '', MAITRE_ROOM: 't1', MAITRE_HOME: home, MAITRE_SESSION_HOOK_POST_MS: '5000', ...opts.env } });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (c) => (stdout += c));
+    child.stderr.on('data', (c) => (stderr += c));
+    child.stdin.end(JSON.stringify(opts.payload ?? ASK));
+    const status = await new Promise<number | null>((ok) => child.on('close', ok));
+    return { status, stdout, stderr, requests, posted, lines: readLines(eventsFile(home)) };
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+}
+
+const decided = (decision: object): object => ({ kind: 'decision', decision });
+
+test('a room that cannot type prints the allow, deny or answer the lounge decided', async () => {
+  const cases: [object, object, object][] = [
+    [ASK, { behavior: 'allow' }, { behavior: 'allow' }],
+    [ASK, { behavior: 'deny', message: 'no' }, { behavior: 'deny', message: 'no' }],
+    [QUESTION, { behavior: 'answer', label: 'prod' }, { behavior: 'allow', updatedInput: { ...QUESTION.tool_input, answers: { 'Env?': 'prod' } } }],
+  ];
+  for (const [payload, decision, out] of cases) {
+    const r = await askRoom({ payload, reply: decided(decision) });
+    assert.deepEqual([r.status, r.stderr], [0, '']);
+    assert.deepEqual(JSON.parse(r.stdout), printed(out));
+    assert.deepEqual(r.requests, ['/api/ping', '/api/hook', '/api/hook/decision']);
+    const prompt = r.lines[0]!.prompt_id!;
+    assert.match(prompt, /^[A-Za-z0-9_-]{16}$/);
+    assert.deepEqual(r.posted, [{ room: 't1', prompt }]);
+  }
+});
+
+test('a room that cannot type says nothing when the lounge is down, the wait ends or the prompt is gone', async () => {
+  for (const opts of [{ down: true }, { env: { MAITRE_SESSION_HOOK_WAIT_MS: '600' } }, { reply: { kind: 'gone' } }, { reply: decided({ behavior: 'answer', label: 'x' }) }]) {
+    const r = await askRoom(opts);
+    assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', ''], JSON.stringify(opts));
+    assert.equal(r.lines.length, 1, 'the line is written whatever happens');
+  }
+});
+
+test('a room whose backend can type, and every other event, never asks the lounge', async () => {
+  const herdr = { herdr: { session: 'maitre', workspaceId: 'w', paneId: 'p' } };
+  const tmux = { tmux: { socket: 'maitre', windowId: '@1', paneId: '%1' } };
+  const cases = [{ record: herdr }, { record: tmux }, { record: {} }, { record: { ...herdr, ...TERMINAL } }, { payload: { ...ASK, hook_event_name: 'PreToolUse' } }];
+  for (const opts of cases) {
+    const r = await askRoom(opts);
+    assert.deepEqual([r.status, r.stdout, r.stderr, r.requests], [0, '', '', []], JSON.stringify(opts));
+    assert.equal(r.lines[0]!.prompt_id, undefined);
   }
 });

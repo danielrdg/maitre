@@ -453,7 +453,7 @@ npm run promo -- --qa
 - `--merged N` adds a numbers card to the closing; `--issues-fixed N` adds the problems the verifier found and the rooms fixed, and `--days N` the period. Pass figures you can back up: without `--merged` there is no card.
 - `--smoke-line "text"` replaces the caption of the smoking terrace.
 - `--out file.mp4` changes where the video is written.
-- `--qa` checks the render and writes `qa-sheet.png` (one frame per second) and `qa-report.md` next to the video: duration (50 to 60 s), audio peak under -1 dBFS, no silence gaps and no jump over 6 dB between one second and the next, no black, frozen or flashing frames, every caption and panel inside a 6% margin and no text across the edge of one, no name tag cut, covered or overlapping another, and no figure with a tag cut by the edge of the frame. It fails with the list of what is wrong. It cannot judge how a frame looks, so open the sheet too.
+- `--qa` checks the render and writes `qa-sheet.png` (one frame per second) and `qa-report.md` next to the video: duration (50 to 60 s), audio peak under -1 dBFS, no silence gaps and no jump over 6 dB between one second and the next, no black, frozen or flashing frames, every caption and panel inside a 6% margin and no text across the edge of one, no name tag cut, covered or overlapping another, and no figure cut by the edge of the frame. It fails with the list of what is wrong. It cannot judge how a frame looks, so open the sheet too.
 
 All random sources are seeded, so two renders on one machine produce the same file.
 

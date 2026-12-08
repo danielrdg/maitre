@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   FPS, SIZE, SAFE, DEFAULT_SMOKE_LINE, parseFlags, numbersCard, timeline, beatTimes, layoutCaption, fadeAt,
   insideSafe, frameProblems, parseVolume, parseDetect, findFlashes, mediaProblems,
-  rmsJumps, DIGITS,
+  rmsJumps, DIGITS, figureBoxes,
 } from '../scripts/promo-video.mjs';
 import { MusicController, SONGS } from '../lounge/js/music.js';
 
@@ -75,13 +75,13 @@ test('without number flags there is no numbers card, and no digit anywhere in th
 });
 
 test('the numbers card shows only the numbers given', () => {
-  assert.deepEqual(numbersCard(parseFlags(['--merged', '39', '--days', '1'])), ['39 PRs verificados e mesclados pela esteira', 'em 1 dia']);
-  assert.deepEqual(numbersCard(parseFlags(['--merged=1'])), ['1 PR verificado e mesclado pela esteira']);
-  assert.deepEqual(numbersCard(parseFlags(['--merged', '2', '--days', '3'])), ['2 PRs verificados e mesclados pela esteira', 'em 3 dias']);
+  assert.deepEqual(numbersCard(parseFlags(['--merged', '39', '--days', '1'])), ['39 PRs verificados e mesclados pelo pass', 'em 1 dia']);
+  assert.deepEqual(numbersCard(parseFlags(['--merged=1'])), ['1 PR verificado e mesclado pelo pass']);
+  assert.deepEqual(numbersCard(parseFlags(['--merged', '2', '--days', '3'])), ['2 PRs verificados e mesclados pelo pass', 'em 3 dias']);
   assert.deepEqual(numbersCard(parseFlags(['--merged', '50', '--issues-fixed', '7'])),
-    ['50 PRs verificados e mesclados pela esteira', '7 corrigidos depois do verificador apontar problemas']);
+    ['50 PRs verificados e mesclados pelo pass', '7 corrigidos após o verificador apontar problemas']);
   assert.deepEqual(numbersCard(parseFlags(['--merged', '3', '--issues-fixed', '1', '--days', '2'])),
-    ['3 PRs verificados e mesclados pela esteira', '1 corrigido depois do verificador apontar problemas', 'em 2 dias']);
+    ['3 PRs verificados e mesclados pelo pass', '1 corrigido após o verificador apontar problemas', 'em 2 dias']);
 });
 
 test('--qa is a switch, off by default', () => {
@@ -179,7 +179,18 @@ test('a second more than 6 dB away from the one before is a jump, the fades at t
   assert.equal(rmsJumps([-22, -22, -22, -Infinity, -22, -22, -22]).length, 2);
 });
 
-test('a tagged figure is wholly inside the frame or wholly out of it', () => {
+test('every figure drawn is checked against the edges, with a tag or without one', () => {
+  const smoker = { id: 'pausa' }, waiter = { kind: 'waiter' }, pix = { label: 'pix' };
+  const hit = (kind, ref, x) => ({ kind, ref, x, y: 10, w: 18, h: 34 });
+  const boxes = figureBoxes([hit('agent', smoker, 100), hit('npc', waiter, 215), hit('agent', pix, 20), { kind: 'level', x: 0, y: 0, w: 9, h: 9 }],
+    { s: 5, ox: -10, oy: 0 }, new Map([[pix, { x: 40, y: 0, w: 60, h: 30 }]]));
+  assert.deepEqual(boxes.map(b => b.text), ['pausa', 'waiter', 'pix']);
+  assert.deepEqual(boxes[1], { kind: 'figure', text: 'waiter', x: 1065, y: 50, w: 90, h: 170 });
+  assert.deepEqual(boxes[2], { kind: 'figure', text: 'pix', x: 40, y: 0, w: 140, h: 220 });
+  assert.match(frameProblems(boxes).join(), /figure "waiter" is cut by the frame edge/);
+});
+
+test('a figure is wholly inside the frame or wholly out of it', () => {
   const figure = x => ({ kind: 'figure', text: 'pix', x, y: 500, w: 100, h: 200 });
   for (const x of [0, 500, 980, -100, 1080]) assert.deepEqual(frameProblems([figure(x)]), [], `${x}`);
   for (const x of [-1, 981, 1079]) assert.match(frameProblems([figure(x)]).join(), /cut by the frame edge/, `${x}`);

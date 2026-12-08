@@ -164,7 +164,7 @@ test('maitre index --root refuses a root that does not exist, saving nothing', (
   });
 });
 
-test('config keeps a valid lang through a load and save, and drops an unknown one', () => {
+test('config keeps a lang through a load and save, an unknown one too', () => {
   withTmp((dir) => {
     const env = { MAITRE_HOME: join(dir, 'home') };
     saveConfig({ roots: ['/x'], projects: {}, lang: 'pt-BR' }, env);
@@ -173,7 +173,7 @@ test('config keeps a valid lang through a load and save, and drops an unknown on
     saveConfig({ ...cfg, roots: ['/x', '/y'] }, env);
     assert.equal(loadConfig(env).lang, 'pt-BR');
     writeFileSync(join(dir, 'home', 'config.json'), JSON.stringify({ roots: [], projects: {}, lang: 'fr' }));
-    assert.deepEqual(loadConfig(env), { roots: [], projects: {} });
+    assert.deepEqual(loadConfig(env), { roots: [], projects: {}, lang: 'fr' });
   });
 });
 

@@ -4,7 +4,8 @@ import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadConfig, type UiLang } from './config.js';
+import { asUiLang, loadConfig, type UiLang } from './config.js';
+import { warnOnce } from './floors.js';
 import { cleanEnv } from './env.js';
 import { liveLounge, probeLounge, type LoungeInfo } from './lounge-file.js';
 import { maitreHome } from './paths.js';
@@ -165,15 +166,18 @@ export async function ticketUrl(info: LoungeInfo, path: '/' | '/prompt.html', la
 }
 
 export function uiLang(env: NodeJS.ProcessEnv = process.env): UiLang {
-  let configured: UiLang | undefined;
+  let configured: unknown;
   try {
     configured = loadConfig(env).lang;
   } catch {
     configured = undefined;
   }
-  if (configured !== undefined) return configured;
+  const lang = asUiLang(configured);
+  if (lang !== undefined) return lang;
   const locale = env.LC_ALL || env.LC_MESSAGES || env.LANG || '';
-  return /^pt([_.@-]|$)/i.test(locale) ? 'pt-BR' : 'en';
+  const fallback = /^pt([_.@-]|$)/i.test(locale) ? 'pt-BR' : 'en';
+  if (configured !== undefined) warnOnce(`config: lang must be en or pt-BR; using ${fallback}`);
+  return fallback;
 }
 
 export function unitFile(env: NodeJS.ProcessEnv): string {

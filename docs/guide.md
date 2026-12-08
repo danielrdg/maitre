@@ -50,7 +50,7 @@ maitre status <working|waiting|blocked> "<text>" [--option <o>]...
   --demo        Run the lounge with simulated agents
   --port <n>    Preferred port (default 8737; falls back to the next free one)
   --no-open     Do not open a browser window
-  --lang <l>    Interface language: en or pt-BR (default en)
+  --lang <l>    Interface language: en or pt-BR (default: config lang, else your locale)
 ```
 
 Want `maitre` on your `PATH`? Run `npm link` once from the clone.
@@ -454,7 +454,7 @@ The interface stays out of the way. The stage fills the window; one corner holds
 | `routing.models` | none | `routing.models` in `$MAITRE_HOME/config.json`: a model (`haiku`, `sonnet` or `opus`) per task type, on top of the routing table. See [Which model](#your-first-reception-works-today). | **today** |
 | `routing.learn` | `false` | `routing.learn` in `$MAITRE_HOME/config.json`: `true` makes `maitre stats` suggest routing-table changes from the outcome record. It only prints; you apply it. See [Which model](#your-first-reception-works-today). | **today** |
 | Project roots | none | `roots` in `$MAITRE_HOME/config.json`: folders `maitre index` scans for repos. `./setup` asks for them. | **today** |
-| Window language | your `LANG` | `lang` in `$MAITRE_HOME/config.json`: `en` or `pt-BR`, for the windows `maitre open`, `maitre prompt` and `maitre` open. | **today** |
+| Window language | your `LANG` | `lang` in `$MAITRE_HOME/config.json`: `en` or `pt-BR`, for the windows `maitre open`, `maitre prompt` and `maitre` open, and for `maitre lounge` and its URL. `pt`, `pt_BR` and `pt-br` also mean `pt-BR`. | **today** |
 | Base branch | the remote's `HEAD` | Per project, e.g. `"projects": { "backend": { "base": "dev" } }`. Worktrees branch from it. | **today** |
 | Branch prefix | `maitre/` | Per project, `"branchPrefix"`, to match each repo's convention. | **today** |
 | `capacity` | `6` | The doorman's cap on active rooms, a whole number of at least 1. Rooms on the couch or with an open PR don't count. | **today** |

@@ -51,7 +51,8 @@ export interface LoungeArgs {
   demo: boolean;
   port: number;
   open: boolean;
-  lang: 'en' | 'pt-BR';
+  // Unset without --lang: the config, else the locale, decides.
+  lang?: 'en' | 'pt-BR';
 }
 
 export type CliArgs =
@@ -278,7 +279,7 @@ export function parseArgs(argv: string[]): CliArgs {
     return argv.length === 2 && argv[1] === '--dry-run' ? { cmd: 'janitor', dryRun: true } : usage(JANITOR_USAGE);
   }
   if (!LOUNGE_WORDS.includes(argv[0])) return usage(`unknown command: ${safeLine(argv[0])}\n\n${HELP}`);
-  const out: LoungeArgs = { cmd: 'help', demo: false, port: 8737, open: true, lang: 'en' };
+  const out: LoungeArgs = { cmd: 'help', demo: false, port: 8737, open: true };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === 'lounge') out.cmd = 'lounge';
@@ -412,7 +413,7 @@ Options:
   --demo        Run the lounge with simulated agents
   --port <n>    Preferred port (default 8737; falls back to the next free one)
   --no-open     Do not open a browser window
-  --lang <l>    Interface language: en or pt-BR (default en)
+  --lang <l>    Interface language: en or pt-BR (default: config lang, else your locale)
 `;
 
 // The verifier's text is agent text: one safe line each.
@@ -873,7 +874,8 @@ export async function main(argv: string[]): Promise<void> {
   } else {
     let query = '';
     if (args.demo) query += '&demo=1';
-    if (args.lang !== 'en') query += `&lang=${args.lang}`;
+    const lang = args.lang ?? uiLang(process.env);
+    if (lang !== 'en') query += `&lang=${lang}`;
     console.log(`maitre lounge: ${server.url}${query}`);
     // The window gets a one-time ticket: the key URL above is for this terminal only.
     if (args.open && !(await openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${query}`))) {
@@ -892,7 +894,7 @@ export async function main(argv: string[]): Promise<void> {
     notes = blockNotifier(process.env, {
       ...(sessions !== undefined ? { answerSession: (session: string, body: Record<string, unknown>) => answerSession(sessions, board, session, body) } : {}),
       open: (denv) => {
-        const lang = uiLang(process.env);
+        const lang = args.lang ?? uiLang(process.env);
         openWindow('lounge', `http://127.0.0.1:${server.port}/?ticket=${tickets.issue()}${lang === 'en' ? '' : `&lang=${lang}`}`, denv).catch((err: Error) => warnOnce(`lounge window: ${err.message}`));
       },
     });

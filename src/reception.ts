@@ -37,7 +37,7 @@ const MAITRE_BIN = join(BIN_DIR, 'maitre');
 const PROMPT_FILE = join(ROOT, 'reception', 'PROMPT.md');
 const DEFAULT_MODEL = 'sonnet';
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,63}$/;
-const LOUNGE_URL = /^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]{1,5}\/\?key=[0-9a-f]{64}$/;
+const LOUNGE_URL = /^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]{1,5}\/\?key=[0-9a-f]{64}(?:&lang=pt-BR)?$/;
 const LOUNGE_WAIT_MS = 10_000;
 const POLL_MS = 100;
 export const SERVICE_NOTE = 'lounge: run maitre open or use the maître icon';
@@ -284,7 +284,7 @@ export async function startMaitre(
     save();
   } else {
     await closeLabeledTabs(LOUNGE_LABEL, workspaces);
-    const tab = await openTab({ cwd: home, label: LOUNGE_LABEL, env: tabEnv, command: [MAITRE_BIN, 'lounge', '--no-open'] });
+    const tab = await openTab({ cwd: home, label: LOUNGE_LABEL, env: tabEnv, command: [MAITRE_BIN, 'lounge', '--no-open', '--lang', uiLang(env)] });
     tabs.lounge = tab;
     save();
     result.created.push('lounge');

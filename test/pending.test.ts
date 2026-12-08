@@ -1,5 +1,6 @@
 import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
+import { findBinary } from '../src/open-app.js';
 import { linkBinary, writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -29,6 +30,16 @@ const GIT_ENV = {
 const GIT_HOME = mkdtempSync(join(tmpdir(), 'maitre-pending-home-'));
 const CLEAN_GIT = { PATH: process.env.PATH, HOME: GIT_HOME, XDG_CONFIG_HOME: join(GIT_HOME, '.config'), GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', ...GIT_ENV };
 process.on('exit', () => rmSync(GIT_HOME, { recursive: true, force: true }));
+
+// A git that notes its arguments, one line a call, and then is git. Node, not sh: it also runs on Windows.
+function loggingGit(path: string, real: string, log: string): void {
+  writeExe(path, `#!${process.execPath}
+const args = process.argv.slice(2);
+require('fs').appendFileSync(${JSON.stringify(log)}, args.join(' ') + '\\n');
+const r = require('child_process').spawnSync(${JSON.stringify(real)}, args, { stdio: 'inherit' });
+process.exit(r.status ?? 1);
+`);
+}
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8', env: CLEAN_GIT, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -577,10 +588,10 @@ test('an empty branch is no branch, even on a detached HEAD', async () => {
 
 test('the fetch of a PR head runs without gc or maintenance', async () => {
   await withRoom(async ({ root, rec, env, commit, github, prs }) => {
-    const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).trim();
+    const real = findBinary('git', process.env)!;
     const log = join(root, 'git.log');
     rmSync(join(root, 'bin', 'git'), { force: true });
-    writeExe(join(root, 'bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`);
+    loggingGit(join(root, 'bin', 'git'), real, log);
     commit('a.txt');
     github();
     prs([{ state: 'MERGED', headRefOid: 'a'.repeat(40), url: 'https://github.com/example/repo/pull/7' }]);
@@ -676,10 +687,10 @@ test('origin only: gh is asked for origin\'s repository alone', async () => {
 // Round 2: the unpushed count's fetch (R32).
 
 function logGit(root: string): () => string[] {
-  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).trim();
+  const real = findBinary('git', process.env)!;
   const log = join(root, 'git.log');
   rmSync(join(root, 'bin', 'git'), { force: true });
-  writeExe(join(root, 'bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`);
+  loggingGit(join(root, 'bin', 'git'), real, log);
   return () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => / fetch /.test(` ${l} `) || l.startsWith('fetch')) : []);
 }
 

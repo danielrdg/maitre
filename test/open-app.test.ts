@@ -60,6 +60,21 @@ const chromeArgs = (home: string, url: string) => [
   `--app=${url}`,
 ];
 
+// First in the file: each warning prints once per process, and on Windows the tests below print it too.
+test('notifyDesktop on Windows, or macOS without osascript, only notes it once', (t) => {
+  const { fb, env } = sandbox();
+  fb.add('notify-send');
+  const lines: string[] = [];
+  t.mock.method(console, 'error', (l: string) => void lines.push(l));
+  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'win32');
+  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'darwin');
+  assert.deepEqual(lines, [
+    'maitre: warning: no desktop notifications on Windows; watch the lounge (maitre open) for rooms that need you',
+    'maitre: warning: osascript did not show a notification; watch the lounge (maitre open) for rooms that need you',
+  ]);
+  assert.deepEqual(fb.calls('notify-send'), []);
+});
+
 test('openWindow is false without a display and starts nothing', async () => {
   const { fb, env } = sandbox();
   fb.add('google-chrome');
@@ -484,19 +499,5 @@ test('notifyDesktop on macOS runs osascript with the text escaped', async () => 
   fb.add('notify-send');
   notifyDesktop('say "hi" \\ bye\nnow', env, 'darwin');
   assert.deepEqual(await fb.waitCalls('osascript'), [['-e', 'display notification "say \\"hi\\" \\\\ bye now" with title "maître"']]);
-  assert.deepEqual(fb.calls('notify-send'), []);
-});
-
-test('notifyDesktop on Windows, or macOS without osascript, only notes it once', (t) => {
-  const { fb, env } = sandbox();
-  fb.add('notify-send');
-  const lines: string[] = [];
-  t.mock.method(console, 'error', (l: string) => void lines.push(l));
-  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'win32');
-  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'darwin');
-  assert.deepEqual(lines, [
-    'maitre: warning: no desktop notifications on Windows; watch the lounge (maitre open) for rooms that need you',
-    'maitre: warning: osascript did not show a notification; watch the lounge (maitre open) for rooms that need you',
-  ]);
   assert.deepEqual(fb.calls('notify-send'), []);
 });

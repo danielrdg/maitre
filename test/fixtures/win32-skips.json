@@ -94,11 +94,6 @@
    "maitre: the window it opens for the lounge it started carries a ticket, never the key"
   ]
  },
- "the warning prints once per process, and an earlier test on Windows already printed it": {
-  "open-app.test": [
-   "notifyDesktop on Windows, or macOS without osascript, only notes it once"
-  ]
- },
  "the test writes its commands and leftovers for sh": {
   "reception.test": [
    "buildReceptionCommand is exactly the reception call, with markers stripped and maître first on PATH"

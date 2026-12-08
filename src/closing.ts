@@ -75,7 +75,9 @@ let ownStart: string | undefined;
 export function processStart(pid: number, sys: Sys = SYS): string | undefined {
   if (sys.platform === 'darwin' || sys.platform === 'win32') {
     if (pid !== process.pid || sys !== SYS) return procInfo(pid, sys)?.start;
-    return (ownStart ??= procInfo(pid, sys)?.start);
+    // A failed read is kept too (''): each retry could block for the command's whole timeout.
+    ownStart ??= procInfo(pid, sys)?.start ?? '';
+    return ownStart || undefined;
   }
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');

@@ -29,9 +29,11 @@ export interface Proc {
   start: string;
 }
 
+// Windows' own modules only: with a sparse environment (no module cache) PowerShell's search for
+// Get-CimInstance across every installed module took longer than the 10 s given to it.
 const cim = (filter: string): [string, string[]] => [
   'powershell.exe',
-  ['-NoProfile', '-NonInteractive', '-Command', `Get-CimInstance Win32_Process${filter} | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 })" }`],
+  ['-NoProfile', '-NonInteractive', '-Command', `$env:PSModulePath = "$PSHOME\\Modules"; Get-CimInstance Win32_Process${filter} | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(if ($_.CreationDate) { $_.CreationDate.ToFileTimeUtc() } else { 0 })" }`],
 ];
 
 export const tableCommand = (platform: NodeJS.Platform): [string, string[]] => (platform === 'win32' ? cim('') : ['/bin/ps', ['-ax', '-o', 'pid=,ppid=,stat=,lstart=']]);

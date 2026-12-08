@@ -34,7 +34,7 @@ const linuxOnly = (actions: Action[]): void => {
   assert.ok(!runs(actions).some((r) => /^(systemctl|gsettings) /.test(r)), runs(actions).join('; '));
 };
 
-test('darwin: setup writes a LaunchAgent and loads it with launchctl bootstrap', () => {
+test('darwin: setup writes a LaunchAgent and loads it with launchctl bootstrap', { skip: process.platform === 'win32' && "a macOS plan made on Windows gets Windows' paths" }, () => {
   const path = serviceFile(ENV, 'darwin');
   assert.equal(path, join('/h', 'Library', 'LaunchAgents', `${LAUNCH_LABEL}.plist`));
   const actions = planSetup(OPTS, { ...ENV, PATH: '/a&b:/usr/bin' }, probe('darwin'));
@@ -42,7 +42,7 @@ test('darwin: setup writes a LaunchAgent and loads it with launchctl bootstrap',
   const plist = written(actions, path);
   assert.ok(plist.split('\n').includes(MARKER));
   for (const part of [
-    `<key>ProgramArguments</key><array><string>${resolve('/h/.maitre', 'bin', 'maitre')}</string><string>serve</string></array>`,
+    '<key>ProgramArguments</key><array><string>/h/.maitre/bin/maitre</string><string>serve</string></array>',
     '<key>RunAtLoad</key><true/>',
     '<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>',
     '<key>AbandonProcessGroup</key><true/>',

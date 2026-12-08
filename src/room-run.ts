@@ -55,7 +55,8 @@ export function buildRoomCommand(name: string, extra: string[], env: NodeJS.Proc
   const args = ['--settings', settings, '--append-system-prompt', ROOM_PROMPT, '--agents', ROOM_AGENTS];
   if (!extra.some((a) => a === '--permission-mode' || a.startsWith('--permission-mode='))) args.push('--permission-mode', 'auto');
   args.push(...extra);
-  if (brief !== undefined) args.push(brief);
+  // A leading dash would be read as an option.
+  if (brief !== undefined) args.push(...(brief.startsWith('-') ? ['--', brief] : [brief]));
   return { cmd: 'claude', args, env: out };
 }
 

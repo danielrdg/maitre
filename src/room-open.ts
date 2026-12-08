@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { chmodSync, closeSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isClosing, ownsClosing } from './closing.js';
@@ -528,10 +528,9 @@ export async function deliverToRoom(room: string, text: string, env: NodeJS.Proc
 }
 
 async function deliverHeld(slug: string, text: string, env: NodeJS.ProcessEnv, opts: DeliverOpts): Promise<Delivered> {
-  const raw: unknown = readRoom(slug, env);
-  if (raw === undefined) throw noRoom(slug);
-  if (typeof raw !== 'object' || raw === null || !isRecord(raw as RoomRecord)) throw new Error(`room ${slug}: its record (room.json) is not valid`);
-  const rec = raw as RoomRecord;
+  const rec = readRoom(slug, env);
+  if (rec === undefined && !existsSync(join(roomDir(slug, env), 'room.json'))) throw noRoom(slug);
+  if (rec === undefined || !isRecord(rec)) throw new Error(`room ${slug}: its record (room.json) is not valid`);
   const closing = () => {
     if (opts.closing !== undefined ? !ownsClosing(slug, opts.closing, env) : isClosing(slug, env)) throw new Error(`${slug} is closing`);
   };

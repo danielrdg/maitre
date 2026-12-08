@@ -157,3 +157,34 @@ test('fetch to an unreachable remote falls back fast with a warning', () => {
     assert.match(wt.warnings.join('\n'), /fetch/);
   });
 });
+
+test('an empty directory at the path is used, not refused', () => {
+  setup(({ project, env }) => {
+    const dir = join(env.MAITRE_HOME!, 'worktrees', 'proj', 'alpha');
+    mkdirSync(dir, { recursive: true });
+    const wt = createWorktree(project, 'alpha', env);
+    assert.equal(git(wt.dir, 'rev-parse', '--abbrev-ref', 'HEAD'), 'maitre/alpha');
+  });
+});
+
+test('a file at the path is still refused', () => {
+  setup(({ project, env }) => {
+    const parent = join(env.MAITRE_HOME!, 'worktrees', 'proj');
+    mkdirSync(parent, { recursive: true });
+    writeFileSync(join(parent, 'alpha'), 'x');
+    assert.throws(() => createWorktree(project, 'alpha', env), /worktree path in use/);
+  });
+});
+
+test('a folder deleted by hand fails naming git worktree prune, which is not run', () => {
+  setup(({ project, env }) => {
+    const wt = createWorktree(project, 'alpha', env);
+    for (const recreate of [false, true]) {
+      rmSync(wt.dir, { recursive: true, force: true });
+      if (recreate) mkdirSync(wt.dir);
+      assert.throws(() => createWorktree(project, 'alpha', env), /git worktree prune/);
+    }
+    assert.match(git(project.path, 'worktree', 'list'), /maitre\/alpha/);
+    assert.match(git(project.path, 'branch', '--list', 'maitre/alpha'), /maitre\/alpha/);
+  });
+});

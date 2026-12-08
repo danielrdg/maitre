@@ -22,10 +22,12 @@ try {
     writeFileSync(join(dir, 'session-started'), String(input.session_id ?? ''), { mode: 0o600 });
   } else if (typeof raw === 'string' && raw.trim() !== '' && !SYNTHETIC.test(raw)) {
     const text = unwrapPasted(raw);
-    const id = storeRequest(home, text);
-    process.stdout.write(
-      JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: `This message is request ${id}.` } }),
-    );
+    if (text.trim() !== '') {
+      const id = storeRequest(home, text);
+      process.stdout.write(
+        JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: `This message is request ${id}.` } }),
+      );
+    }
   }
 } catch {
   // Never block the user's message.

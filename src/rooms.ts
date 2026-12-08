@@ -2,7 +2,7 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJson, writeJsonAtomic } from './config.js';
 import { withFileLock } from './file-lock.js';
-import { maitreHome, roomDir } from './paths.js';
+import { roomDir, roomsRoot } from './paths.js';
 import type { PrState } from './pr-state.js';
 
 export interface Tally {
@@ -66,8 +66,12 @@ function roomFile(room: string, env: NodeJS.ProcessEnv): string {
   return join(roomDir(room, env), 'room.json');
 }
 
+// Only the room name is required: readers already check the other fields they use.
+const asRecord = (v: unknown): RoomRecord | undefined =>
+  typeof v === 'object' && v !== null && !Array.isArray(v) && typeof (v as RoomRecord).room === 'string' ? (v as RoomRecord) : undefined;
+
 export function readRoom(room: string, env: NodeJS.ProcessEnv = process.env): RoomRecord | undefined {
-  return readJson(roomFile(room, env)) as RoomRecord | undefined;
+  return asRecord(readJson(roomFile(room, env)));
 }
 
 // Every write of a record happens under its short lock, so a patch (a read, then a write) never drops a
@@ -79,7 +83,7 @@ export function writeRoom(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env)
 }
 
 export function listRooms(env: NodeJS.ProcessEnv = process.env): RoomRecord[] {
-  const root = join(maitreHome(env), 'state', 'rooms');
+  const root = roomsRoot(env);
   let names: string[];
   try {
     names = readdirSync(root);

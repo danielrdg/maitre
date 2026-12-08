@@ -416,3 +416,14 @@ test('a run given no --run names itself, so its exit line is told apart from ano
     sb.cleanup();
   }
 });
+
+test('buildRoomCommand puts -- before a brief that starts with a dash, and only then', () => {
+  const home = tmp('build');
+  try {
+    const env = { MAITRE_HOME: home };
+    assert.deepEqual(buildRoomCommand('x', [], env, '- do this').args.slice(-2), ['--', '- do this']);
+    assert.equal(buildRoomCommand('x', [], env, 'do - this').args.includes('--'), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

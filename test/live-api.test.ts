@@ -1889,3 +1889,23 @@ test('LiveRooms: each floor lists the sessions that opened its rooms still open,
   ]);
   assert.equal(told.length > 0, true, 'a count that changed is told');
 });
+
+test('LiveRooms: a very long project or branch is clipped, on the room, its guest, the queue and the floor', () => {
+  const home = tmp('maitre-live-reg-');
+  const env = { MAITRE_HOME: home };
+  const long = 'p'.repeat(5000);
+  writeRoomRecord({ ...REC, project: long, branch: long, openedBy: { session: '11111111-1111-1111-1111-111111111111' } }, env);
+  writeQueue([queued('waits', 1, long)], env);
+  const rooms = new LiveRooms(env, { now: () => 1 });
+  rooms.apply(START('r1'));
+  rooms.apply({ ...START('r1'), ts: 2, session: 'guest-session', event: 'UserPromptSubmit', outside: true });
+  const snap = rooms.snapshot();
+  assert.deepEqual(snap.map((r) => r.room).sort(), ['r1', 'r1~guest-se', 'waits']);
+  for (const r of snap) {
+    assert.equal(r.project?.length, 100, r.room);
+    if (r.room !== 'waits') assert.equal(r.branch?.length, 100, r.room);
+  }
+  const floors = rooms.floors();
+  assert.equal(floors.find((f) => f.project === snap[0]!.project)?.openers?.length, 1);
+  assert.ok(floors.every((f) => f.project.length <= 100));
+});

@@ -1,5 +1,5 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { maitreHome, roomSlug } from './paths.js';
 import type { Project } from './projects.js';
@@ -53,6 +53,18 @@ function isWorktreeOnBranch(project: Project, dir: string, branch: string): bool
   }
 }
 
+const isEmptyDir = (path: string): boolean => lstatSync(path).isDirectory() && readdirSync(path).length === 0;
+
+// A worktree git still lists, for this folder or branch, whose folder lost its checkout (deleted by hand).
+function staleRegistration(project: Project, dir: string, branch: string): string | undefined {
+  for (const block of git(project.path, ['worktree', 'list', '--porcelain']).split('\n\n')) {
+    const lines = block.split('\n');
+    const path = lines[0]!.slice('worktree '.length);
+    if ((path === dir || lines.includes(`branch refs/heads/${branch}`)) && !existsSync(join(path, '.git'))) return path;
+  }
+  return undefined;
+}
+
 export function createWorktree(
   project: Project,
   room: string,
@@ -64,7 +76,11 @@ export function createWorktree(
 
   if (existsSync(dir)) {
     if (isWorktreeOnBranch(project, dir, branch)) return { dir, branch, warnings: [`reopened existing worktree on ${branch}`] };
-    throw new Error(`worktree path in use: ${dir}`);
+    if (!isEmptyDir(dir)) throw new Error(`worktree path in use: ${dir}`);
+  }
+  const stale = staleRegistration(project, dir, branch);
+  if (stale !== undefined) {
+    throw new Error(`git still registers a worktree at ${stale}, but its folder is gone: run \`git worktree prune\` in ${project.path}, then try again`);
   }
 
   const warnings: string[] = [];

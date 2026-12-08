@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isIdle, isQuiet, roomActivity, type RoomActivity } from './activity.js';
 import { closerAlive, leftMinutes, noteClosing, ownsClosing, readClosing, releaseClosing, takeClosing, type ClosingMarker } from './closing.js';
@@ -10,7 +10,7 @@ import { warnOnce } from './floors.js';
 import { ensureServer, herdrSession, listWorkspaces, type Workspaces } from './herdr.js';
 import { writeMinutes } from './minutes.js';
 import { appendOutcomeLine, buildCloseLine, countBlocks, finalClose, type CloseFacts, type CloseHow } from './outcomes.js';
-import { maitreHome, roomSlug } from './paths.js';
+import { maitreHome, roomDir, roomSlug, roomsRoot } from './paths.js';
 import { checkPending } from './pending.js';
 import { roomPr, type PrState } from './pr-state.js';
 import { isOpening, removeQueued } from './queue.js';
@@ -573,10 +573,52 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
   return out('skip', ['not idle', ...notes]);
 }
 
+export const PRUNE_EVENTS_AFTER_MS = 30 * 24 * 3_600_000;
+
+// Removes events.jsonl of rooms closed for good longer than that ago; the rest of the room's folder stays.
+// A closedAt alone is not a close: a dead room that is still open has one. A room folder or log that is a
+// symlink is left alone. Returns the rooms pruned. Never throws.
+export function pruneClosedRooms(env: NodeJS.ProcessEnv = process.env, now: number = Date.now()): string[] {
+  let names: string[];
+  try {
+    names = readdirSync(roomsRoot(env));
+  } catch {
+    return [];
+  }
+  const old = (name: string): boolean => {
+    const rec = readRoom(name, env);
+    if (rec?.room !== name || (rec.closedBy !== 'janitor' && rec.closedBy !== 'user')) return false;
+    return Number.isFinite(rec.closedFinalAt) && now - rec.closedFinalAt! > PRUNE_EVENTS_AFTER_MS;
+  };
+  const pruned: string[] = [];
+  for (const name of names) {
+    try {
+      if (roomSlug(name) !== name) continue;
+      const dir = roomDir(name, env);
+      const file = join(dir, 'events.jsonl');
+      if (!lstatSync(dir).isDirectory() || !lstatSync(file, { throwIfNoEntry: false })?.isFile() || !old(name)) continue;
+      // As a close does: the marker keeps openers off, and the record is read again under it.
+      const held = takeClosing(name, env);
+      if (held === 'busy') continue;
+      try {
+        if (isOpening(name, env) || !old(name)) continue;
+        unlinkSync(file);
+        pruned.push(name);
+      } finally {
+        releaseClosing(name, held.token, env);
+      }
+    } catch (err) {
+      warnOnce(`could not prune the events of ${name}: ${message(err)}`);
+    }
+  }
+  return pruned;
+}
+
 // stopped: the lounge is stopping; no room is decided after it says so.
 type TickDeps = { now?: () => number; dryRun?: boolean; close?: CloseDeps; park?: ParkDeps; logMaxBytes?: number; stopped?: () => boolean };
 
-// One pass over every registered room that is not closed (`closedBy` unset). Never throws.
+// One pass over every registered room that is not closed (`closedBy` unset), after pruning old closed rooms'
+// events. Never throws.
 export function janitorTick(env: NodeJS.ProcessEnv = process.env, deps: TickDeps = {}): Promise<JanitorDecision[]> {
   return tick(env, deps, {});
 }
@@ -590,6 +632,7 @@ export const forTests = {
 async function tick(env: NodeJS.ProcessEnv, deps: TickDeps, hooks: Hooks): Promise<JanitorDecision[]> {
   const dryRun = deps.dryRun === true;
   const clock = deps.now ?? Date.now;
+  if (!dryRun) pruneClosedRooms(env, clock());
   const recs = listRooms(env).filter((r) => isRecord(r) && r.closedBy === undefined);
   if (recs.length === 0) return [];
   let herdrError: string | undefined;

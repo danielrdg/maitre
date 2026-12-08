@@ -1,15 +1,15 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { roomActivity } from '../src/activity.js';
 import { closingFile, isClosing, processStart, releaseClosing, takeClosing } from '../src/closing.js';
-import { closeRoom, closeWithMinutes, forTests, janitorLog, janitorTick } from '../src/janitor.js';
+import { closeRoom, closeWithMinutes, forTests, janitorLog, janitorTick, pruneClosedRooms, PRUNE_EVENTS_AFTER_MS } from '../src/janitor.js';
 import { writeMinutes } from '../src/minutes.js';
 import { outcomesFile } from '../src/outcomes.js';
-import { roomDir } from '../src/paths.js';
+import { roomDir, roomsRoot } from '../src/paths.js';
 import { writePr, type PrState } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
 import { checkInput, closeRoomTab, openRoom, deliverToRoom } from '../src/room-open.js';
@@ -1711,4 +1711,54 @@ test('an outcome that cannot be written never stops the close', async () => {
   assert.equal(readRoom('a')!.closedBy, 'user');
   assert.deepEqual(readRoom('a')!.follow, { lastState: null });
   assert.deepEqual(sb.state().workspaces, {});
+});
+
+// A registered room with one event line, closed `ago` before now, or with no close fields of its own.
+function logged(room: string, closed: Partial<RoomRecord>): void {
+  mkdirSync(roomDir(room), { recursive: true });
+  writeRoom({ room, kind: 'scratch', dir: join(sb.home, 'scratch', room), model: 'sonnet', taskType: 'change', createdAt: 1, ...closed });
+  event(room, 'Stop');
+}
+const closedAgo = (ms: number): Partial<RoomRecord> => ({ closedAt: Date.now() - ms, closedFinalAt: Date.now() - ms, closedBy: 'user' });
+
+test('only the events of a room closed for good more than 30 days ago are pruned', async () => {
+  const long = PRUNE_EVENTS_AFTER_MS + HOURS;
+  logged('old', closedAgo(long));
+  logged('recent', closedAgo(PRUNE_EVENTS_AFTER_MS - HOURS));
+  logged('open', {});
+  logged('dead', { closedAt: Date.now() - long });
+  logged('untimed', { closedAt: Date.now() - long, closedBy: 'janitor' });
+
+  assert.deepEqual(pruneClosedRooms(), ['old']);
+
+  assert.equal(existsSync(eventsFile('old')), false);
+  assert.equal(readRoom('old')!.closedBy, 'user');
+  assert.equal(existsSync(closingFile('old')), false);
+  for (const room of ['recent', 'open', 'dead', 'untimed']) assert.ok(existsSync(eventsFile(room)), room);
+});
+
+test('a janitor tick with no open room prunes, a dry run does not', async () => {
+  logged('old', closedAgo(PRUNE_EVENTS_AFTER_MS + HOURS));
+  await janitorTick(process.env, { dryRun: true });
+  assert.ok(existsSync(eventsFile('old')));
+  await janitorTick();
+  assert.equal(existsSync(eventsFile('old')), false);
+});
+
+test('pruning never follows a symlinked room folder or log', () => {
+  const long = closedAgo(PRUNE_EVENTS_AFTER_MS + HOURS);
+  const outside = join(sb.dir, 'outside');
+  mkdirSync(outside);
+  writeFileSync(join(outside, 'events.jsonl'), 'keep\n');
+  writeFileSync(join(outside, 'room.json'), JSON.stringify({ room: 'linked-dir', ...long }));
+  mkdirSync(roomsRoot(), { recursive: true });
+  symlinkSync(outside, join(roomsRoot(), 'linked-dir'));
+  logged('linked-log', long);
+  rmSync(eventsFile('linked-log'));
+  symlinkSync(join(outside, 'events.jsonl'), eventsFile('linked-log'));
+
+  assert.deepEqual(pruneClosedRooms(), []);
+
+  assert.equal(readFileSync(join(outside, 'events.jsonl'), 'utf8'), 'keep\n');
+  assert.ok(existsSync(eventsFile('linked-log')));
 });

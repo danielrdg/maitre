@@ -11,7 +11,7 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-d9a441?style=flat-square&labelColor=3a130f" /></a>
   <a href="package.json"><img alt="Node 20 or newer" src="https://img.shields.io/badge/node-%E2%89%A5%2020-5fd39a?style=flat-square&labelColor=3a130f" /></a>
-  <img alt="Platform: Linux" src="https://img.shields.io/badge/platform-Linux-5b9cf5?style=flat-square&labelColor=3a130f" />
+  <img alt="Platforms: Linux, macOS and Windows" src="https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-5b9cf5?style=flat-square&labelColor=3a130f" />
   <a href="#status"><img alt="Status: early" src="https://img.shields.io/badge/status-early-ff5fa2?style=flat-square&labelColor=3a130f" /></a>
 </p>
 
@@ -21,7 +21,7 @@
 </p>
 
 > [!NOTE]
-> **maître is early.** It runs on Linux, with Claude Code, and its rooms live in [herdr](https://herdr.dev), the terminal multiplexer maître runs on. See [Status](#status).
+> **maître is early.** It works with Claude Code, and its rooms live in [herdr](https://herdr.dev), the terminal multiplexer maître runs on. It is developed on Linux. Support for macOS (Apple silicon) and Windows (x86_64) is new and partial, checked in CI and by unit tests, not yet on a real Mac or Windows desktop. See [Status](#status).
 
 ## Try the demo
 
@@ -32,8 +32,12 @@ The demo lounge runs on simulated agents. It needs `git` and Node.js 20 or newer
 ```sh
 git clone https://github.com/danielrdg/maitre
 cd maitre
-npm install && npm run build && npm run demo
+npm install
+npm run build
+npm run demo
 ```
+
+The same commands apply on Linux, macOS and Windows. CI starts the demo on all three without a browser and waits for it to answer over HTTP.
 
 It opens the lounge in a Google Chrome window, or in your default browser, and prints the URL. Use the **demo** menu to block an agent, merge a PR or send in a new room. `Ctrl+C` stops it.
 
@@ -56,11 +60,11 @@ maître runs the place for you, like the maître d' of a busy lounge. You tell h
 
 ## Requirements
 
-- [ ] Linux
+- [ ] Linux, macOS (Apple silicon) or Windows (x86_64); see [Status](#status) for what is checked on each
 - [ ] [Node.js](https://nodejs.org) 20 or newer
 - [ ] [git](https://git-scm.com), and your projects as local clones with an `origin` remote
 - [ ] [herdr](https://herdr.dev), the terminal multiplexer maître runs on: each room is one of its tabs (tested with 0.8.2)
-- [ ] [Claude Code](https://docs.anthropic.com/en/docs/claude-code), logged in (tested with 2.1.337): `curl -fsSL https://claude.ai/install.sh | bash`
+- [ ] [Claude Code](https://docs.anthropic.com/en/docs/claude-code), logged in (tested with 2.1.337). On Linux and macOS: `curl -fsSL https://claude.ai/install.sh | bash`
 - [ ] [GitHub CLI](https://cli.github.com) (`gh`), for PR watching and [the pass](#the-pass)
 - [ ] Optional: [Google Chrome](https://www.google.com/chrome/), so the lounge opens as an app window
 
@@ -75,6 +79,8 @@ In the clone:
 ./setup
 ```
 
+On Windows, run `setup.cmd` (in PowerShell, `.\setup.cmd`) with the same arguments.
+
 Both first build maître inside the clone when needed. If `herdr`, `claude` or `git` is missing, `./setup` says how to install it and stops (`--dry-run` only warns; `--yes` goes on without it).
 
 On a terminal it asks the following (`--yes` asks nothing):
@@ -83,7 +89,7 @@ On a terminal it asks the following (`--yes` asks nothing):
 2. **Install the Claude Code plugin?** The default is no. With it, new sessions you start yourself show in the lounge and can be answered there; without it, the lounge only lists the live ones, read-only. `--plugin` and `--no-plugin` answer up front.
 3. **Import your past sessions?** Asked at the end, when there are some to import. See [the first five minutes](#the-first-five-minutes).
 
-It then writes:
+It then writes the following on Linux. macOS and Windows get another login service, and no app icon or shortcut; [the guide](docs/guide.md#one-step-setup-works-today) lists what differs.
 
 | What | Where |
 |---|---|
@@ -311,7 +317,11 @@ The maître d' greets you at the door, finds you the right table and keeps the r
 
 ## Status
 
-- Early, and Linux with Claude Code only.
+- Early, and Claude Code only.
+- **Linux** is where maître is developed and tried on real tools.
+- **macOS and Windows:** CI runs the test suite (with some tests skipped) and starts the demo lounge on both. Setup, the login service, `doctor`, the lounge window and notifications are covered by unit tests with the platform injected. None of this has run on a real Mac or Windows desktop: not a herdr room with a real Claude Code, the login service, a notification or the lounge window.
+- **Known gaps on both:** **Open in terminal** looks only for Linux terminals, and parts that read Claude Code sessions and processes still read `/proc`. On macOS, notifications have no buttons.
+- **Known gaps on Windows:** the plugin does nothing, the command maître types into a room's pane is written for `sh`, a command line is capped at 32 KiB (below the brief limit), and there are no desktop notifications.
 - Working today: the reception, rooms in git worktrees, the lounge, answering from it, the janitor, and the pass.
 - [The roadmap](docs/roadmap.md) says what was checked on real tools and what was not; [maître vs firstmate](docs/firstmate.md) compares it with a mature alternative.
 

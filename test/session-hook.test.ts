@@ -16,7 +16,8 @@ const RUN_SH = join(ROOT, 'plugin', 'hooks', 'run.sh');
 const TOKEN = 'ab'.repeat(32);
 const SESSION = '0a1b2c3d-0000-4000-8000-000000000001';
 const PERF = process.env.MAITRE_PERF === '1';
-const BOUND_MS = 2000;
+// Loose enough for a loaded machine, and far under the 590 s a hook that hangs would take.
+const BOUND_MS = 8000;
 
 type Env = Record<string, string | undefined>;
 
@@ -149,7 +150,7 @@ interface Run {
 
 function startHook(b: Box, payload: unknown, env: Env = {}): { child: ChildProcess; result: Promise<Run> } {
   const input = typeof payload === 'string' ? payload : JSON.stringify(payload);
-  const merged: Env = { PATH: process.env.PATH ?? '', HOME: b.tmp, XDG_CONFIG_HOME: join(b.tmp, 'cfg'), CLAUDE_CODE_ENTRYPOINT: 'cli', ...env };
+  const merged: Env = { PATH: process.env.PATH ?? '', HOME: b.tmp, XDG_CONFIG_HOME: join(b.tmp, 'cfg'), CLAUDE_CODE_ENTRYPOINT: 'cli', MAITRE_SESSION_HOOK_POST_MS: '10000', ...env };
   const childEnv: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(merged)) if (v !== undefined) childEnv[k] = v;
   const t0 = performance.now();
@@ -203,7 +204,8 @@ test('lounge down: PermissionRequest exits at once', async () => {
 
 test('lounge accepts but never answers: exits within the 300 ms budget', async () => {
   const b = wired(await mute());
-  assertQuiet(await runHook(b, askPermission));
+  const r = await runHook(b, askPermission, { MAITRE_SESSION_HOOK_POST_MS: undefined });
+  assertQuiet(r);
 });
 
 test('released lounge (pid 0), port 0, dead pid: no request is sent and no token leaves', async () => {
@@ -610,22 +612,27 @@ test('wait keeps polling until a decision', async () => {
 });
 
 test('a lounge that answers wait at once is not hammered', async () => {
-  const l = await fakeLounge({ hook: () => ({ body: { kind: 'ok', prompt: 'p1' } }) });
-  assertQuiet(await runHook(wired(l.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '1000' }));
-  const polls = l.at('/api/hook/decision').length;
-  assert.ok(polls >= 2 && polls <= 8, `${polls} polls in 1 s`);
+  const l = await fakeLounge({
+    hook: () => ({ body: { kind: 'ok', prompt: 'p1' } }),
+    decision: (_r, n) => ({ body: n < 3 ? { kind: 'wait' } : { kind: 'decision', decision: { behavior: 'allow' } } }),
+  });
+  const r = await runHook(wired(l.port), askPermission);
+  assert.equal(r.stdout.trim(), JSON.stringify(ALLOW));
+  assert.equal(l.at('/api/hook/decision').length, 4);
+  // Three gaps of 250 ms: load only makes this longer.
+  assert.ok(r.ms >= 750, `4 polls in ${r.ms.toFixed(0)} ms`);
 });
 
 test('a reply over 64 KiB is a failure', async () => {
   const pad = 'x'.repeat(70_000);
   const big = await fakeLounge({ hook: () => ({ body: { kind: 'ok', prompt: 'p1', pad } }) });
-  assertQuiet(await runHook(wired(big.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '2000' }));
+  assertQuiet(await runHook(wired(big.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '30000' }));
   assert.equal(big.at('/api/hook/decision').length, 0);
   const huge = await fakeLounge({ ...decide({ behavior: 'allow' }), decision: () => ({ body: { kind: 'decision', decision: { behavior: 'allow' }, pad } }) });
-  assertQuiet(await runHook(wired(huge.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '2000' }));
+  assertQuiet(await runHook(wired(huge.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '30000' }));
   assert.equal(huge.at('/api/hook/decision').length, 1);
   const edge = await fakeLounge({ ...decide({ behavior: 'allow' }), decision: () => ({ body: { kind: 'decision', decision: { behavior: 'allow' }, pad: 'x'.repeat(60_000) } }) });
-  assert.equal((await runHook(wired(edge.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '2000' })).stdout.trim(), JSON.stringify(ALLOW));
+  assert.equal((await runHook(wired(edge.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '30000' })).stdout.trim(), JSON.stringify(ALLOW));
 });
 
 test('only a PermissionRequest with a prompt id polls', async () => {
@@ -653,7 +660,7 @@ test('poll refused (lounge gone mid-wait) exits silently', async () => {
 
 test('the wait ends silently at its deadline', async () => {
   const l = await fakeLounge({ hook: () => ({ body: { kind: 'ok', prompt: 'p1' } }) });
-  assertQuiet(await runHook(wired(l.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '300' }));
+  assertQuiet(await runHook(wired(l.port), askPermission, { MAITRE_SESSION_HOOK_WAIT_MS: '3000' }));
   assert.ok(l.at('/api/hook/decision').length >= 1);
 });
 

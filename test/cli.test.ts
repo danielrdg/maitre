@@ -607,7 +607,8 @@ function doors(home: string): { fb: FakeBin; env: NodeJS.ProcessEnv } {
   const fb = fakeBin();
   for (const name of ['google-chrome', 'notify-send', 'systemctl']) fb.add(name);
   fb.add('xrandr', { stdout: 'DP-1 connected primary 1920x1080+0+0 (normal) 0mm x 0mm\n   1920x1080     60.00*+\n' });
-  return { fb, env: { PATH: fb.bin, DISPLAY: ':99', HOME: home, XDG_CONFIG_HOME: join(home, 'config') } };
+  // MAITRE_TOOL_TIMEOUT_MS: a loaded machine must not cut the fake xrandr off, which would drop the window position.
+  return { fb, env: { PATH: fb.bin, DISPLAY: ':99', HOME: home, XDG_CONFIG_HOME: join(home, 'config'), MAITRE_TOOL_TIMEOUT_MS: '30000' } };
 }
 
 function appUrl(argv: string[]): URL {

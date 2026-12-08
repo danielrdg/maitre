@@ -1381,13 +1381,16 @@ test('the couch is never written on a record closed meanwhile', async () => {
 test('a close by hand whose marker another closer took over is logged', async () => {
   const rec = await open('a');
   event('a', 'Stop', { transcript: transcript() });
-  process.env.FAKE_CLAUDE_SLEEP_MS = '1500';
+  // The minutes' claude is held until the marker is taken over, so the close cannot finish first.
+  const release = join(sb.dir, 'release-claude');
+  process.env.FAKE_CLAUDE_HOLD = release;
   process.env.FAKE_CLAUDE_STDOUT = JSON.stringify({ type: 'result', is_error: false, result: SUMMARY });
-  const closing = closeRoom('a');
+  let asked = false;
+  const closing = closeRoom('a', process.env, { writing: () => void (asked = true) });
   const t0 = Date.now();
-  while (!existsSync(closingFile('a')) && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 10));
-  await new Promise((r) => setTimeout(r, 300));
+  while (!(asked && existsSync(process.env.FAKE_CLAUDE_LOG!)) && Date.now() - t0 < 30_000) await new Promise((r) => setTimeout(r, 10));
   writeFileSync(closingFile('a'), JSON.stringify({ pid: 0, token: 'other' }));
+  writeFileSync(release, '');
   await assert.rejects(closing, /another closer took over/);
   const last = logLines().at(-1);
   assert.deepEqual([last.room, last.decision, last.reasons], ['a', 'error', ['closed by hand: another closer took over its close']]);

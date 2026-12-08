@@ -70,6 +70,12 @@ const entry = (room: string, ids: string[], at: number): QueueEntry => ({ room, 
 const opening = () => (existsSync(openingFile()) ? (JSON.parse(readFileSync(openingFile(), 'utf8')) as { room: string; pid: number }[]) : []);
 const herdrCreates = () => sb.calls().filter((c) => c[0] === 'workspace' && c[1] === 'create').length;
 
+// seatsTaken also counts a room created in the probe's own millisecond (opened since the probe): a test that
+// expects a just opened room not to count has to date it before the probe.
+function openedEarlier(...names: string[]): void {
+  for (const name of names) writeRoom({ ...readRoom(name)!, createdAt: Date.now() - 60_000 });
+}
+
 function sleeper(): ChildProcess {
   const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
   children.push(c);
@@ -388,6 +394,7 @@ test('couched rooms, rooms with a PR, closed and dead rooms do not count', async
   const s = sb.state();
   delete s.workspaces[readRoom('d')!.herdr!.workspaceId];
   sb.setState(s);
+  openedEarlier('a', 'b', 'c', 'd');
   assert.equal(await activeCount(), 1);
   const seat = await admit(route('e'), ['1']);
   assert.equal(seat.kind, 'open');
@@ -545,6 +552,7 @@ test('a running code room whose pr.json says OPEN frees its seat; once MERGED it
   capacity(1);
   projectRepo();
   const a = await openRoom({ name: 'a', project: 'proj', model: 'sonnet', taskType: 'change', brief: 'work on a' }, process.env, FAST);
+  openedEarlier('a');
   assert.equal(await activeCount(), 1);
   const pr = { url: 'https://github.com/o/r/pull/7', number: 7, headRefName: a.branch!, seenAt: Date.now(), failing: [] };
   writePr('a', { ...pr, state: 'OPEN' });

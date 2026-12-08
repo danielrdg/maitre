@@ -99,7 +99,8 @@ interface Daemon {
 async function startDaemon(home: string, pingMs?: number): Promise<Daemon> {
   const root = tmp('maitre-live-root-');
   writeFileSync(join(root, 'index.html'), '<!doctype html><title>x</title>');
-  const rooms = new LiveRooms({ MAITRE_HOME: home });
+  // A frozen clock: the fixture's rooms have no record, and would turn into scratch once the start grace ran out.
+  const rooms = new LiveRooms({ MAITRE_HOME: home }, { now: () => 0 });
   const tail = new EventTail(join(home, 'state'), (l) => rooms.apply(l), { pollMs: 50 });
   tail.start();
   const server = await startLoungeServer({

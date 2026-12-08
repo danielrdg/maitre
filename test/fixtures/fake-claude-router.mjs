@@ -4,6 +4,7 @@
 // FAKE_CLAUDE_REPLIES: a JSON file of [substring, stdout] pairs; the first pair whose substring occurs in any argv
 // element answers, else FAKE_CLAUDE_STDOUT.
 // FAKE_CLAUDE_STDOUT: what to print. FAKE_CLAUDE_SLEEP_MS: sleep before answering. FAKE_CLAUDE_EXIT: exit code.
+// FAKE_CLAUDE_HOLD: after logging, wait until this file exists (at most 60 s).
 // FAKE_CLAUDE_SIGNAL: kill itself with this signal instead of answering.
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 
@@ -14,6 +15,8 @@ if (log) {
 }
 const sleep = Number(process.env.FAKE_CLAUDE_SLEEP_MS ?? 0);
 if (sleep > 0) await new Promise((r) => setTimeout(r, sleep));
+const hold = process.env.FAKE_CLAUDE_HOLD;
+for (let i = 0; hold && !existsSync(hold) && i < 6000; i++) await new Promise((r) => setTimeout(r, 10));
 let reply = process.env.FAKE_CLAUDE_STDOUT ?? '';
 const replies = process.env.FAKE_CLAUDE_REPLIES;
 if (replies && !existsSync(replies)) {

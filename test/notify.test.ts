@@ -471,10 +471,11 @@ test('a --help that times out gets the plain notification, and is asked again af
   const fb = fakeNotifyBin();
   const helps = join(fb.dir, 'help-count');
   let now = 1_000_000;
-  const n = blockNotifier(fb.env({ FAKE_NOTIFY_HELP: 'hang', FAKE_NOTIFY_HELP_LOG: helps }), { open: () => {}, now: () => now, helpMs: 300, answer: async () => assert.fail('nothing to answer') });
+  const n = blockNotifier(fb.env({ FAKE_NOTIFY_HELP: 'hang', FAKE_NOTIFY_HELP_LOG: helps }), { open: () => {}, now: () => now, helpMs: 3_000, answer: async () => assert.fail('nothing to answer') });
   notifiers.push(n);
   n.notifyBlock('p', question({ toolUseId: 't1' }), true);
-  await until(() => fb.calls().length === 1);
+  // The fake has to log its --help before helpMs kills it, so helpMs is generous and every wait outlasts it.
+  await until(() => fb.calls().length === 1, 30_000);
   await n.idle();
   assert.deepEqual(actionsOf(fb.calls()[0]!), []);
   n.notifyBlock('p', question({ toolUseId: 't2' }), true);
@@ -482,7 +483,7 @@ test('a --help that times out gets the plain notification, and is asked again af
   assert.equal(readFileSync(helps, 'utf8'), 'help\n');
   now += 5 * 60_000;
   n.notifyBlock('p', question({ toolUseId: 't3' }), true);
-  await until(() => fb.calls().length === 3);
+  await until(() => fb.calls().length === 3, 30_000);
   await n.idle();
   assert.equal(readFileSync(helps, 'utf8'), 'help\nhelp\n');
 });

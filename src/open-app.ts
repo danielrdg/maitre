@@ -50,11 +50,17 @@ export function hasDisplay(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
 }
 
+// MAITRE_TOOL_TIMEOUT_MS is for tests on a loaded machine; spawnSync throws on a negative or fractional timeout.
+function toolTimeout(env: NodeJS.ProcessEnv): number {
+  const ms = Math.floor(Number(env.MAITRE_TOOL_TIMEOUT_MS));
+  return Number.isFinite(ms) && ms > 0 ? ms : TOOL_MS;
+}
+
 // The primary output's current mode, else the first output's; x and y place it on the whole desktop.
 export function screenSize(env: NodeJS.ProcessEnv = process.env): Screen | undefined {
   const xrandr = findBinary('xrandr', env);
   if (xrandr === undefined) return undefined;
-  const r = spawnSync(xrandr, ['--current'], { env, encoding: 'utf8', timeout: TOOL_MS, stdio: ['ignore', 'pipe', 'ignore'] });
+  const r = spawnSync(xrandr, ['--current'], { env, encoding: 'utf8', timeout: toolTimeout(env), stdio: ['ignore', 'pipe', 'ignore'] });
   if (r.status !== 0 || typeof r.stdout !== 'string') return undefined;
   let first: Screen | undefined;
   let output: { primary: boolean; x: number; y: number; done: boolean } | undefined;

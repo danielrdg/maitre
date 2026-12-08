@@ -499,7 +499,7 @@ test('a serve that loses the claim to a lounge started alongside it reports that
   writeFileSync(preload, `const net = require('net');\nconst listen = net.Server.prototype.listen;\nnet.Server.prototype.listen = function (...a) {\n  require('fs').writeFileSync(${JSON.stringify(loungeFile({ MAITRE_HOME: home }))}, ${JSON.stringify(JSON.stringify(winner))});\n  return listen.apply(this, a);\n};\n`);
   const s = run(home, ['serve', '--port', '0'], { NODE_OPTIONS: `--require ${preload}` });
   try {
-    // Windows reads process start times through PowerShell, seconds each.
+    // Windows reads process start times through PowerShell, which is slow to start on a busy runner.
     const deadline = setTimeout(() => s.child.kill('SIGKILL'), process.platform === 'win32' ? 60_000 : 10_000);
     assert.equal(await s.exited, 0);
     clearTimeout(deadline);

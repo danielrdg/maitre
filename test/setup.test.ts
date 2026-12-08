@@ -1,5 +1,7 @@
+import { REAL_PLATFORM } from './as-linux.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -81,8 +83,7 @@ function sandbox(opts: { db?: Db; xdg?: boolean; claude?: boolean; herdr?: boole
   for (const d of [home, join(code, 'alpha', '.git'), fakes, logs]) mkdirSync(d, { recursive: true });
   writeFileSync(db, JSON.stringify(opts.db ?? SEED, null, 2) + '\n');
   const fake = (name: string, script: string, args: string[]) => {
-    writeFileSync(join(fakes, name), `#!/bin/sh\nexec '${process.execPath}' '${script}' ${args.map((a) => `'${a}'`).join(' ')} "$@"\n`);
-    chmodSync(join(fakes, name), 0o755);
+    writeExe(join(fakes, name), `#!/bin/sh\nexec '${process.execPath}' '${script}' ${args.map((a) => `'${a}'`).join(' ')} "$@"\n`);
   };
   fake('gsettings', FAKE_GSETTINGS, [db, join(logs, 'gsettings.log')]);
   fake('systemctl', FAKE_SYSTEMCTL, [join(logs, 'systemctl.log')]);
@@ -809,7 +810,7 @@ test('a failing plugin command does not fail setup', () => {
 
 test('a failing update does not fail setup either', () => {
   const b = sandbox();
-  writeFileSync(join(b.fakes, 'claude'), `#!/bin/sh\n[ "$2" = update ] && exit 1\nprintf '%s' '${PLUGIN_LIST}'\n`, { mode: 0o755 });
+  writeExe(join(b.fakes, 'claude'), `#!/bin/sh\n[ "$2" = update ] && exit 1\nprintf '%s' '${PLUGIN_LIST}'\n`);
   const r = b.run('--yes', '--roots', b.code);
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /maitre: claude plugin update maitre@maitre failed; update it later with: claude plugin update maitre@maitre/);
@@ -878,7 +879,7 @@ test('planSetup installs the plugin on --plugin or a yes to the question, and on
 });
 
 // util-linux's script(1) gives these tests a terminal; macOS's takes other flags and refuses a piped stdin.
-const SCRIPT = process.platform === 'linux' ? ['/usr/bin/script', '/bin/script'].find((f) => existsSync(f)) : undefined;
+const SCRIPT = REAL_PLATFORM === 'linux' ? ['/usr/bin/script', '/bin/script'].find((f) => existsSync(f)) : undefined;
 const NO_TERMINAL = SCRIPT === undefined && 'util-linux script(1) is not installed';
 
 test('the plugin question is asked on a terminal, in two lines, and only a yes installs', { skip: NO_TERMINAL }, () => {
@@ -1107,7 +1108,7 @@ function withSessions(b: Box): string {
   // The sandbox is under /tmp, where a session counts as throwaway, and so would these without a TMPDIR of their own.
   b.env.TMPDIR = join(b.root, 'tmp');
   for (const name of ['gnome-extensions', 'notify-send', 'xdg-open', 'tmux']) {
-    writeFileSync(join(b.fakes, name), `#!/bin/sh\nexec '${process.execPath}' '${FAKE_BIN}' '${b.logs}' '${name}' "$@"\n`, { mode: 0o755 });
+    writeExe(join(b.fakes, name), `#!/bin/sh\nexec '${process.execPath}' '${FAKE_BIN}' '${b.logs}' '${name}' "$@"\n`);
   }
   writeFileSync(join(b.logs, 'claude.stdout'), JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify({ taskType: 'change' }) }));
   const when = Date.now() - 2 * DAY;

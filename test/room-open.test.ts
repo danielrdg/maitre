@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
@@ -36,7 +37,7 @@ beforeEach(() => {
   sb = herdrSandbox();
   // A close by hand may ask `gh` about a PR and `claude` for the minutes: never the machine's own.
   for (const [name, script] of [['claude', 'fake-claude-router.mjs'], ['gh', 'fake-gh.mjs']]) {
-    writeFileSync(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${join(ROOT, 'test', 'fixtures', script)}" "$@"\n`, { mode: 0o755 });
+    writeExe(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${join(ROOT, 'test', 'fixtures', script)}" "$@"\n`);
   }
   Object.assign(process.env, { FAKE_CLAUDE_EXIT: '1', FAKE_CLAUDE_LOG: join(sb.dir, 'claude.log'), FAKE_GH_LOG: join(sb.dir, 'gh.log') });
 });
@@ -116,8 +117,7 @@ test('the pane command, run by a shell, hands claude the brief verbatim as its l
   const cmd = herdrCalls('pane', 'run')[0][3];
   const fake = join(sb.dir, 'fake-claude');
   mkdirSync(fake);
-  writeFileSync(join(fake, 'claude'), `#!${process.execPath}\nrequire('fs').writeFileSync(process.env.FAKE_OUT, JSON.stringify(process.argv.slice(2)));\n`);
-  chmodSync(join(fake, 'claude'), 0o755);
+  writeExe(join(fake, 'claude'), `#!${process.execPath}\nrequire('fs').writeFileSync(process.env.FAKE_OUT, JSON.stringify(process.argv.slice(2)));\n`);
   const out = join(sb.dir, 'argv.json');
   execFileSync('/bin/sh', ['-c', cmd], {
     env: { PATH: [fake, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), MAITRE_HOME: sb.home, MAITRE_ROOM: 'x', FAKE_OUT: out, HOME: sb.dir },

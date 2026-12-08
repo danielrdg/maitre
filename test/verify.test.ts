@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -392,8 +393,7 @@ function inproc(opts: { claudeBefore?: string; gitAddExtra?: string; claudeOut?:
   writeIndex([{ name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }], { MAITRE_HOME: home });
   const cleanupLog = join(home, 'cleanup.log');
   const cleanupScript = join(home, 'cleanup.sh');
-  writeFileSync(cleanupScript, `#!/bin/sh\necho "$PWD $1 $FOO" >> '${cleanupLog}'\n`);
-  chmodSync(cleanupScript, 0o755);
+  writeExe(cleanupScript, `#!/bin/sh\necho "$PWD $1 $FOO" >> '${cleanupLog}'\n`);
   writeFileSync(join(home, 'config.json'), JSON.stringify({ roots: [], projects: { app: { pass: { skill: 'SKILL.md', cleanup: `${cleanupScript}`, env: { FOO: 'bar' }, ...opts.pass } } } }));
   const pr = { url: 'https://github.com/acme/app/pull/7', number: 7, title: 't', body: '', baseRefName: 'main', headRefName: 'b', headRefOid: SHA, files: [] };
   fb.add('gh', { stdout: JSON.stringify(pr) });

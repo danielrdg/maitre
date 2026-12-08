@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { linkBinary, writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -67,10 +68,9 @@ async function withRoom(fn: (ctx: Ctx) => Promise<void>, opts: { gh?: boolean; g
 
     const bin = join(root, 'bin');
     mkdirSync(bin);
-    symlinkSync(execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), join(bin, 'git'));
+    linkBinary('git', bin);
     if (opts.gh !== false) {
-      writeFileSync(join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`);
-      chmodSync(join(bin, 'gh'), 0o755);
+      writeExe(join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`);
     }
     const log = join(root, 'gh.log');
     const prsFile = join(root, 'prs.json');
@@ -578,8 +578,7 @@ test('the fetch of a PR head runs without gc or maintenance', async () => {
     const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).trim();
     const log = join(root, 'git.log');
     rmSync(join(root, 'bin', 'git'));
-    writeFileSync(join(root, 'bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`);
-    chmodSync(join(root, 'bin', 'git'), 0o755);
+    writeExe(join(root, 'bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`);
     commit('a.txt');
     github();
     prs([{ state: 'MERGED', headRefOid: 'a'.repeat(40), url: 'https://github.com/example/repo/pull/7' }]);
@@ -678,8 +677,7 @@ function logGit(root: string): () => string[] {
   const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8', env: { PATH: process.env.PATH } }).trim();
   const log = join(root, 'git.log');
   rmSync(join(root, 'bin', 'git'));
-  writeFileSync(join(root, 'bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`);
-  chmodSync(join(root, 'bin', 'git'), 0o755);
+  writeExe(join(root, 'bin', 'git'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexec "${real}" "$@"\n`);
   return () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter((l) => / fetch /.test(` ${l} `) || l.startsWith('fetch')) : []);
 }
 

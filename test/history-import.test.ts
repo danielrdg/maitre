@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -701,8 +702,7 @@ test(
     const bin = join(b.root, 'fakes');
     mkdirSync(bin);
     for (const [name, script] of [['claude', FAKE_CLAUDE], ['gh', FAKE_GH]] as const) {
-      writeFileSync(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-      chmodSync(join(bin, name), 0o755);
+      writeExe(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
     }
     const ghData = join(b.root, 'gh-data.json');
     writeFileSync(ghData, '{}');

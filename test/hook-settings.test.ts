@@ -45,10 +45,18 @@ test('hookSettings defaults to the running Node binary and resolves a relative s
 });
 
 test('hookSettings refuses paths that would break the shell quoting', () => {
-  for (const bad of ['/tmp/a"b/hook.mjs', '/tmp/$HOME/hook.mjs', '/tmp/a`b`/hook.mjs', '/tmp/a\\b/hook.mjs']) {
+  // A backslash is a separator on Windows, and a shell escape elsewhere.
+  for (const bad of ['/tmp/a"b/hook.mjs', '/tmp/$HOME/hook.mjs', '/tmp/a`b`/hook.mjs', ...(process.platform === 'win32' ? [] : ['/tmp/a\\b/hook.mjs'])]) {
     assert.throws(() => hookSettings(bad, '/usr/bin/node'), /unsafe path/);
     assert.throws(() => hookSettings('/tmp/hook.mjs', bad), /unsafe path/);
   }
+});
+
+test('on win32 the hook command takes a backslash path as forward slashes, and still refuses the rest', () => {
+  const made = JSON.stringify(hookSettings('/x/hook.mjs', 'C:\\node\\node.exe', 'win32'));
+  assert.ok(made.includes('\\"C:/node/node.exe\\"'), made);
+  assert.throws(() => hookSettings('/x/hook.mjs', 'C:\\$HOME\\node.exe', 'win32'), /unsafe path/);
+  assert.throws(() => hookSettings('/x/hook.mjs', 'C:\\node.exe', 'linux'), /unsafe path/);
 });
 
 test('writeHookSettings writes room-hooks.json under MAITRE_HOME pointing at the repo hook', () => {

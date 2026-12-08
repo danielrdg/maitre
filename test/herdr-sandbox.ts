@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { writeExe } from './fake-exe.js';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -41,8 +42,7 @@ export function herdrSandbox(): HerdrSandbox {
   const home = join(dir, 'home');
   mkdirSync(bin);
   mkdirSync(home);
-  writeFileSync(join(bin, 'herdr'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
-  chmodSync(join(bin, 'herdr'), 0o755);
+  writeExe(join(bin, 'herdr'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
   const log = join(dir, 'argv.log');
   const stateFile = join(dir, 'herdr-state.json');
   for (const k of Object.keys(process.env)) if (FAKE_KEYS.test(k)) delete process.env[k];

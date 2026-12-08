@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,8 +36,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'maitre-herdr-'));
   const bin = join(dir, 'bin');
   execFileSync('mkdir', [bin]);
-  writeFileSync(join(bin, 'herdr'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
-  chmodSync(join(bin, 'herdr'), 0o755);
+  writeExe(join(bin, 'herdr'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
   log = join(dir, 'argv.log');
   process.env.PATH = `${bin}${delimiter}${SAVED.PATH}`;
   process.env.FAKE_HERDR_LOG = log;
@@ -274,8 +274,7 @@ test('focusPaneTab passes the given session, not MAITRE_HERDR_SESSION', async ()
 test('focusPaneTab hands herdr no inherited HERDR_* variable, and keeps the rest', async () => {
   const seen = join(dir, 'env.out');
   const bin = join(dir, 'bin', 'herdr');
-  writeFileSync(bin, `#!/bin/sh\nenv > "${seen}"\necho '{"result":{"pane":{"tab_id":"w1:t1"}}}'\n`);
-  chmodSync(bin, 0o755);
+  writeExe(bin, `#!/bin/sh\nenv > "${seen}"\necho '{"result":{"pane":{"tab_id":"w1:t1"}}}'\n`);
   process.env.HERDR_SOCKET_PATH = '/elsewhere/herdr.sock';
   process.env.HERDR_PANE_ID = 'w9:p9';
   process.env.HERDR_ENV = '1';
@@ -289,8 +288,7 @@ test('focusPaneTab hands herdr no inherited HERDR_* variable, and keeps the rest
 test('a herdr call hands herdr the cleaned injected env, not the process env', async () => {
   const seen = join(dir, 'env.out');
   const bin = join(dir, 'bin', 'herdr');
-  writeFileSync(bin, `#!/bin/sh\nenv > "${seen}"\necho "$@" >> "${log}.args"\necho '{"result":{"workspaces":[]}}'\n`);
-  chmodSync(bin, 0o755);
+  writeExe(bin, `#!/bin/sh\nenv > "${seen}"\necho "$@" >> "${log}.args"\necho '{"result":{"workspaces":[]}}'\n`);
   const env = { PATH: process.env.PATH, MAITRE_HERDR_SESSION: 'injected', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_EFFORT: 'high', CLAUDE_CONFIG_DIR: '/cfg' };
   for (const call of [() => listWorkspaces(env), () => focusWorkspace('w1', env)]) {
     await call();

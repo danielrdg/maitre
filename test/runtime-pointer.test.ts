@@ -59,3 +59,9 @@ test("the hook's POINTER_V equals RUNTIME_V", () => {
   assert.ok(m, 'POINTER_V not found in the hook');
   assert.equal(Number(m[1]), RUNTIME_V);
 });
+
+test('on win32 the pointer holds a backslash path as forward slashes', () => {
+  const made = JSON.parse(runtimeContent('/n\\node.exe', '/h\\.maitre', 'win32')) as { node: string; maitreHome: string };
+  assert.deepEqual([made.node, made.maitreHome], ['/n/node.exe', '/h/.maitre']);
+  assert.throws(() => runtimeContent('/n\\node.exe', '/h', 'linux'), /cannot write the runtime pointer/);
+});

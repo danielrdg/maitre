@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { linkBinary, writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,9 +50,8 @@ async function withWorld(fn: (w: World) => Promise<void>): Promise<void> {
   try {
     const bin = join(root, 'bin');
     mkdirSync(bin);
-    symlinkSync(execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), join(bin, 'git'));
-    writeFileSync(join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`);
-    chmodSync(join(bin, 'gh'), 0o755);
+    linkBinary('git', bin);
+    writeExe(join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`);
     const log = join(root, 'gh.log');
     const dataFile = join(root, 'gh.json');
     const failFile = join(root, 'gh.fail');

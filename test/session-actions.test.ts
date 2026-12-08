@@ -1,5 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
@@ -828,7 +829,7 @@ test('typeFollowUp on herdr: a leading - is refused, # and ? too, before any cal
 // A herdr first on PATH that runs the sandbox's fake, except for the subcommand named, which it kills with SIGKILL.
 function herdrKilledOn(sb: { bin: string }, sub: string): () => void {
   const dir = tmp();
-  writeFileSync(join(dir, 'herdr'), `#!/bin/sh\ncase "$4" in ${sub}) kill -9 $$ ;; esac\nexec "${join(sb.bin, 'herdr')}" "$@"\n`, { mode: 0o755 });
+  writeExe(join(dir, 'herdr'), `#!/bin/sh\ncase "$4" in ${sub}) kill -9 $$ ;; esac\nexec "${join(sb.bin, 'herdr')}" "$@"\n`);
   const saved = process.env.PATH;
   process.env.PATH = `${dir}${delimiter}${saved}`;
   return () => void (process.env.PATH = saved);

@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -91,8 +92,7 @@ test('placeFor: a git that never answers gives {} within 2 s', withWorld(async (
   const bin = join(w.root, 'bin');
   mkdirSync(bin);
   const pidFile = join(w.root, 'fake-git.pid');
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\necho $$ >> '${pidFile}'\nexec sleep 30\n`);
-  chmodSync(join(bin, 'git'), 0o755);
+  writeExe(join(bin, 'git'), `#!/bin/sh\necho $$ >> '${pidFile}'\nexec sleep 30\n`);
   const dir = join(w.root, 'dir');
   mkdirSync(dir);
   const env = { ...w.env, PATH: `${bin}${delimiter}${w.env.PATH ?? ''}` };
@@ -124,8 +124,7 @@ test('placeFor reads the branch only when a project matched', withWorld(async (w
   const bin = join(w.root, 'bin');
   mkdirSync(bin);
   const log = join(w.root, 'git.log');
-  writeFileSync(join(bin, 'git'), `#!/bin/sh\necho "$PWD $1" >> '${log}'\nexec '${real}' "$@"\n`);
-  chmodSync(join(bin, 'git'), 0o755);
+  writeExe(join(bin, 'git'), `#!/bin/sh\necho "$PWD $1" >> '${log}'\nexec '${real}' "$@"\n`);
   const env = { ...w.env, PATH: `${bin}${delimiter}${w.env.PATH ?? ''}` };
   const calls = () => {
     try {

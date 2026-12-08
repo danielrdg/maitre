@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -28,8 +29,7 @@ let children: ChildProcess[] = [];
 beforeEach(() => {
   sb = herdrSandbox();
   for (const [name, script] of [['claude', FAKE_CLAUDE], ['gh', FAKE_GH]]) {
-    writeFileSync(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-    chmodSync(join(sb.bin, name), 0o755);
+    writeExe(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
   }
   const userHome = join(sb.dir, 'user');
   mkdirSync(userHome);

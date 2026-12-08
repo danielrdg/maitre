@@ -1,5 +1,7 @@
+import './as-linux.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync, type SpawnSyncReturns } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -95,7 +97,7 @@ test('doctor: on darwin the service is the LaunchAgent, running as launchctl pri
     const bin = join(home, 'bin');
     mkdirSync(bin);
     const env = { HOME: home, PATH: bin };
-    const launchctl = (state: string) => writeFileSync(join(bin, 'launchctl'), `#!/bin/sh\n[ "$1" = print ] && printf 'x = {\\n\\tstate = ${state}\\n}\\n'\n`, { mode: 0o755 });
+    const launchctl = (state: string) => writeExe(join(bin, 'launchctl'), `#!/bin/sh\n[ "$1" = print ] && printf 'x = {\\n\\tstate = ${state}\\n}\\n'\n`);
     const probes = systemDoctorProbes(env, 'darwin');
     assert.equal(probes.serviceInstalled(), false);
     mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true });

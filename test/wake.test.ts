@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
@@ -35,8 +36,7 @@ let sb: HerdrSandbox;
 beforeEach(() => {
   sb = herdrSandbox();
   for (const [name, script] of [['claude', FAKE_CLAUDE], ['gh', FAKE_GH]]) {
-    writeFileSync(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-    chmodSync(join(sb.bin, name), 0o755);
+    writeExe(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
   }
   const userHome = join(sb.dir, 'user');
   mkdirSync(userHome);
@@ -94,8 +94,7 @@ const reservations = () => (existsSync(openingFile()) ? (JSON.parse(readFileSync
 function claudeArgv(cmd: string): string[] {
   const fake = join(sb.dir, 'argv-claude');
   mkdirSync(fake, { recursive: true });
-  writeFileSync(join(fake, 'claude'), `#!${process.execPath}\nrequire('fs').writeFileSync(process.env.FAKE_OUT, JSON.stringify(process.argv.slice(2)));\n`);
-  chmodSync(join(fake, 'claude'), 0o755);
+  writeExe(join(fake, 'claude'), `#!${process.execPath}\nrequire('fs').writeFileSync(process.env.FAKE_OUT, JSON.stringify(process.argv.slice(2)));\n`);
   const out = join(sb.dir, 'argv.json');
   execFileSync('/bin/sh', ['-c', cmd], {
     env: { PATH: [fake, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), MAITRE_HOME: sb.home, MAITRE_ROOM: 'x', FAKE_OUT: out, HOME: sb.dir },

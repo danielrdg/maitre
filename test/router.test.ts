@@ -1,5 +1,6 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -41,8 +42,7 @@ let claudeLog: string;
 beforeEach(() => {
   sb = herdrSandbox();
   claudeLog = join(sb.dir, 'claude.log');
-  writeFileSync(join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
-  chmodSync(join(sb.bin, 'claude'), 0o755);
+  writeExe(join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
   Object.assign(process.env, { FAKE_CLAUDE_LOG: claudeLog });
   Object.assign(sb.env, { FAKE_CLAUDE_LOG: claudeLog });
 });
@@ -665,8 +665,7 @@ test('maitre route warns on stderr and in --json when herdr cannot be checked, a
   writeRequest(6, 'more');
   const bin = join(sb.dir, 'claude-only');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
-  chmodSync(join(bin, 'claude'), 0o755);
+  writeExe(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
   const env = { ...reply(envelope(NEW_ROOM)), PATH: `${bin}:${join(sb.dir, 'empty')}` };
   const r = cli(['route', '--json', '6'], { ...env, PATH: bin });
   assert.equal(r.status, 0, r.stderr);

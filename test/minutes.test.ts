@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { linkBinary, writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
@@ -33,9 +34,8 @@ async function withCtx(fn: (c: Ctx) => Promise<void> | void): Promise<void> {
   try {
     const bin = join(root, 'bin');
     mkdirSync(bin);
-    writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
-    chmodSync(join(bin, 'claude'), 0o755);
-    symlinkSync(execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), join(bin, 'git'));
+    writeExe(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
+    linkBinary('git', bin);
     const home = join(root, 'home');
     const claudeLog = join(root, 'claude.log');
     const env: NodeJS.ProcessEnv = { PATH: bin, HOME: root, MAITRE_HOME: home, FAKE_CLAUDE_LOG: claudeLog, GIT_CONFIG_NOSYSTEM: '1' };

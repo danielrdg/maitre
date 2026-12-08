@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -42,8 +43,7 @@ function sandbox(script: string, file?: string): Sandbox {
   mkdirSync(home);
   mkdirSync(fake);
   mkdirSync(out);
-  writeFileSync(join(fake, 'claude'), file ?? `#!/bin/sh\n${script}\n`);
-  chmodSync(join(fake, 'claude'), 0o755);
+  writeExe(join(fake, 'claude'), file ?? `#!/bin/sh\n${script}\n`);
   const env: NodeJS.ProcessEnv = {
     PATH: [fake, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
     MAITRE_HOME: home,

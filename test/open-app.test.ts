@@ -1,5 +1,7 @@
+import './as-linux.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { mode } from './win32.js';
 import { createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -300,7 +302,7 @@ test('ensureLounge counts a hung systemctl against the same deadline as the poll
   const unitDir = join(home, 'config', 'systemd', 'user');
   mkdirSync(unitDir, { recursive: true });
   writeFileSync(join(unitDir, 'maitre.service'), '# Managed by maitre setup\n');
-  writeFileSync(join(fb.bin, 'systemctl'), `#!${process.execPath}\nsetTimeout(() => {}, 8000);\n`, { mode: 0o755 });
+  writeExe(join(fb.bin, 'systemctl'), `#!${process.execPath}\nsetTimeout(() => {}, 8000);\n`);
   const t0 = Date.now();
   await assert.rejects(ensureLounge(env, { timeoutMs: 300, pollMs: 20 }), /the lounge did not start/);
   assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`);
@@ -371,7 +373,7 @@ test('ticketUrl adds the language only when it is not English', async () => {
 test("notifyDesktop runs notify-send without the Claude Code session's markers, keeping the desktop's variables", () => {
   const { fb, home, env } = sandbox();
   const out = join(home, 'notify-env.json');
-  writeFileSync(join(fb.bin, 'notify-send'), `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n`, { mode: 0o755 });
+  writeExe(join(fb.bin, 'notify-send'), `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n`);
   notifyDesktop('room a needs you', { ...env, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'abc', CLAUDE_CODE_USE_VERTEX: '1', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/bus' });
   const seen = JSON.parse(readFileSync(out, 'utf8')) as { argv: string[]; env: Record<string, string> };
   assert.deepEqual(seen.argv, ['maître', 'room a needs you']);

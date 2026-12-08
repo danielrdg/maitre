@@ -1,5 +1,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createServer as createHttp, type IncomingHttpHeaders } from 'node:http';
 import { createServer as createTcp, type Server as TcpServer, type Socket } from 'node:net';
@@ -264,7 +265,7 @@ test('each ping carries a fresh nonce', async () => {
 test('run.sh never starts a node named by a pointer others may write, nor a node others may write', async () => {
   const plant = (b: Box): string => {
     const node = join(b.tmp, 'fake-node');
-    writeFileSync(node, `#!/bin/sh\ntouch "${join(b.tmp, 'node-ran')}"\nexec "${process.execPath}" "$@"\n`, { mode: 0o755 });
+    writeExe(node, `#!/bin/sh\ntouch "${join(b.tmp, 'node-ran')}"\nexec "${process.execPath}" "$@"\n`);
     chmodSync(node, 0o755);
     writePointer(join(b.tmp, 'cfg', 'maitre'), b.maitreHome, node);
     return node;
@@ -379,8 +380,7 @@ test('run.sh starts the node the pointer names', async () => {
   const l = await fakeLounge();
   const b = wired(l.port);
   const wrapper = join(b.tmp, 'node-wrapper');
-  writeFileSync(wrapper, `#!/bin/sh\ntouch "${join(b.tmp, 'node-ran')}"\nexec "${process.execPath}" "$@"\n`);
-  chmodSync(wrapper, 0o755);
+  writeExe(wrapper, `#!/bin/sh\ntouch "${join(b.tmp, 'node-ran')}"\nexec "${process.execPath}" "$@"\n`);
   writePointer(join(b.tmp, 'cfg', 'maitre'), b.maitreHome, wrapper);
   assertQuiet(await runHook(b, stop));
   assert.equal(existsSync(join(b.tmp, 'node-ran')), true);

@@ -1,0 +1,34 @@
+import { chmodSync, copyFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { findBinary } from '../src/open-app.js';
+
+// A stand-in program at `path`, written as a #! script (sh or node). On Windows it becomes <path>.exe (see
+// test/fixtures/win32-shim.cs): a node script and a plain `exec "program" args "$@"` runs that program directly, anything
+// else runs under Git's sh.
+export function writeExe(path: string, script: string): void {
+  if (process.platform !== 'win32') {
+    writeFileSync(path, script);
+    chmodSync(path, 0o755);
+    return;
+  }
+  const node = /^#!([^\n]*node(?:\.exe)?)\n/.exec(script);
+  if (node) {
+    writeFileSync(`${path}.js`, script);
+    return shim(path, node[1]!, `"${path}.js" `);
+  }
+  const direct = /^#!\/bin\/sh\nexec ["']([^"'\n]+)["'] ((?:(?:"[^"\n]*"|'[^'\n]*') )*)"\$@"\n$/.exec(script);
+  if (direct) return shim(path, direct[1]!, direct[2]!.replaceAll("'", '"'));
+  writeFileSync(path, script);
+  shim(path, process.env.MAITRE_TEST_SH!, `"${path}" `);
+}
+
+function shim(path: string, program: string, args: string): void {
+  copyFileSync(process.env.MAITRE_TEST_SHIM!, `${path}.exe`);
+  writeFileSync(`${path}.shim`, `${program}\n${args}\n`);
+}
+
+// The real program of that name, for a sandbox whose PATH is `dir` alone.
+export function linkBinary(name: string, dir: string): void {
+  const real = findBinary(name, process.env)!;
+  if (process.platform === 'win32') shim(`${dir}\\${name}`, real, '');
+  else symlinkSync(real, `${dir}/${name}`);
+}

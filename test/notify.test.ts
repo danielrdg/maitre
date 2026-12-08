@@ -1,5 +1,7 @@
+import './as-linux.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -421,8 +423,7 @@ function fakeNotifyBin(): { dir: string; log: string; env: (extra?: Record<strin
   const dir = mkdtempSync(join(tmpdir(), 'maitre-notify-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'notify-send'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_NOTIFY}" "$@"\n`);
-  chmodSync(join(bin, 'notify-send'), 0o755);
+  writeExe(join(bin, 'notify-send'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_NOTIFY}" "$@"\n`);
   const log = join(dir, 'notify.log');
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
   return {

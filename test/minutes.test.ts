@@ -388,7 +388,11 @@ test('the guard wants exactly the room folder: another room, the parent, a hosti
     mkdirSync(join(c.home, 'scratch', 'other'), { recursive: true });
     mkdirSync(join(c.home, 'worktrees', 'proj', 'other'), { recursive: true });
     mkdirSync(join(c.home, 'worktrees', 'proj', 'alpha'), { recursive: true });
+    // Its folder is the one its name gives: only the slug check refuses it.
+    const unslugged = join(c.home, 'worktrees', 'proj', 'Beta');
+    mkdirSync(unslugged);
     for (const rec of [
+      c.rec({ room: 'Beta', dir: unslugged }),
       c.rec({ room: 'notes', kind: 'scratch', dir: join(c.home, 'scratch', 'other') }),
       c.rec({ kind: 'code', dir: join(c.home, 'worktrees', 'proj', 'other') }),
       c.rec({ kind: 'code', dir: join(c.home, 'worktrees', 'proj') }),

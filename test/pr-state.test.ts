@@ -45,7 +45,7 @@ test('readPr: missing, corrupt or malformed is undefined', () => {
     assert.equal(readPr('r1', env), undefined);
     const dir = roomDir('r1', env);
     mkdirSync(dir, { recursive: true });
-    for (const body of ['{not json', '[]', 'null', '"x"', JSON.stringify({ ...pr, state: 'DRAFT' }), JSON.stringify({ ...pr, number: '7' }), JSON.stringify({ ...pr, failing: 'x' })]) {
+    for (const body of ['{not json', '[]', 'null', '5', '"x"', JSON.stringify({ ...pr, state: 'DRAFT' }), JSON.stringify({ ...pr, number: '7' }), JSON.stringify({ ...pr, failing: 'x' })]) {
       writeFileSync(join(dir, 'pr.json'), body);
       assert.equal(readPr('r1', env), undefined, body);
     }
@@ -65,6 +65,9 @@ test('readPr: a bad optional field is dropped, the rest kept', () => {
       [{ ...base, notice: 'x' }, { ...base, state: 'OPEN' }],
       [{ ...base, dance: { until: 'soon' } }, { ...base, state: 'OPEN' }],
       [{ ...base, dance: 5 }, { ...base, state: 'OPEN' }],
+      [{ ...base, notice: null, dance: null }, { ...base, state: 'OPEN' }],
+      [{ ...base, notice: 5, dance: [] }, { ...base, state: 'OPEN' }],
+      [{ ...base, notice: [] }, { ...base, state: 'OPEN' }],
       [{ ...base, failing: ['lint', 3, null, 'test'] }, { ...base, state: 'OPEN', failing: ['lint', 'test'] }],
       [{ ...base, lastFeedbackAt: 12, reviewDecision: false }, { ...base, state: 'OPEN' }],
       [{ ...base, extra: 'dropped', notice: pr.notice, dance: pr.dance }, { ...base, state: 'OPEN', notice: pr.notice!, dance: pr.dance! }],

@@ -16,7 +16,7 @@ import { LiveRooms } from '../src/live-api.js';
 import type { HookLine } from '../src/events.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { roomActivity } from '../src/activity.js';
-import { parkedState, stillStarting, wakeRoom, wakeSession, type WakeDeps } from '../src/wake.js';
+import { canWake, offersWake, parkedState, stillStarting, wakeRoom, wakeSession, type WakeDeps } from '../src/wake.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 const sendToRoom = async (...args: Parameters<typeof deliverToRoom>) => (await deliverToRoom(...args)).result;
@@ -270,6 +270,19 @@ test('the seat names the session to resume, before the events tail', async () =>
   assert.equal(wakeSession(readRoom('a')!), 'sess-2');
   await wakeRoom('a', process.env, QUICK);
   assert.match(runs()[1], /'--resume' 'sess-2'$/);
+});
+
+test('a seat that is no object is no park: nothing offers the room, and the events name its session', () => {
+  const rec: RoomRecord = { room: 'a', kind: 'scratch', dir: sb.dir, model: 'sonnet', taskType: 'change', createdAt: 1 };
+  mkdirSync(roomDir('a'), { recursive: true });
+  writeFileSync(join(roomDir('a'), 'events.jsonl'), JSON.stringify({ v: 1, ts: 2, room: 'a', session: 's1', event: 'SessionStart' }) + '\n');
+  for (const seat of [5, null]) {
+    const bad = { ...rec, seat: seat as unknown as RoomRecord['seat'] };
+    assert.equal(offersWake(bad), false, String(seat));
+    assert.equal(wakeSession(bad), 's1', String(seat));
+    const elsewhere = { ...bad, resumable: true as const, herdr: { session: 'elsewhere', workspaceId: 'w', paneId: 'p' } };
+    assert.equal(canWake(elsewhere), false, String(seat));
+  }
 });
 
 test('no wake without a usable session id, for a closed room or an unknown one', async () => {

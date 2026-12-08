@@ -5,6 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { procInfo } from '../src/platform.js';
 import { parseArgs } from '../src/cli.js';
 import { writeIndex } from '../src/projects.js';
 import { roomDir } from '../src/paths.js';
@@ -510,9 +511,12 @@ test('runVerify gives the verifier and the cleanup MAITRE_VERIFY_RUN=<run folder
 
 test('runVerify stops a process the verifier left behind with its run marker, and only that one', async () => {
   const pidFile = join(tmpdir(), `maitre-left-${process.pid}-${Date.now()}`);
-  const w = inproc({ claudeBefore: `/bin/sleep 300 >/dev/null 2>&1 & echo $! > '${pidFile}'` });
-  const other = spawn('/bin/sleep', ['300'], { env: { MAITRE_VERIFY_RUN: `${w.runDir}-not` }, stdio: 'ignore' });
+  // Node, not /bin/sleep: macOS hides the environment of Apple's own binaries.
+  const idle = 'setTimeout(()=>{},300000)';
+  const w = inproc({ claudeBefore: `'${process.execPath}' -e '${idle}' >/dev/null 2>&1 & echo $! > '${pidFile}'` });
+  const other = spawn(process.execPath, ['-e', idle], { env: { MAITRE_VERIFY_RUN: `${w.runDir}-not` }, stdio: 'ignore' });
   const alive = (pid: number) => {
+    if (process.platform === 'darwin') return procInfo(pid)?.zombie === false;
     try {
       return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'latin1'));
     } catch {

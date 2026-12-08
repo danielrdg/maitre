@@ -342,10 +342,6 @@ export async function classifyRequest(request: string, env: NodeJS.ProcessEnv = 
   return parseTaskType(await callClaude(prompt, env, routerTimeout(env), classifyArgs(prompt)));
 }
 
-export async function route(request: string, env: NodeJS.ProcessEnv = process.env): Promise<Route> {
-  return (await routeDetailed(request, env)).route;
-}
-
 export async function routeDetailed(request: string, env: NodeJS.ProcessEnv = process.env): Promise<{ route: Route; warning?: string; usage?: RouterUsage }> {
   const projects = readIndex(env);
   const loaded = loadTable(env);

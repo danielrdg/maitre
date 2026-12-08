@@ -184,10 +184,6 @@ export async function agentInfo(paneId: string, env: NodeJS.ProcessEnv = process
   }
 }
 
-export async function agentStatus(paneId: string): Promise<PaneStatus> {
-  return (await agentInfo(paneId)).status;
-}
-
 export async function createWorkspace(opts: {
   cwd: string;
   label: string;
@@ -348,7 +344,9 @@ export async function paneCwd(paneId: string): Promise<string | undefined> {
   return typeof cwd === 'string' ? cwd : undefined;
 }
 
-export async function listWorkspaces(env: NodeJS.ProcessEnv = process.env): Promise<{ id: string; label: string }[]> {
+export type Workspaces = { id: string; label: string }[];
+
+export async function listWorkspaces(env: NodeJS.ProcessEnv = process.env): Promise<Workspaces> {
   const json = await herdr(['workspace', 'list'], env);
   const list: any[] = json?.result?.workspaces ?? [];
   return list.map((w) => ({ id: String(w.workspace_id), label: String(w.label ?? '') }));

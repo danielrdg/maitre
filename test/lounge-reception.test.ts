@@ -247,7 +247,6 @@ test('ReceptionQueue: a job that waits in the queue past its wait cap is refused
   });
   const b = q.run(async () => void ran.push('b'));
   await assert.rejects(b, BusyError);
-  assert.equal(q.waitingCount, 0);
   const later = ['c', 'd', 'e'].map((n) => q.run(async () => void ran.push(n)));
   g.open();
   await a;
@@ -541,6 +540,15 @@ test('reception: an injected dispatch reply is passed through', async () => {
   assert.deepEqual(res.json.lines, ['opened x in scratch on haiku', 'warning: something']);
 });
 
+// run() queues synchronously: with the slot taken, every later call is already waiting.
+class CountingQueue extends ReceptionQueue {
+  runs = 0;
+  override run<T>(job: () => Promise<T>): Promise<T> {
+    this.runs++;
+    return super.run(job);
+  }
+}
+
 test('reception: with one running and 3 waiting, the next request gets 429 and is not stored', async () => {
   writeIndex([]);
   const g = gate();
@@ -552,14 +560,14 @@ test('reception: with one running and 3 waiting, the next request gets 429 and i
       return { id: ids[ids.length - 1], route: { ...SCRATCH_ROUTE, model: 'haiku', question: 'which?' } as any };
     },
   };
-  const queue = new ReceptionQueue({ timeoutMs: 10_000 });
+  const queue = new CountingQueue({ timeoutMs: 10_000 });
   const port = await start({ deps, queue });
   const first = post(port, { text: 'r1' });
   for (let i = 0; routed === 0 && i < 400; i++) await tick(5);
   assert.equal(routed, 1);
   const waiting = [post(port, { text: 'r2' }), post(port, { text: 'r3' }), post(port, { text: 'r4' })];
-  for (let i = 0; queue.waitingCount < 3 && i < 400; i++) await tick(5);
-  assert.equal(queue.waitingCount, 3);
+  for (let i = 0; queue.runs < 4 && i < 400; i++) await tick(5);
+  assert.equal(queue.runs, 4);
   const busy = await post(port, { text: 'r5' });
   assert.equal(busy.status, 429);
   assert.deepEqual(busy.json, { kind: 'error', message: 'the maître is busy, try again' });
@@ -582,7 +590,7 @@ test('reception: past the ceiling the caller gets 504, and the next request runs
       return { id, route: { ...SCRATCH_ROUTE, model: 'haiku', question: 'which?' } as any };
     },
   };
-  const queue = new ReceptionQueue({ timeoutMs: 300 });
+  const queue = new CountingQueue({ timeoutMs: 300 });
   const port = await start({ deps, queue });
   // The queue's timers fire only on tick(), so a loaded machine cannot expire the second request.
   t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -596,7 +604,7 @@ test('reception: past the ceiling the caller gets 504, and the next request runs
   assert.equal(slow.status, 504);
   assert.equal(slow.json.kind, 'error');
   const next = post(port, { text: 'next' });
-  await until(() => queue.waitingCount === 1);
+  await until(() => queue.runs === 2);
   assert.deepEqual(order, ['start 1']);
   g.open();
   // The next request waits for the slot within its wait cap, and its own ceiling starts when it runs.

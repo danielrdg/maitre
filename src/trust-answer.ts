@@ -1,7 +1,7 @@
 import { isClosing } from './closing.js';
 import { ANSWERED_EVENT } from './events.js';
 import { agentInfo, readPane, sendKeys } from './herdr.js';
-import { roomSlug } from './paths.js';
+import { roomSlug, sleep } from './paths.js';
 import { cells, plainOf, promptShown } from './prompt-screen.js';
 import { fileSize, isRecord, liveness, linesSince, probeRoom, readEventsTail, roomEventsFile } from './room-open.js';
 import { ownState, startingOnly } from './room-state.js';
@@ -23,7 +23,6 @@ const POLL_MS = 200;
 const answering = new Set<string>();
 // Per room, the note whose keys may have gone out: never sent twice, even if the dialog is still drawn.
 const sentFor = new Map<string, number>();
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const moved = (): TrustAnswerResult => ({ ok: false, reason: TRUST_MOVED, moved: true });
 const refuse = (reason: string): TrustAnswerResult => ({ ok: false, reason });
 

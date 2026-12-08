@@ -12,11 +12,13 @@ import { outcomesFile } from '../src/outcomes.js';
 import { roomDir } from '../src/paths.js';
 import { writePr, type PrState } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
-import { checkInput, closeRoomTab, openRoom, sendToRoom } from '../src/room-open.js';
+import { checkInput, closeRoomTab, openRoom, deliverToRoom } from '../src/room-open.js';
 import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { openingFile } from '../src/queue.js';
 import { park } from '../src/seats.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+
+const sendToRoom = async (...args: Parameters<typeof deliverToRoom>) => (await deliverToRoom(...args)).result;
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 const FAKE_CLAUDE = fileURLToPath(new URL('../../test/fixtures/fake-claude-router.mjs', import.meta.url));

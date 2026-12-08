@@ -12,13 +12,15 @@ import { readRoom, writeRoom } from '../src/rooms.js';
 import { BRIEF_HEADER } from '../src/room-open.js';
 import { continuedMinutes, hasMinutes, recentMinutes, withMinutes } from '../src/minutes.js';
 import { MAX_BRIEF_BYTES } from '../src/room-open.js';
-import { ROUTER_SYSTEM, RouterError, buildRouterPrompt, classifyArgs, classifyRequest, dispatchRouteDetailed, modelFor, parseRoute, parseTaskType, route, routerArgs, type Route } from '../src/router.js';
+import { ROUTER_SYSTEM, RouterError, buildRouterPrompt, classifyArgs, classifyRequest, dispatchRouteDetailed, modelFor, parseRoute, parseTaskType, routeDetailed, routerArgs, type Route } from '../src/router.js';
 import { ROUTING_FILE, type ModelTable } from '../src/routing-table.js';
 import { readJson } from '../src/config.js';
 import { queuedRooms, readFailed, readQueue } from '../src/doorman.js';
 import { openingFile, queueLock, writeQueue } from '../src/queue.js';
 import { QUEUE_HINT } from '../src/router.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+
+const route = async (...args: Parameters<typeof routeDetailed>) => (await routeDetailed(...args)).route;
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MAITRE = join(ROOT, 'bin', 'maitre');

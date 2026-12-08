@@ -3,7 +3,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unl
 import { join } from 'node:path';
 import { processStart } from './closing.js';
 import { readJson, writeJsonAtomic } from './config.js';
-import { maitreHome, roomSlug } from './paths.js';
+import { maitreHome, roomSlug, sleep } from './paths.js';
 import { isRequestId } from './requests.js';
 import type { Route } from './router.js';
 
@@ -131,8 +131,6 @@ function unlock(path: string, token: string): void {
 
 const busy = (env: NodeJS.ProcessEnv) => new Error(`the queue is locked (${queueLock(env)}); try again`);
 const pause = new Int32Array(new SharedArrayBuffer(4));
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
 function ensureStateDir(env: NodeJS.ProcessEnv): void {
   mkdirSync(stateDir(env), { recursive: true, mode: 0o700 });
 }

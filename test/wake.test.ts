@@ -11,13 +11,15 @@ import { roomDir } from '../src/paths.js';
 import { readPr, writePr } from '../src/pr-state.js';
 import { writeIndex, type Project } from '../src/projects.js';
 import { isOpening, openingFile } from '../src/queue.js';
-import { BRIEF_HEADER, MAX_BRIEF_BYTES, STARTING_TEXT, TRUST_BLOCKED_TEXT, listRoomRows, openRoom, probeRoom, sendToRoom } from '../src/room-open.js';
+import { BRIEF_HEADER, MAX_BRIEF_BYTES, STARTING_TEXT, TRUST_BLOCKED_TEXT, listRoomRows, openRoom, probeRoom, deliverToRoom } from '../src/room-open.js';
 import { LiveRooms } from '../src/live-api.js';
 import type { HookLine } from '../src/events.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { roomActivity } from '../src/activity.js';
 import { parkedState, stillStarting, wakeRoom, wakeSession, type WakeDeps } from '../src/wake.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+
+const sendToRoom = async (...args: Parameters<typeof deliverToRoom>) => (await deliverToRoom(...args)).result;
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MAITRE = join(ROOT, 'bin', 'maitre');

@@ -4,6 +4,13 @@ import { readFile, realpath } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
+export function notAllowed(req: IncomingMessage, res: ServerResponse, allow: string): true {
+  req.resume();
+  res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow });
+  res.end('Method not allowed');
+  return true;
+}
+
 export interface LoungeServer {
   url: string;
   port: number;
@@ -117,7 +124,8 @@ export async function startLoungeServer(opts: {
       const hostHeader = req.headers.host;
       if (hostHeader !== `127.0.0.1:${boundPort}` && hostHeader !== `localhost:${boundPort}`) return deny(403);
       const origin = req.headers.origin;
-      if (origin !== undefined && origin !== `http://127.0.0.1:${boundPort}` && origin !== `http://localhost:${boundPort}`) {
+      const sameOrigin = origin === `http://127.0.0.1:${boundPort}` || origin === `http://localhost:${boundPort}`;
+      if (origin !== undefined && !sameOrigin) {
         return deny(403);
       }
       const cookieName = COOKIE_PREFIX + boundPort;
@@ -156,7 +164,6 @@ export async function startLoungeServer(opts: {
         auth = 'header';
       }
       if (auth === undefined && req.method !== 'GET' && req.method !== 'HEAD') {
-        const sameOrigin = origin === `http://127.0.0.1:${boundPort}` || origin === `http://localhost:${boundPort}`;
         if (!sameOrigin || req.headers['x-maitre-request'] !== '1') return deny(403);
       }
       const queryKey = params.get('key');

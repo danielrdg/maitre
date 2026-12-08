@@ -1,13 +1,13 @@
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { configPath, readJson } from './config.js';
 import { TASK_TYPES, isTaskType, type TaskType } from './task-types.js';
 import { safeLine } from './text.js';
+import { REPO_ROOT } from './paths.js';
 
 export type RouteModel = 'haiku' | 'sonnet' | 'opus';
 export const MODELS: readonly RouteModel[] = ['haiku', 'sonnet', 'opus'];
 export const DEFAULT_MODEL: RouteModel = 'sonnet';
-export const ROUTING_FILE = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'config', 'routing.json');
+export const ROUTING_FILE = join(REPO_ROOT, 'config', 'routing.json');
 
 export type ModelTable = Record<TaskType, RouteModel>;
 

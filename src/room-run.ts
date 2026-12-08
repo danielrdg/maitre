@@ -1,15 +1,14 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:os';
-import { delimiter, dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, dirname } from 'node:path';
 import { cleanEnv } from './env.js';
 import { writeHookSettings } from './hook-settings.js';
-import { maitreHome, roomSlug } from './paths.js';
+import { maitreHome, roomSlug, MAITRE_BIN } from './paths.js';
 import { START_EVENT, bootId } from './events.js';
 import { appendRoomLine } from './status.js';
 
-const BIN_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bin');
+const BIN_DIR = dirname(MAITRE_BIN);
 
 export const ROOM_PROMPT =
   'You are running inside a maître room. When you start waiting on something outside your control (CI, a build, a review bot), run `maitre status waiting "<what>"`. When you resume, run `maitre status working "<what>"`.';

@@ -1,6 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
-import { delimiter, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, dirname, join } from 'node:path';
 import { readJson, writeJsonAtomic } from './config.js';
 import { cleanEnv } from './env.js';
 import {
@@ -14,6 +13,7 @@ import {
   herdrSession,
   listPanes,
   listWorkspaces,
+  type Workspaces,
   readPane,
   runInPane,
   shellQuote,
@@ -21,8 +21,8 @@ import {
 import { writeReceptionSettings } from './hook-settings.js';
 import { liveLounge, type LoungeInfo } from './lounge-file.js';
 import { openWindow, ticketUrl, uiLang } from './open-app.js';
-import { maitreHome } from './paths.js';
-import { closeLabeledTabs, closeRoomTabs, isRecord, liveness, lostClaude, markNotRunning, probeRoom, roomLabel } from './room-open.js';
+import { maitreHome, sleep, MAITRE_BIN, REPO_ROOT } from './paths.js';
+import { closeLabeledTabs, closeRoomTabs, isRecord, liveness, lostClaude, markNotRunning, probeRoom, roomLabel, MODEL } from './room-open.js';
 import { runForeground } from './room-run.js';
 import { stillStarting } from './wake.js';
 import { isOpening } from './queue.js';
@@ -32,18 +32,14 @@ import { handleTrust, type TrustResult } from './trust.js';
 export const RECEPTION_LABEL = 'reception';
 export const LOUNGE_LABEL = 'lounge';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const BIN_DIR = join(ROOT, 'bin');
-const MAITRE_BIN = join(BIN_DIR, 'maitre');
-const PROMPT_FILE = join(ROOT, 'reception', 'PROMPT.md');
+const BIN_DIR = dirname(MAITRE_BIN);
+const PROMPT_FILE = join(REPO_ROOT, 'reception', 'PROMPT.md');
 const DEFAULT_MODEL = 'sonnet';
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,63}$/;
 const LOUNGE_URL = /^http:\/\/(?:127\.0\.0\.1|localhost):[0-9]{1,5}\/\?key=[0-9a-f]{64}(?:&lang=pt-BR)?$/;
 const LOUNGE_WAIT_MS = 10_000;
 const POLL_MS = 100;
 export const SERVICE_NOTE = 'lounge: run maitre open or use the maître icon';
 
-type Workspaces = { id: string; label: string }[];
 interface Tab {
   workspaceId: string;
   paneId: string;
@@ -53,8 +49,6 @@ interface Tabs {
   reception?: Tab;
   lounge?: Tab & { url?: string; loungePid?: number };
 }
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export function receptionDir(env: NodeJS.ProcessEnv = process.env): string {
   const dir = join(maitreHome(env), 'reception');

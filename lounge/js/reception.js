@@ -319,9 +319,7 @@ export function bootPrompt(doc = document) {
     if (session.busy || !input.value.trim()) return;
     input.disabled = true;
     show(tr('reception.thinking'), 'thinking');
-    const done = await session.submit(input.value);
-    if (!done) { input.disabled = false; return; }
-    const { kind, view } = done;
+    const { kind, view } = await session.submit(input.value);
     show(view.balloon, kind);
     if (view.closeAfterMs) {
       input.value = '';

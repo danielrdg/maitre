@@ -1,11 +1,10 @@
 import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { HOOK_EVENTS } from './events.js';
-import { maitreHome } from './paths.js';
+import { maitreHome, REPO_ROOT } from './paths.js';
 
-const HOOKS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'hooks');
+const HOOKS_DIR = join(REPO_ROOT, 'hooks');
 const HOOK_SCRIPT = join(HOOKS_DIR, 'maitre-hook.mjs');
 const REQUEST_HOOK = join(HOOKS_DIR, 'reception-request.mjs');
 const GUARD_HOOK = join(HOOKS_DIR, 'reception-guard.mjs');

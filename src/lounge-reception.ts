@@ -12,7 +12,7 @@ import { isClosing } from './closing.js';
 import { ANSWERED_EVENT } from './events.js';
 import { roomActivity } from './activity.js';
 import { conversationTurns } from './conversation.js';
-import { LOUNGE_LOCK_WAIT_MS, StaleDelivery, deliverToRoom, describeDelivery, isRecord, probeRoom, readEventsTail, MAX_BRIEF_BYTES, roomEventsFile, roomLabel, type Delivered } from './room-open.js';
+import { LOUNGE_LOCK_WAIT_MS, StaleDelivery, deliverToRoom, describeDelivery, isRecord, probeRoom, readEventsTail, MAX_BRIEF_BYTES, roomEventsFile, roomLabel, type Delivered, confirmOpts } from './room-open.js';
 import { DECLARED_TOOL, blockHidden, ownState, startingOnly, type Block, type RoomState } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { answerable, dispatchRouteDetailed, isRequestId, readRequests, routeRequests, storedRequestIds } from './router.js';
@@ -21,6 +21,7 @@ import { appendRoomLine } from './status.js';
 import { unsafeLine } from './text.js';
 import { answerTrust, type TrustAnswerResult, type TrustChoice } from './trust-answer.js';
 import { wakeRoom } from './wake.js';
+import { notAllowed } from './lounge-server.js';
 
 export type WakeFn = (room: string, env: NodeJS.ProcessEnv) => Promise<{ resumed: boolean; lines: string[]; needsYou: boolean }>;
 export type AnswerFn = (room: string, answer: Answer, env: NodeJS.ProcessEnv) => Promise<AnswerResult>;
@@ -96,10 +97,6 @@ export class ReceptionQueue {
     this.waitMs = opts.waitMs ?? RECEPTION_WAIT_MS;
   }
 
-  get waitingCount(): number {
-    return this.waiting.length;
-  }
-
   run<T>(job: () => Promise<T>): Promise<T> {
     if (this.running && this.waiting.length >= this.maxWaiting) return Promise.reject(new BusyError());
     return new Promise<T>((resolve, reject) => {
@@ -152,11 +149,6 @@ function checkReception(body: unknown, env: NodeJS.ProcessEnv): Checked {
   } catch (err) {
     return { error: (err as Error).message };
   }
-}
-
-function confirmOpts(env: NodeJS.ProcessEnv): { confirmMs?: number } {
-  const ms = Number(env.MAITRE_SEND_CONFIRM_MS);
-  return Number.isFinite(ms) && ms > 0 ? { confirmMs: ms } : {};
 }
 
 export async function handleReception(body: unknown, env: NodeJS.ProcessEnv, deps: ReceptionDeps = {}): Promise<{ status: number; json: ReceptionReply }> {
@@ -264,13 +256,6 @@ function send(res: ServerResponse, status: number, json: unknown, extra: Record<
 
 const fail = (res: ServerResponse, status: number, message: string, extra: Record<string, string> = {}) =>
   send(res, status, { kind: 'error', message }, extra);
-
-function notAllowed(req: IncomingMessage, res: ServerResponse, allow = 'POST'): true {
-  req.resume();
-  res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow });
-  res.end('Method not allowed');
-  return true;
-}
 
 function isJson(req: IncomingMessage): boolean {
   const type = (req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
@@ -712,13 +697,13 @@ export function receptionRoutes(opts: {
 
   return (req, res, url, auth) => {
     if (url.pathname === '/api/reception') {
-      if (req.method !== 'POST') return notAllowed(req, res);
+      if (req.method !== 'POST') return notAllowed(req, res, 'POST');
       guard(res, reception(req, res, queue, env, deps));
       return true;
     }
     const f = FLOOR_PATH.exec(url.pathname);
     if (f !== null) {
-      if (req.method !== 'POST') return notAllowed(req, res);
+      if (req.method !== 'POST') return notAllowed(req, res, 'POST');
       let project: string;
       try {
         project = decodeURIComponent(f[1]);
@@ -739,7 +724,7 @@ export function receptionRoutes(opts: {
     if (m !== null) {
       const read = m[2] === 'conversation';
       if (read && req.method !== 'GET') return notAllowed(req, res, 'GET');
-      if (!read && req.method !== 'POST') return notAllowed(req, res);
+      if (!read && req.method !== 'POST') return notAllowed(req, res, 'POST');
       // A room's own words: a page of the lounge asks for them, never a link or an image tag.
       if (read && auth !== 'header' && req.headers['x-maitre-request'] !== '1') {
         req.resume();

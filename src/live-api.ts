@@ -17,6 +17,7 @@ import { couchHolds, parked, readRoom, type RoomRecord } from './rooms.js';
 import { RoomSessions, isStartingNote, newRun, modelKey, shownBlock, startingOnly, type RoomState } from './room-state.js';
 import { safeLine } from './text.js';
 import { isSessionId, offersWake, unfinishedClose } from './wake.js';
+import { notAllowed } from './lounge-server.js';
 
 const PING_MS = 15_000;
 // Unsent bytes a stream may hold: past it the client is dropped, and EventSource reconnects to a fresh snapshot.
@@ -621,12 +622,6 @@ export const guestKey = (room: string, session: string): string => `${room}~${se
 
 const withoutPosition = ({ queuePosition: _p, ...r }: RoomState): RoomState => r;
 
-function notAllowed(res: ServerResponse, allow: string): true {
-  res.writeHead(405, { 'content-type': 'text/plain; charset=utf-8', allow });
-  res.end('Method not allowed');
-  return true;
-}
-
 type Routes = (req: IncomingMessage, res: ServerResponse, url: URL, auth?: LoungeAuth) => boolean;
 
 export function liveRoutes(rooms: LiveRooms, opts: { pingMs?: number; tickets?: TicketStore; reception?: Routes } = {}): Routes {
@@ -635,7 +630,7 @@ export function liveRoutes(rooms: LiveRooms, opts: { pingMs?: number; tickets?: 
   const reception = opts.reception;
   return (req, res, url, auth) => {
     if (url.pathname === '/api/ticket' && tickets) {
-      if (req.method !== 'POST') return notAllowed(res, 'POST');
+      if (req.method !== 'POST') return notAllowed(req, res, 'POST');
       req.resume();
       if (auth !== 'header') {
         res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' });
@@ -652,7 +647,7 @@ export function liveRoutes(rooms: LiveRooms, opts: { pingMs?: number; tickets?: 
     }
 
     if (url.pathname === '/api/state') {
-      if (req.method !== 'GET' && req.method !== 'HEAD') return notAllowed(res, 'GET, HEAD');
+      if (req.method !== 'GET' && req.method !== 'HEAD') return notAllowed(req, res, 'GET, HEAD');
       const body = JSON.stringify({ rooms: rooms.snapshot() });
       res.writeHead(200, {
         'content-type': 'application/json; charset=utf-8',
@@ -665,7 +660,7 @@ export function liveRoutes(rooms: LiveRooms, opts: { pingMs?: number; tickets?: 
     }
 
     if (url.pathname === '/api/events') {
-      if (req.method !== 'GET') return notAllowed(res, 'GET');
+      if (req.method !== 'GET') return notAllowed(req, res, 'GET');
       res.writeHead(200, {
         'content-type': 'text/event-stream',
         'cache-control': 'no-cache',

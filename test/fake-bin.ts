@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeExe } from './fake-exe.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,8 +32,7 @@ export function fakeBin(): FakeBin {
     bin,
     add(name, opts = {}) {
       const path = join(bin, name);
-      writeFileSync(path, `#!/bin/sh\n${opts.before !== undefined ? `${opts.before}\n` : ''}exec "${process.execPath}" "${FAKE}" "${logs}" "${name}" "$@"\n`);
-      chmodSync(path, 0o755);
+      writeExe(path, `#!/bin/sh\n${opts.before !== undefined ? `${opts.before}\n` : ''}exec "${process.execPath}" "${FAKE}" "${logs}" "${name}" "$@"\n`);
       if (opts.stdout !== undefined) writeFileSync(join(logs, `${name}.stdout`), opts.stdout);
       if (opts.exit !== undefined) writeFileSync(join(logs, `${name}.exit`), String(opts.exit));
       if (opts.spawn !== undefined) writeFileSync(join(logs, `${name}.spawn`), JSON.stringify(opts.spawn));

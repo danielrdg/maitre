@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
@@ -9,6 +9,8 @@ import type { HookLine } from '../src/events.js';
 import { roomDir, roomSlug } from '../src/paths.js';
 import { LiveRooms } from '../src/live-api.js';
 import { hookSettings } from '../src/hook-settings.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const HOOK = join(ROOT, 'hooks', 'maitre-hook.mjs');
@@ -513,7 +515,7 @@ test('the hook stores transcript_path as transcript, capped, and omits it when a
 
 // Claude Code's background sessions keep the room's env (MAITRE_ROOM, MAITRE_RUN_PID) but live in a daemon that
 // does not descend from the room's `maitre room run`: the hook tells them apart by ancestry alone.
-test("a line from a process that does not descend from the room's run is marked outside, and the lounge shows it apart", async () => {
+test("a line from a process that does not descend from the room's run is marked outside, and the lounge shows it apart", { skip: process.platform !== 'linux' && 'hooks/maitre-hook.mjs reads ancestry from /proc' }, async () => {
   const home = tmpHome();
   const sibling = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
   try {
@@ -541,7 +543,7 @@ test("a line from a process that does not descend from the room's run is marked 
   }
 });
 
-test("the room's own Claude several processes below the run (a shell between) is still the room's", () => {
+test("the room's own Claude several processes below the run (a shell between) is still the room's", { skip: process.platform !== 'linux' && 'hooks/maitre-hook.mjs reads ancestry from /proc' }, () => {
   const home = tmpHome();
   const sibling = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore' });
   try {

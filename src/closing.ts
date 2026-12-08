@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, linkSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { roomDir } from './paths.js';
+import { SYS, procInfo, type Sys } from './platform.js';
 
 // The per-room closing marker: one closer at a time, and a room being closed takes no new messages.
 export interface ClosingMarker {
   pid: number;
   token: string;
-  // The closer's start time (/proc/<pid>/stat field 22): a reused pid has another one.
+  // The closer's start time (processStart): a reused pid has another one.
   start?: string;
   minutes?: string;
   // The createdAt of the record being closed: minutes are reused only for that same opening of the room.
@@ -21,7 +22,7 @@ export interface ClosingMarker {
   at?: number;
 }
 
-// Only where the closer's start time cannot be read (no /proc): a marker its heartbeat stopped touching
+// Only where the closer's start time cannot be read: a marker its heartbeat stopped touching
 // for this long is a dead closer's. With a start time, a reused pid is already told apart.
 export const MARKER_MAX_AGE_MS = 15 * 60_000;
 // However alive its closer: a close that hangs (a call that never returns, its heartbeat still beating) must
@@ -68,7 +69,16 @@ function parseMarker(path: string): ClosingMarker | undefined {
 
 const stored = ({ at: _at, ...m }: ClosingMarker): ClosingMarker => m;
 
-export function processStart(pid: number): string | undefined {
+// Our own never changes, and off Linux each read spawns a process (about a second of PowerShell).
+let ownStart: string | undefined;
+
+export function processStart(pid: number, sys: Sys = SYS): string | undefined {
+  if (sys.platform === 'darwin' || sys.platform === 'win32') {
+    if (pid !== process.pid || sys !== SYS) return procInfo(pid, sys)?.start;
+    // A failed read is kept too (''): each retry could block for the command's whole timeout.
+    ownStart ??= procInfo(pid, sys)?.start ?? '';
+    return ownStart || undefined;
+  }
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'utf8');
     // The command name (field 2) may hold spaces and parentheses: count from the last ')'.

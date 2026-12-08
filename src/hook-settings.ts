@@ -9,13 +9,15 @@ const HOOK_SCRIPT = join(HOOKS_DIR, 'maitre-hook.mjs');
 const REQUEST_HOOK = join(HOOKS_DIR, 'reception-request.mjs');
 const GUARD_HOOK = join(HOOKS_DIR, 'reception-guard.mjs');
 
-function quote(path: string): string {
+function quote(raw: string, platform: NodeJS.Platform = process.platform): string {
+  // Windows separates with backslashes; node and the shells there take forward slashes too.
+  const path = platform === 'win32' ? raw.replaceAll('\\', '/') : raw;
   if (/["$`\\]/.test(path)) throw new Error(`unsafe path for a hook command: ${path}`);
   return `"${path}"`;
 }
 
-export function hookSettings(hookScriptPath: string, nodePath: string = process.execPath): object {
-  const command = `${quote(nodePath)} ${quote(resolve(hookScriptPath))}`;
+export function hookSettings(hookScriptPath: string, nodePath: string = process.execPath, platform: NodeJS.Platform = process.platform): object {
+  const command = `${quote(nodePath, platform)} ${quote(resolve(hookScriptPath), platform)}`;
   const hooks: Record<string, unknown> = {};
   for (const ev of HOOK_EVENTS) hooks[ev] = [{ hooks: [{ type: 'command', command }] }];
   return { hooks };

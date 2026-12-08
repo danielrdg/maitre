@@ -1,5 +1,7 @@
-import { test } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
+import { basePath } from './herdr-sandbox.js';
+import { writeExe } from './fake-exe.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -13,6 +15,8 @@ import { readIndex, writeIndex } from '../src/projects.js';
 import { transcriptLines } from '../src/transcripts.js';
 import type { TaskType } from '../src/task-types.js';
 import { assistant, at, meta, user, writeTranscript } from './transcript-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MAITRE = join(ROOT, 'bin', 'maitre');
@@ -242,8 +246,8 @@ test(
       for (const bad of [f.prompt!, LATER(f.id), f.id]) assert.ok(!raw.includes(bad), bad);
     }
     for (const bad of ['feat/cart', url, 'github.com', '/code/', 'pull/41']) assert.ok(!raw.includes(bad), bad);
-    assert.equal(statSync(historyFile(b.env)).mode & 0o777, 0o600);
-    assert.equal(statSync(saltFile(b.env)).mode & 0o777, 0o600);
+    assert.equal(statSync(historyFile(b.env)).mode & 0o777, mode(0o600));
+    assert.equal(statSync(saltFile(b.env)).mode & 0o777, mode(0o600));
   }),
 );
 
@@ -700,8 +704,7 @@ test(
     const bin = join(b.root, 'fakes');
     mkdirSync(bin);
     for (const [name, script] of [['claude', FAKE_CLAUDE], ['gh', FAKE_GH]] as const) {
-      writeFileSync(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-      chmodSync(join(bin, name), 0o755);
+      writeExe(join(bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
     }
     const ghData = join(b.root, 'gh-data.json');
     writeFileSync(ghData, '{}');
@@ -709,7 +712,7 @@ test(
     const ghLog = join(b.root, 'gh.log');
     const env: NodeJS.ProcessEnv = {
       ...b.env,
-      PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter),
+      PATH: [bin, ...basePath()].join(delimiter),
       FAKE_CLAUDE_STDOUT: envelope({ taskType: 'build' }),
       FAKE_CLAUDE_LOG: claudeLog,
       FAKE_GH_DATA: ghData,

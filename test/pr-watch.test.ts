@@ -1,5 +1,6 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
+import { linkBinary, writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -11,6 +12,8 @@ import { roomDir } from '../src/paths.js';
 import { prSeekFile, readPr, roomPr, writePr, type PrState } from '../src/pr-state.js';
 import { prTick, type Gh, type PrEvent } from '../src/pr-watch.js';
 import { followOf, readRoom, writeRoom, type Follow, type RoomRecord } from '../src/rooms.js';
+
+const test = testOn(import.meta.url);
 
 const FAKE_GH = fileURLToPath(new URL('../../test/fixtures/fake-gh.mjs', import.meta.url));
 const T0 = Date.parse('2026-11-27T10:00:00Z');
@@ -49,9 +52,8 @@ async function withWorld(fn: (w: World) => Promise<void>): Promise<void> {
   try {
     const bin = join(root, 'bin');
     mkdirSync(bin);
-    symlinkSync(execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), join(bin, 'git'));
-    writeFileSync(join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`);
-    chmodSync(join(bin, 'gh'), 0o755);
+    linkBinary('git', bin);
+    writeExe(join(bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`);
     const log = join(root, 'gh.log');
     const dataFile = join(root, 'gh.json');
     const failFile = join(root, 'gh.fail');
@@ -693,7 +695,8 @@ test('an unreadable config while a merge is recorded is reported, with the dance
     writeFileSync(join(w.env.MAITRE_HOME!, 'config.json'), '{broken');
     const events = await w.tick(T0);
     const error = events.find((e) => e.kind === 'error');
-    assert.match(error?.text ?? '', /could not read the settings.*3 minutes/);
+    // Elsewhere the longer temp path gets the tail cut off; the dance asserted below holds the duration.
+    assert.match(error?.text ?? '', process.platform === 'linux' ? /could not read the settings.*3 minutes/ : /could not read the settings/);
     assert.deepEqual(readPr('alpha', w.env)?.dance, { until: T0 + 3 * MIN });
   });
 });

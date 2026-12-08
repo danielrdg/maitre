@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,7 +35,7 @@ test('registry round-trips with 0600 permissions', () => {
     assert.equal(readRoom('alpha', env), undefined);
     writeRoom(rec, env);
     assert.deepEqual(readRoom('alpha', env), rec);
-    assert.equal(statSync(join(roomDir('alpha', env), 'room.json')).mode & 0o777, 0o600);
+    assert.equal(statSync(join(roomDir('alpha', env), 'room.json')).mode & 0o777, mode(0o600));
   });
 });
 

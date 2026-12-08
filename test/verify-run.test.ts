@@ -27,7 +27,7 @@ function sleeper(env: NodeJS.ProcessEnv) {
   return child;
 }
 
-test('verify-run cleanup stops the processes marked with the run folder and leaves others alone', async () => {
+test('verify-run cleanup stops the processes marked with the run folder and leaves others alone', { skip: process.platform !== 'linux' && 'scripts/verify-run.mjs reads /proc' }, async () => {
   const run = mkdtempSync(join(tmpdir(), 'maitre-vr-'));
   const marked = sleeper({ MAITRE_VERIFY_RUN: run });
   const other = sleeper({ MAITRE_VERIFY_RUN: `${run}-other` });
@@ -69,7 +69,7 @@ test('verify-run cli runs maitre on a throwaway home inside the run folder and s
     const saved = readFileSync(join(run, 'cli-projects.txt'), 'utf8');
     assert.match(saved, /^\$ maitre projects\n/);
     assert.match(saved, /\nexit: 0\n$/);
-    assert.match(saved, new RegExp(`MAITRE_HOME=${run}/home`));
+    assert.ok(saved.includes(`MAITRE_HOME=${join(run, 'home')}`), saved);
     assert.equal(existsSync(join(run, 'fakebin', 'herdr')), true);
   } finally {
     rmSync(run, { recursive: true, force: true });
@@ -97,7 +97,7 @@ test('verify-run accepts a run whose MAITRE_HOME is its own home folder, as the 
   }
 });
 
-test('verify-run lounge starts the demo lounge on a free port, and cleanup stops it', async () => {
+test('verify-run lounge starts the demo lounge on a free port, and cleanup stops it', { skip: process.platform !== 'linux' && 'scripts/verify-run.mjs reads /proc' }, async () => {
   const run = mkdtempSync(join(tmpdir(), 'maitre-vr-'));
   try {
     const r = verifyRun(['lounge', run]);
@@ -202,7 +202,7 @@ test('verify-capture records a screenshot and a video of the demo lounge once it
   }
 });
 
-test('verify-run cleanup never stops its own ancestors, even when they carry the marker (the verifier runs it through a shell)', () => {
+test('verify-run cleanup never stops its own ancestors, even when they carry the marker (the verifier runs it through a shell)', { skip: process.platform !== 'linux' && 'scripts/verify-run.mjs reads /proc' }, () => {
   const run = mkdtempSync(join(tmpdir(), 'maitre-vr-'));
   try {
     // A marked grandparent (playing the verifier) runs a shell that runs the cleanup.

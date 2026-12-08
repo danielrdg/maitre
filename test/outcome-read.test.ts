@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { joinOutcomes, parseOutcomeLine, readOutcomes, spanMs, type Outcome } from '../src/outcome-read.js';
 import { OUTCOMES, outcomesFile } from '../src/outcomes.js';
+
+const test = testOn(import.meta.url);
 
 function home(): { env: NodeJS.ProcessEnv; file: string; done: () => void } {
   const dir = mkdtempSync(join(tmpdir(), 'maitre-outread-'));

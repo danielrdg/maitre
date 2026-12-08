@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { listRooms } from '../src/rooms.js';
 import type { Project } from '../src/projects.js';
 import { createScratch, createWorktree } from '../src/worktree.js';
+
+const test = testOn(import.meta.url);
 
 const GIT_ENV = {
   GIT_AUTHOR_NAME: 't',
@@ -131,7 +133,7 @@ test('createScratch makes a 0700 dir under scratch/', () => {
   setup(({ env }) => {
     const dir = createScratch('Notes', env);
     assert.equal(dir, join(env.MAITRE_HOME!, 'scratch', 'notes'));
-    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.equal(statSync(dir).mode & 0o777, mode(0o700));
   });
 });
 

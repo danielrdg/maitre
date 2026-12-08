@@ -1,4 +1,5 @@
-import { readdirSync, statSync, existsSync } from 'node:fs';
+import { readdirSync, realpathSync, statSync, existsSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -30,5 +31,26 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const res = spawnSync(process.execPath, ['--test', ...files], { stdio: 'inherit' });
+// macOS's temp folder is behind a symlink (/var) and Windows' may be a short 8.3 name: tests compare the
+// paths git and the shell print, which are the real ones.
+const env = { ...process.env };
+if (process.platform === 'darwin') env.TMPDIR = realpathSync(tmpdir());
+if (process.platform === 'win32') {
+  env.TEMP = env.TMP = realpathSync.native(tmpdir());
+  // Git for Windows' system config turns on core.autocrlf; the sandboxes run git without it.
+  env.GIT_CONFIG_NOSYSTEM = '1';
+  // The variable is `Path` there, and tests copy the environment into plain objects and read PATH.
+  const { Path } = env;
+  if (Path !== undefined) {
+    delete env.Path;
+    env.PATH = Path;
+  }
+  // The stand-in programs of the tests (test/fake-exe.ts).
+  const csc = join(env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  const built = spawnSync(csc, ['/nologo', '/out:dist\\win32-shim.exe', 'test\\fixtures\\win32-shim.cs'], { stdio: 'inherit' });
+  if (built.status !== 0) console.error('could not build the stand-in launcher: tests that fake a program will fail');
+}
+// A hang on a new platform fails by name instead of running into the job's limit.
+const limit = process.platform === 'linux' ? [] : ['--test-timeout=600000'];
+const res = spawnSync(process.execPath, ['--test', ...limit, ...files], { stdio: 'inherit', env });
 process.exit(res.status ?? 1);

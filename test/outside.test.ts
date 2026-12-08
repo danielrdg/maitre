@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, readdirSync, renameSync } from 'node:fs';
@@ -28,6 +28,8 @@ import { roomActivity } from '../src/activity.js';
 import { roomDir } from '../src/paths.js';
 import { writeRoom, type RoomRecord } from '../src/rooms.js';
 import { CLAUDE_EXE, fakeProc, fixtureEnv, onlyPids, writeEntry } from './outside-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const FAKE_SESSION = fileURLToPath(new URL('../../test/fixtures/fake-claude-session.mjs', import.meta.url));
 const UID = 1000;
@@ -492,7 +494,7 @@ test('the transcript cache holds 256 entries and drops the oldest', withWorld((w
   assert.equal(reads, 258, 'the oldest of 257 was dropped');
 }));
 
-test('real /proc, isolated: a spawned fake session is read through onlyPids and listed as terminal', withWorld(async (w) => {
+test('real /proc, isolated: a spawned fake session is read through onlyPids and listed as terminal', { skip: process.platform !== 'linux' && 'reads the real /proc' }, withWorld(async (w) => {
   const cwd = w.work;
   let child: ChildProcess | undefined;
   try {

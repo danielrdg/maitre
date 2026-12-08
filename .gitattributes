@@ -1,1 +1,6 @@
+# LF on every checkout (tests compare file contents); fixtures captured with CRLF stay as stored.
+* text=auto eol=lf
+*.ansi -text
+lounge/fonts/OFL-*.txt -text
+# cmd.exe misreads a batch file with LF line ends.
 *.cmd text eol=crlf

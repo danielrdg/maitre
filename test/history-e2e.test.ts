@@ -1,5 +1,8 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { findBinary } from '../src/open-app.js';
+import { writeExe } from './fake-exe.js';
+import { mode } from './win32.js';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
@@ -108,8 +111,7 @@ before(() => {
   now = Date.now();
   sb = herdrSandbox();
   for (const [name, script] of [['claude', FAKE_CLAUDE], ['gh', FAKE_GH]]) {
-    writeFileSync(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-    chmodSync(join(sb.bin, name), 0o755);
+    writeExe(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
   }
   const userHome = join(sb.dir, 'user');
   mkdirSync(userHome);
@@ -148,7 +150,7 @@ after(() => sb.restore());
 
 test('1. the sandbox: fakes first on PATH, every home under the sandbox', () => {
   for (const n of ['claude', 'gh']) {
-    const p = spawnSync('sh', ['-c', `command -v ${n}`], { env: sb.env, encoding: 'utf8' }).stdout.trim();
+    const p = findBinary(n, sb.env) ?? '';
     assert.ok(p.startsWith(sb.bin), p);
   }
   for (const e of [sb.env, process.env]) {
@@ -189,7 +191,7 @@ test('4. yes imports A (once, from its newest copy), B and C', () => {
   assert.ok(ghCalls.length <= 10 * 3);
   for (const argv of ghCalls) assert.match(argv[2]!, /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+$/);
 
-  assert.equal(statSync(historyFile(sb.env)).mode & 0o777, 0o600);
+  assert.equal(statSync(historyFile(sb.env)).mode & 0o777, mode(0o600));
   assert.equal(historyText().trim().split('\n').length, 3);
   const salt = readFileSync(saltFile(sb.env), 'utf8');
   const by = new Map(readHistory(sb.env).sessions.map((h) => [h.session, h]));

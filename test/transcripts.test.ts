@@ -1,11 +1,13 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { claudeProjectsDir, findTranscripts, TranscriptSkip, transcriptLines } from '../src/transcripts.js';
 import { user, writeTranscript } from './transcript-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -41,9 +43,9 @@ test("findTranscripts lists each project folder's top-level jsonl files within t
 });
 
 test('claudeProjectsDir follows an absolute CLAUDE_CONFIG_DIR, else HOME/.claude', () => {
-  assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: '/cfg', HOME: '/home/x' }), '/cfg/projects');
-  assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: 'cfg', HOME: '/home/x' }), '/home/x/.claude/projects');
-  assert.equal(claudeProjectsDir({ HOME: '/home/x' }), '/home/x/.claude/projects');
+  assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: '/cfg', HOME: '/home/x' }), join('/cfg', 'projects'));
+  assert.equal(claudeProjectsDir({ CLAUDE_CONFIG_DIR: 'cfg', HOME: '/home/x' }), join('/home/x', '.claude', 'projects'));
+  assert.equal(claudeProjectsDir({ HOME: '/home/x' }), join('/home/x', '.claude', 'projects'));
   assert.equal(claudeProjectsDir({}), join(homedir(), '.claude', 'projects'));
 });
 
@@ -86,17 +88,18 @@ test('a file over maxFileBytes is too big before any line', () => {
   });
 });
 
-test('an early break by the consumer closes the file', () => {
+test('an early break by the consumer closes the file', { skip: process.platform === 'win32' && 'Windows lists no open descriptors' }, () => {
+  const fds = process.platform === 'linux' ? '/proc/self/fd' : '/dev/fd';
   withDir((d) => {
     const path = writeTranscript(d, 'p', 's', ['one', 'two', 'three']);
-    const before = execFileSync('ls', [`/proc/${process.pid}/fd`], { encoding: 'utf8' }).split('\n').length;
+    const before = readdirSync(fds).length;
     for (let i = 0; i < 50; i++) {
       for (const l of transcriptLines(path)) {
         assert.equal(l, 'one');
         break;
       }
     }
-    const after = execFileSync('ls', [`/proc/${process.pid}/fd`], { encoding: 'utf8' }).split('\n').length;
+    const after = readdirSync(fds).length;
     assert.ok(after - before < 5, `fds leaked: ${before} -> ${after}`);
   });
 });

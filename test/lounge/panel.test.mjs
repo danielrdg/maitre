@@ -1412,3 +1412,28 @@ test('refreshUsage leaves a panel that no longer shows the line alone', () => {
   refreshUsage(root, panelModel(agent, 'en', 1000 + 3 * 60000));
   assert.equal(line.textContent, t('panel.minutes', 'en', { minutes: 0 }));
 });
+
+// A room whose backend cannot type: its block carries the prompt id its hook waits on, so it takes the sessions' buttons.
+test("a hook-answered room offers the sessions' buttons and sends the room's own body", () => {
+  const draw = block => {
+    const root = clickDoc();
+    const sent = [];
+    renderPanel(root, panelModel(blockedRoom(block)), () => assert.fail('the demo answer'), { onRoomAnswer: b => sent.push(b) });
+    return { root, sent };
+  };
+  const mcp = draw(permission({ tool: 'mcp__x__send', promptId: 'p1' }));
+  assert.deepEqual(answerButtons(mcp.root).map(buttonText), ['Yes, this time', 'No']);
+  const id = permission().toolUseId;
+  answerButtons(mcp.root)[0].listeners.click();
+  assert.deepEqual(mcp.sent, [{ toolUseId: id, choice: 'yes-once' }]);
+  const plan = panelModel(blockedRoom(permission({ tool: 'ExitPlanMode', promptId: 'p1' })));
+  assert.equal(plan.block.readOnly, true);
+  assert.equal(plan.block.note, t('panel.answerInTerminal'));
+  const q = panelModel(blockedRoom({ ...sessionQuestion({ promptId: 'p1' }), toolUseId: 'tu9' }));
+  assert.equal(q.block.freeText, false);
+  assert.deepEqual(q.block.options.map(o => o.choice), ['dev', 'prod']);
+  assert.equal(panelModel(blockedRoom(permission({ tool: 'mcp__x__send' }))).block.readOnly, true, 'a room answered on screen is unchanged');
+  // Yes approves the whole input, so none of a long line may be cut off.
+  const long = draw(permission({ input: `echo ${'x '.repeat(1500)}`, promptId: 'p1' }));
+  assert.equal(walkNodes(long.root).find(n => n.tag === 'div' && String(n.className).startsWith('input')).className, 'input whole');
+});

@@ -15,10 +15,12 @@ import { startLoungeServer, type LoungeServer } from '../src/lounge-server.js';
 import type { ProcInfo, ScanDeps } from '../src/outside.js';
 import type { RoomState } from '../src/room-state.js';
 import { CANNOT_MESSAGE, actionsFor, REFUSE_BACKSLASH, REFUSE_BANG, REFUSE_BUSY, REFUSE_DRAFT, REFUSE_IN_MODE, REFUSE_SLASH, REFUSE_WAITING, TWO_AT_ONCE, TYPED, TYPED_UNCONFIRMED } from '../src/session-actions.js';
-import { DEFAULT_DENY, DecisionBoard, MOVED, NOT_PICKED, STALE_MS, answerSession } from '../src/session-decisions.js';
+import { DEFAULT_DENY, DecisionBoard, MOVED, NOT_PICKED, STALE_MS, answerSession, roomKey } from '../src/session-decisions.js';
 import { replaySessions } from '../src/session-files.js';
 import { HOOK_BODY_MAX, HOOK_CAPS, HOOK_PROTOCOL, hookLine, interactive, sessionRoutes, type SessionRouteDeps } from '../src/session-routes.js';
 import { HOOK_EVENTS } from '../src/events.js';
+import { IN_WINDOW, NOT_WAITING, answerRoom } from '../src/answer.js';
+import { roomDir } from '../src/paths.js';
 import { scanOutside } from '../src/outside.js';
 import { HOOK_PROTOCOL as PROTOCOL_FILE } from '../src/session-protocol.js';
 import { LiveSessions, MAX_SESSIONS, SHOW_GRACE_MS, sessionKey, type SessionsDeps } from '../src/sessions.js';
@@ -1415,4 +1417,88 @@ test('conversation: GET only, and read like the other lounge reads (token header
   assert.equal(await call({}), 403, 'a cookie alone');
   assert.equal(await call({ 'x-maitre-request': '1' }), 200, 'the cookie with x-maitre-request');
   assert.equal(await call({ origin: 'http://evil.example', 'x-maitre-request': '1' }), 403, 'another origin');
+});
+
+// --- a room whose backend cannot type (§6.15.3) -------------------------------------------------
+
+const TERMINAL = { terminal: { platform: 'linux', run: 'r1' } };
+
+// The room's record and the two lines its hook wrote for one prompt.
+function roomAsks(r: Rig, over: { handle?: object; tool?: string; input?: unknown; id?: string; prompt?: string } = {}): void {
+  const { handle = TERMINAL, tool = 'mcp__x__send', input = { to: 'a' }, id = 'tu1', prompt = 'p1' } = over;
+  const dir = roomDir('api', r.env);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'room.json'), JSON.stringify({ room: 'api', kind: 'scratch', dir, ...handle }));
+  const base = { v: 1, ts: 1, room: 'api', session: SESSION, tool, tool_use_id: id, input };
+  for (const l of [{ ...base, event: 'PreToolUse' }, { ...base, event: 'PermissionRequest', tool_use_id: undefined, prompt_id: prompt }]) appendFileSync(join(dir, 'events.jsonl'), `${JSON.stringify(l)}\n`);
+}
+const roomPrompt = (r: Rig, prompt = 'p1', room = 'api') => r.post({ room, prompt });
+const roomPoll = (r: Rig, prompt = 'p1', o: Http = {}) => r.http('GET', `/api/hook/decision?room=api&prompt=${prompt}`, o);
+const answered = (r: Rig): HookLine[] => readFileSync(join(roomDir('api', r.env), 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as HookLine).filter((l) => l.event === 'MaitreAnswered');
+
+test("a room's prompt is answered through its hook, for any tool, with no screen read", async () => {
+  const r = await rig();
+  roomAsks(r);
+  assert.deepEqual((await roomPrompt(r)).json, { kind: 'ok', prompt: 'p1' });
+  assert.deepEqual(r.ids(), [], 'a room is no session');
+  const poll = roomPoll(r);
+  const result = answerRoom('api', { toolUseId: 'tu1', choice: 'yes-once' }, r.env);
+  assert.deepEqual((await poll.done).json, { kind: 'decision', decision: { behavior: 'allow' } });
+  assert.deepEqual(await result, { ok: true, lines: ['api: approved its mcp__x__send once'] });
+  assert.equal(answered(r)[0]!.tool_use_id, 'tu1');
+});
+
+test("a room's No and a single question's option reach its hook", async () => {
+  const cases: [Parameters<typeof roomAsks>[1], string, object][] = [
+    [{}, 'no', { behavior: 'deny', message: DEFAULT_DENY }],
+    [{ tool: 'AskUserQuestion', input: { questions: [{ question: 'Env?', options: [{ label: 'dev' }, { label: 'prod' }] }] } }, 'prod', { behavior: 'answer', label: 'prod' }],
+  ];
+  for (const [over, choice, decision] of cases) {
+    const r = await rig();
+    roomAsks(r, over);
+    await roomPrompt(r);
+    const poll = roomPoll(r);
+    const result = answerRoom('api', { toolUseId: 'tu1', choice }, r.env);
+    assert.deepEqual((await poll.done).json, { kind: 'decision', decision });
+    assert.equal((await result).ok, true);
+  }
+});
+
+test("a room's answer is refused when no hook waits for it, the choice is not offered or the tool needs its window", async () => {
+  const r = await rig();
+  roomAsks(r);
+  assert.deepEqual(await answerRoom('api', { toolUseId: 'tu1', choice: 'yes-once' }, r.env), { ok: false, reason: NOT_WAITING, needsYou: true });
+  await roomPrompt(r);
+  assert.equal((await answerRoom('api', { toolUseId: 'tu1', choice: 'always' }, r.env)).ok, false);
+  assert.equal((await answerRoom('api', { toolUseId: 'tu1', text: 'hi' }, r.env)).ok, false);
+  const plan = await rig();
+  roomAsks(plan, { tool: 'ExitPlanMode', input: { plan: 'x' } });
+  await roomPrompt(plan);
+  assert.deepEqual(await answerRoom('api', { toolUseId: 'tu1', choice: 'yes-once' }, plan.env), { ok: false, reason: IN_WINDOW, needsYou: true });
+});
+
+test('a room that can type, or none, gets no prompt on the board', async () => {
+  const r = await rig();
+  roomAsks(r, { handle: { herdr: { session: 'maitre', workspaceId: 'w', paneId: 'p' } } });
+  assert.deepEqual((await roomPrompt(r)).json, { kind: 'ignored' });
+  assert.deepEqual((await roomPrompt(r, 'p1', 'nope')).json, { kind: 'ignored' });
+  assert.equal((await roomPrompt(r, 'p1', '../x')).status, 400);
+  assert.deepEqual(r.opened, []);
+});
+
+test("a room's decision is dropped once its prompt moved on", async () => {
+  const r = await rig();
+  roomAsks(r);
+  await roomPrompt(r);
+  assert.equal(r.board.decide(roomKey('api'), 'p1', { behavior: 'allow' }), 'ok');
+  roomAsks(r, { id: 'tu2', input: { to: 'b' }, prompt: 'p2' });
+  assert.deepEqual((await roomPoll(r).done).json, { kind: 'gone' });
+  assert.equal(r.board.decide(roomKey('api'), 'p1', { behavior: 'allow' }), 'moved');
+});
+
+test("a room's card shows every key of the input its Yes approves", async () => {
+  const r = await rig();
+  roomAsks(r, { tool: 'Bash', input: { command: 'ls', dangerouslyDisableSandbox: true } });
+  await roomPrompt(r);
+  assert.deepEqual(await answerRoom('api', { toolUseId: 'tu1', choice: 'yes-once' }, r.env), { ok: false, reason: IN_WINDOW, needsYou: true });
 });

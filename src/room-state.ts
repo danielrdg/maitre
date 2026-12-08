@@ -293,7 +293,7 @@ function fullInputText(tool: string, input: unknown): string | undefined {
 const PLAIN_BASH = new Set(['command', 'description', 'timeout']);
 
 // A session's permission is answered from what its card shows, so the card shows every key of the input, and the
-// facts the answer rules read are taken from the raw input here. Rooms keep blockInput: their answer is matched on screen.
+// facts the answer rules read are taken from the raw input here. Rooms answered on screen keep blockInput.
 export function sessionPrompt(block: Block, ev: HookLine): Block {
   if (block.kind !== 'permission') return block;
   const out: Block = { ...block };
@@ -547,7 +547,8 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
       if (typeof ev.prompt_id === 'string') block.promptId = ev.prompt_id;
       const asker = match ? match.agentId : agentId;
       if (asker !== undefined) block.agentId = asker;
-      s.block = block;
+      // A prompt answered through its hook (a session's, or a room's that cannot be typed into) shows the whole input.
+      s.block = block.promptId === undefined ? block : sessionPrompt(block, ev);
       s.state = 'blocked';
       break;
     }

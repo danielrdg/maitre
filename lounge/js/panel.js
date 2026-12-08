@@ -67,6 +67,8 @@ function liveBlock(b, lang, answerable, note) {
     };
   }
   if (typeof b.toolUseId !== 'string' || !b.toolUseId) return readOnlyLive(b, lang);
+  // Only a room that cannot be typed into has a prompt id: it is answered through its hook, by the sessions' rule.
+  if (typeof b.promptId === 'string') return hookRoomBlock(b, lang);
   const base = { live: true, key: b.toolUseId, id: { toolUseId: b.toolUseId } };
   if (b.kind === 'permission') {
     if (!ANSWERABLE_TOOLS.has(b.tool)) return readOnlyLive(b, lang);
@@ -158,6 +160,13 @@ function sessionBlock(b, lang, outside, hasSession) {
     options: (q.options || []).map((x, i) => ({ key: letter(i), text: x.label, detail: x.description || '', choice: x.label })),
     freeText: false,
   };
+}
+
+function hookRoomBlock(b, lang) {
+  const m = sessionBlock(b, lang, { plugin: true }, true);
+  if (m.readOnly) return readOnlyLive(b, lang);
+  const { session: _session, denyReason: _reason, ...rest } = m;
+  return { ...rest, whole: true, key: b.toolUseId, id: { toolUseId: b.toolUseId } };
 }
 
 // A start on an earlier day is dated: the hour alone would point at today.
@@ -727,7 +736,7 @@ function answerBlock(doc, block, lang, onRoomAnswer, state, draft, onDraft, sett
   if (block.intro) head.append(doc.createTextNode(' ' + block.intro));
   stuck.append(head);
   // A session's box has no height cap (style.css): "Yes" approves all of it, so none of it may scroll out of view.
-  if (block.input != null) stuck.append(el(doc, 'div', block.session ? 'input whole' : 'input', block.input));
+  if (block.input != null) stuck.append(el(doc, 'div', block.session || block.whole ? 'input whole' : 'input', block.input));
   if (block.question) stuck.append(el(doc, 'div', 'q', block.question));
   if (block.folder) stuck.append(el(doc, 'div', 'input', block.folder));
   if (block.note) stuck.append(el(doc, 'div', 'note', block.note));

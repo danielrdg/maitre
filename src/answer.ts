@@ -10,6 +10,7 @@ import { fileSize, isRecord, linesSince, probeRoom, readEventsTail, roomEventsFi
 import { blockHidden, newRun, ownState, type Block } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
+import { DEFAULT_DENY, DELIVER_MS, answerOptions, roomKey, type DecisionBoard, type SessionDecision } from './session-decisions.js';
 import { safeBody, unsafeLine } from './text.js';
 
 export const ANSWER_CONFIRM_MS = 10_000;
@@ -21,6 +22,8 @@ const SHOWN = 80;
 export const NO_MATCH = 'could not match the prompt on screen; answer in the tab';
 export const MAYBE_NOT = 'may not have been delivered; check the room';
 export const TYPED_NOT_SENT = "your text is typed in the room's field but not sent; check the room";
+export const NOT_WAITING = 'the room is not waiting for an answer from here; answer in its window';
+export const IN_WINDOW = 'this one is answered in the room\'s window';
 export const SEVERAL = 'several prompts are waiting; answer in the tab';
 export const HIDDEN_QUESTION = 'this question holds hidden or control characters; answer in the tab';
 
@@ -41,6 +44,12 @@ export interface AnswerDeps {
 const ANSWERABLE = new Set(['Bash', 'Edit', 'Write']);
 const DETAIL_MAX = 200;
 const MAX_PENDING = 50;
+
+// The board the hooks of rooms that cannot be typed into wait on: the lounge's, set with its hook routes.
+let hookBoard: DecisionBoard | undefined;
+export function answerThrough(board: DecisionBoard): void {
+  hookBoard = board;
+}
 
 // Rooms with an answer on its way, in this process (the lounge sends every answer).
 const answering = new Set<string>();
@@ -87,7 +96,7 @@ function plan(block: Block, a: Answer): Plan | string {
   return { kind: 'permission', choice: a.choice };
 }
 
-function blockNow(room: string, env: NodeJS.ProcessEnv): Block | undefined {
+export function blockNow(room: string, env: NodeJS.ProcessEnv): Block | undefined {
   const s = ownState(readEventsTail(room, env));
   return s?.state === 'blocked' ? s.block : undefined;
 }
@@ -306,6 +315,7 @@ async function answerLocked(room: string, answer: Answer, env: NodeJS.ProcessEnv
   const id = answer.toolUseId;
   const block = blockNow(room, env);
   if (typeof id !== 'string' || id === '' || block === undefined || block.toolUseId !== id) return refuse(NO_MATCH);
+  if (!pane.backend.canType) return answerByHook(room, id, block, answer, env);
   // Two prompts at once (parallel subagents): the one on screen may not be the block's.
   if (openRequests(readEventsTail(room, env)) > 1) return refuse(SEVERAL);
   const p = plan(block, answer);
@@ -328,6 +338,35 @@ async function answerLocked(room: string, answer: Answer, env: NodeJS.ProcessEnv
   const lines = [described(room, block, p)];
   try {
     appendRoomLine(room, ANSWERED_EVENT, { tool_use_id: id, kind: p.kind, choice: p.choice }, env);
+  } catch (err) {
+    lines.push(`could not record the answer: ${(err as Error).message.split('\n')[0]}`);
+  }
+  return { ok: true, lines };
+}
+
+// The decision goes to the hook that waits on this block's own prompt, so no screen is read and a second prompt cannot
+// take it. The buttons are the sessions' (answerOptions): any tool.
+async function answerByHook(room: string, id: string, block: Block, a: Answer, env: NodeJS.ProcessEnv): Promise<AnswerResult> {
+  const options = answerOptions(block);
+  const choice = a.choice;
+  if (options.kind === 'none' || a.text !== undefined || choice === undefined) return refuse(IN_WINDOW);
+  let decision: SessionDecision;
+  if (options.kind === 'question') {
+    if (!options.labels.includes(choice)) return refuse('that is not one of its options');
+    decision = { behavior: 'answer', label: choice };
+  } else {
+    if (!(options.choices as string[]).includes(choice)) return refuse(IN_WINDOW);
+    decision = choice === 'no' ? { behavior: 'deny', message: DEFAULT_DENY } : { behavior: 'allow' };
+  }
+  const board = hookBoard;
+  const key = roomKey(room);
+  const prompt = block.promptId;
+  // No await from the block's read to the decision: a hook line since cannot slip between.
+  if (board === undefined || prompt === undefined || !board.isOpen(key, prompt) || board.decide(key, prompt, decision) === 'moved') return refuse(NOT_WAITING);
+  if (!(await board.pickedUp(key, prompt, DELIVER_MS))) return refuse(MAYBE_NOT);
+  const lines = [described(room, block, decision.behavior === 'answer' ? { kind: 'question', choice, index: 0 } : { kind: 'permission', choice: choice as 'yes-once' | 'no' })];
+  try {
+    appendRoomLine(room, ANSWERED_EVENT, { tool_use_id: id, kind: block.kind, choice }, env);
   } catch (err) {
     lines.push(`could not record the answer: ${(err as Error).message.split('\n')[0]}`);
   }

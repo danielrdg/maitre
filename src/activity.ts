@@ -1,7 +1,7 @@
 import { countsAsActivity } from './events.js';
 import type { PrState } from './pr-state.js';
 import { readEventsTail, type RoomLiveness } from './room-open.js';
-import { RoomSessions, atWork, othersBusy, startingOnly, type LiveState } from './room-state.js';
+import { RoomSessions, atWork, othersBusy, startingOnly, waitingAtPrompt, type LiveState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
 
 export interface RoomActivity {
@@ -15,6 +15,8 @@ export interface RoomActivity {
   othersBusy?: true;
   // Blocked only by maître's own starting note: no question Claude asked through its hooks.
   starting?: true;
+  // Smoking on a declared wait with its turn over: at rest once what it waited for has ended.
+  waitingAtPrompt?: true;
 }
 
 // Disk only, so the CLI and the lounge decide alike: the same bounded tail the lounge listing reads.
@@ -43,6 +45,7 @@ export function roomActivity(room: string, env: NodeJS.ProcessEnv = process.env)
     ...(transcript !== undefined ? { transcript } : {}),
     ...(state !== undefined && state.session !== '' ? { session: state.session } : {}),
     ...(state !== undefined && startingOnly(state) ? { starting: true as const } : {}),
+    ...(state !== undefined && waitingAtPrompt(state) ? { waitingAtPrompt: true as const } : {}),
     ...(othersBusy(sessions) ? { othersBusy: true as const } : {}),
   };
 }

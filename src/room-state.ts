@@ -148,6 +148,8 @@ interface Track {
   declaredWait?: boolean;
   // The declared block came from maître while the room started (MaitreStatus starting).
   startingBlock?: boolean;
+  // The main turn ended with no subagent left running, and nothing was asked or run since.
+  turnOver?: boolean;
   finished: string[];
   // The call a hook block with no toolUseId asked about; `input` is absent when it cannot be compared.
   orphan?: { tool: string; input?: unknown };
@@ -367,6 +369,12 @@ export function startingOnly(s: RoomState): boolean {
   return s.state === 'blocked' && s.block?.tool === DECLARED_TOOL && (s as Tracked)[TRACK]?.startingBlock === true;
 }
 
+// Smoking on a `maitre status waiting` alone, the turn over: Claude sits at its prompt.
+export function waitingAtPrompt(s: RoomState): boolean {
+  const track = (s as Tracked)[TRACK];
+  return s.state === 'smoke' && track?.declaredWait === true && track.turnOver === true;
+}
+
 // A MaitreAnswered line is the one line that never starts a room: with no state it gives none.
 export function reduce(prev: RoomState, ev: HookLine): RoomState;
 export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | undefined;
@@ -464,6 +472,8 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
     (tool === 'AskUserQuestion' || track.orphan.input === undefined || ev.input_truncated === true || isDeepStrictEqual(track.orphan.input, ev.input));
   const hookBlockMatches = (useId: string | undefined) =>
     s.block !== undefined && !isDeclaredBlock() && (s.block.toolUseId === undefined ? orphanMatches() : s.block.toolUseId === useId);
+
+  if (main && (event === 'UserPromptSubmit' || event === 'PreToolUse')) delete track.turnOver;
 
   switch (event) {
     case 'SessionStart':
@@ -570,7 +580,9 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
       dropHookWait();
       dropMainPending();
       dropFinished();
-      s.state = held() ?? (typeof ev.background_running === 'number' && ev.background_running > 0 ? 'work' : s.prUrl ? 'whisky' : 'ready');
+      const background = typeof ev.background_running === 'number' && ev.background_running > 0;
+      track.turnOver = !background;
+      s.state = held() ?? (background ? 'work' : s.prUrl ? 'whisky' : 'ready');
       break;
     }
 

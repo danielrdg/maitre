@@ -1170,3 +1170,19 @@ test('on a terminal with no past sessions, setup offers no import and counts not
   assert.doesNotMatch(r.out, /from the last 90 days|You ran|to classify|Import them/);
   assert.ok(r.out.includes('With the maître plugin, every new session shows in the lounge and can be answered there.\nWithout it, the lounge only lists the live ones, read-only. Install it? [y/N] '), r.out);
 });
+
+test('the roots typed at the prompt are saved in config.json; Enter saves the default ones', PTY, async () => {
+  const saved = async (answer: (typed: string[]) => string) => {
+    const b = sandbox();
+    const typed = [join(b.root, 'one'), join(b.root, 'two')];
+    const dflt = join(b.home, 'code');
+    for (const dir of [dflt, ...typed]) mkdirSync(dir, { recursive: true });
+    const r = await onTerminal(b, ['--no-service', '--no-shortcut', '--no-plugin'], [[ROOTS_ASK, answer(typed)]]);
+    assert.equal(r.status, 0, r.out);
+    return { roots: (JSON.parse(read(join(b.mh, 'config.json'))) as { roots: string[] }).roots, typed, dflt };
+  };
+  const answered = await saved((typed) => typed.join(', '));
+  assert.deepEqual(answered.roots, answered.typed);
+  const empty = await saved(() => '');
+  assert.deepEqual(empty.roots, [empty.dflt]);
+});

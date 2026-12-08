@@ -106,6 +106,45 @@ test('a stream closed before the first snapshot shows the empty-lounge hint; one
   }
 });
 
+test('the reception box posts what was typed and shows the reply; Enter again while busy sends nothing', async () => {
+  const was = globalThis.EventSource, wasDoc = globalThis.document, wasFetch = globalThis.fetch;
+  globalThis.EventSource = class { addEventListener() {} close() {} };
+  const posts = [];
+  let answer;
+  globalThis.fetch = (url, init) => {
+    posts.push([url, init.method, JSON.parse(init.body)]);
+    return new Promise(resolve => { answer = body => resolve({ ok: true, status: 200, json: async () => body }); });
+  };
+  try {
+    const { doc } = page();
+    // The box is built by boot() itself, so its input has to record its listeners from the start.
+    doc.createElement = tag => {
+      const e = element(tag);
+      if (tag === 'input') { e.listeners = {}; e.addEventListener = (type, fn) => { e.listeners[type] = fn; }; }
+      return e;
+    };
+    globalThis.document = doc;
+    boot(doc);
+    const stage = doc.getElementById('stage');
+    const input = stage.children.find(e => e.className === 'ask').children[0];
+    const enter = () => input.listeners.keydown({ key: 'Enter', preventDefault: noop });
+
+    input.value = 'fix the login';
+    const first = enter();
+    input.value = 'and the logout';
+    enter(); // not awaited: if it did post, the assert below fails instead of hanging
+    assert.deepEqual(posts, [['api/reception', 'POST', { text: 'fix the login' }]]);
+
+    answer({ kind: 'question', id: 'q1', text: 'Which repo?' });
+    await first;
+    assert.equal(stage.children.findLast(e => e.className === 'pop small say').textContent, 'Which repo?');
+  } finally {
+    globalThis.fetch = wasFetch;
+    if (was === undefined) delete globalThis.EventSource; else globalThis.EventSource = was;
+    if (wasDoc === undefined) delete globalThis.document; else globalThis.document = wasDoc;
+  }
+});
+
 // What scripts/capture-assets.mjs drives: the clock moves only when told, in whole sim steps.
 test('a manual capture clock runs the timer queue and scrubs popups to simulation time', () => {
   const wasDoc = globalThis.document;

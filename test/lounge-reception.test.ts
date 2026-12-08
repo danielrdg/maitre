@@ -821,6 +821,14 @@ test('displayEnv defaults XDG_RUNTIME_DIR so systemctl --user can reach the user
   assert.equal((await displayEnv({ PATH: dir, XDG_RUNTIME_DIR: '/tmp/own' }))?.DISPLAY, '/tmp/own');
 });
 
+test('displayEnv asks no user manager on macOS or Windows', async () => {
+  const dir = join(sb.dir, 'other-os');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'systemctl'), `#!${process.execPath}\nconsole.log('DISPLAY=:1');\n`, { mode: 0o755 });
+  for (const platform of ['darwin', 'win32'] as const) assert.equal(await displayEnv({ PATH: dir }, platform), undefined);
+  assert.equal((await displayEnv({ PATH: dir }, 'linux'))?.DISPLAY, ':1');
+});
+
 // --- wake
 
 function wakeSpy(reply: { resumed: boolean; lines: string[]; needsYou: boolean } | Error = { resumed: true, lines: ['woke p: resumed its session'], needsYou: false }) {

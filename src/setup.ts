@@ -9,7 +9,7 @@ import { HERDR_INSTALL } from './herdr.js';
 import { importHistory } from './history-import.js';
 import { HISTORY, summarizeSession } from './history.js';
 import { findBinary, unitFile } from './open-app.js';
-import { maitreHome, MAITRE_BIN, REPO_ROOT } from './paths.js';
+import { maitreHome, MAITRE_BIN, REPO_ROOT, userHome } from './paths.js';
 import { scanProjects } from './projects.js';
 import { runtimeContent, runtimeFile } from './runtime-pointer.js';
 import { claudeProjectsDir, findTranscripts, TranscriptSkip, transcriptLines } from './transcripts.js';
@@ -18,6 +18,7 @@ export const MARKER = '# Managed by maitre setup';
 export const PLUGIN_ID = 'maitre@maitre';
 export const MARKETPLACE = 'danielrdg/maitre';
 export const KEYBINDING_PATH = '/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/maitre/';
+export const LAUNCH_LABEL = 'io.github.danielrdg.maitre';
 
 const MISSING = 'Node.js or the maître folder is missing; run ./setup again from the maître folder';
 const ICON_SIZES = [192, 512];
@@ -72,6 +73,7 @@ export interface Probe {
   stat?(path: string): { uid: number; mode: number } | undefined;
   // Target of a symlink; undefined for anything else.
   link?(path: string): string | undefined;
+  platform?: NodeJS.Platform;
 }
 
 interface FileEntry {
@@ -102,15 +104,24 @@ interface Paths {
   pointer: string;
 }
 
-function setupPaths(env: NodeJS.ProcessEnv): Paths {
+// What starts the lounge at login: a systemd user unit, a LaunchAgent, or a script in the Startup folder (no elevation).
+export function serviceFile(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') return join(userHome(env), 'Library', 'LaunchAgents', `${LAUNCH_LABEL}.plist`);
+  if (platform !== 'win32') return unitFile(env);
+  const appData = env.APPDATA || join(userHome(env), 'AppData', 'Roaming');
+  return join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'maitre-lounge.cmd');
+}
+
+function setupPaths(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): Paths {
+  const ext = platform === 'win32' ? '.cmd' : '';
   const home = env.HOME || homedir();
   const mh = maitreHome(env);
   const data = env.XDG_DATA_HOME || join(home, '.local', 'share');
   const paths = {
     mh,
-    wrapper: join(mh, 'bin', 'maitre'),
-    local: join(home, '.local', 'bin', 'maitre'),
-    unit: unitFile(env),
+    wrapper: join(mh, 'bin', `maitre${ext}`),
+    local: join(home, '.local', 'bin', `maitre${ext}`),
+    unit: serviceFile(env, platform),
     desktop: join(data, 'applications', 'maitre.desktop'),
     data,
     manifest: join(mh, 'installed.json'),
@@ -148,7 +159,8 @@ export function parseSetupArgs(argv: string[]): SetupOptions | { error: string }
   return out;
 }
 
-const hasMarker = (text: string): boolean => text.split('\n').includes(MARKER);
+// A batch file can only carry the marker as a comment, and its lines end in CRLF.
+const hasMarker = (text: string): boolean => text.split(/\r?\n/).some((l) => l === MARKER || l === `@rem ${MARKER}`);
 const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`;
 const PLAIN = /^[A-Za-z0-9_/.,:@+=-]+$/;
 const shellWord = (s: string): string => (PLAIN.test(s) ? s : shQuote(s));
@@ -274,8 +286,9 @@ function planTrayReturn(opts: SetupOptions, probe: Probe, manifest: Manifest): A
 }
 
 function planShortcut(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe, p: Paths, manifest: Manifest): Action[] {
-  const command = `${shellWord(p.wrapper)} prompt`;
-  if (!(env.XDG_CURRENT_DESKTOP ?? '').includes('GNOME') || probe.which('gsettings') === undefined) {
+  const platform = probe.platform ?? process.platform;
+  const command = `${commandWord(p.wrapper, platform)} prompt`;
+  if (platform === 'darwin' || platform === 'win32' || !(env.XDG_CURRENT_DESKTOP ?? '').includes('GNOME') || probe.which('gsettings') === undefined) {
     return [{ kind: 'note', text: `to open the prompt with a shortcut, bind this command in your desktop's keyboard settings: ${command}` }];
   }
   const listText = probe.gsettings(['get', MEDIA_KEYS, 'custom-keybindings']);
@@ -327,6 +340,95 @@ function unitContent(env: NodeJS.ProcessEnv, p: Paths): string {
   return lines.join('\n');
 }
 
+const commandWord = (s: string, platform: NodeJS.Platform): string => (platform === 'win32' ? (PLAIN.test(s) ? s : `"${s}"`) : shellWord(s));
+
+const xmlText = (s: string): string => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+function plistContent(env: NodeJS.ProcessEnv, p: Paths): string {
+  const str = (s: string): string => `<string>${xmlText(s)}</string>`;
+  const vars = [...(env.PATH ? [['PATH', env.PATH]] : []), ...(env.MAITRE_HOME ? [['MAITRE_HOME', p.mh]] : [])];
+  const log = str(join(p.mh, 'serve.log'));
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!--',
+    MARKER,
+    '-->',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    '<dict>',
+    `  <key>Label</key>${str(LAUNCH_LABEL)}`,
+    `  <key>ProgramArguments</key><array>${str(p.wrapper)}${str('serve')}</array>`,
+    '  <key>RunAtLoad</key><true/>',
+    // Only after a failure: a second serve exits 0 and must not be started again.
+    '  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>',
+    // Rooms and the herdr server the lounge starts must outlive a restart or stop of the service.
+    '  <key>AbandonProcessGroup</key><true/>',
+    `  <key>StandardOutPath</key>${log}`,
+    `  <key>StandardErrorPath</key>${log}`,
+    ...(vars.length > 0 ? [`  <key>EnvironmentVariables</key><dict>${vars.map(([k, v]) => `<key>${k}</key>${str(v)}`).join('')}</dict>`] : []),
+    '</dict>',
+    '</plist>',
+    '',
+  ].join('\n');
+}
+
+const batchText = (s: string): string => s.replace(/%/g, '%%');
+
+function batchFile(lines: string[]): string {
+  // cmd reads a batch file in the OEM code page; a path with accents needs UTF-8.
+  const utf8 = lines.some((l) => /[^\x00-\x7f]/.test(l)) ? ['chcp 65001 >nul'] : [];
+  return ['@echo off', `@rem ${MARKER}`, ...utf8, ...lines, ''].join('\r\n');
+}
+
+function batchWrapper(env: NodeJS.ProcessEnv, p: Paths): string {
+  const missing = 'echo maitre: Node.js or the maitre folder is missing; run setup.cmd again from the maitre folder 1>&2 & exit /b 1';
+  const node = `"${batchText(process.execPath)}"`, bin = `"${batchText(MAITRE_BIN)}"`;
+  return batchFile([
+    'setlocal',
+    ...(env.MAITRE_HOME ? [`if not defined MAITRE_HOME set "MAITRE_HOME=${batchText(p.mh)}"`] : []),
+    `if not exist ${node} ${missing}`,
+    `if not exist ${bin} ${missing}`,
+    `${node} ${bin} %*`,
+  ]);
+}
+
+// PowerShell starts node with no window left open; the relative script path keeps double quotes out of the command.
+function startupContent(env: NodeJS.ProcessEnv, p: Paths): string {
+  const ps = (s: string): string => `'${batchText(s).replace(/'/g, "''")}'`;
+  const home = env.MAITRE_HOME ? `$env:MAITRE_HOME=${ps(p.mh)}; ` : '';
+  const start = `Start-Process -WindowStyle Hidden -FilePath ${ps(process.execPath)} -ArgumentList 'bin/maitre','serve' -WorkingDirectory ${ps(REPO_ROOT)}`;
+  const logs = `-RedirectStandardOutput ${ps(join(p.mh, 'serve.log'))} -RedirectStandardError ${ps(join(p.mh, 'serve.err.log'))}`;
+  return batchFile([`powershell -NoProfile -WindowStyle Hidden -Command "${home}${start} ${logs}"`]);
+}
+
+function planService(env: NodeJS.ProcessEnv, probe: Probe, p: Paths, platform: NodeJS.Platform): Action[] {
+  const existed = probe.read(p.unit) !== undefined;
+  if (platform === 'win32') {
+    return [
+      { kind: 'write', path: p.unit, mode: 0o644, content: startupContent(env, p) },
+      { kind: 'note', text: 'the lounge service starts at your next sign-in; maitre open starts the lounge now' },
+    ];
+  }
+  if (platform === 'darwin') {
+    const write: Action = { kind: 'write', path: p.unit, mode: 0o644, content: plistContent(env, p) };
+    if (probe.which('launchctl') === undefined) return [write, { kind: 'note', text: 'launchctl not found: the service is written but not started; maitre open starts the lounge when needed' }];
+    const domain = `gui/${process.getuid?.()}`;
+    const later = `load it later with: launchctl bootstrap ${domain} ${shellWord(p.unit)}`;
+    const actions: Action[] = [write];
+    // bootstrap refuses a loaded job, and a loaded one keeps the old plist.
+    if (existed) actions.push({ kind: 'run', argv: ['launchctl', 'bootout', `${domain}/${LAUNCH_LABEL}`], optional: 'it was probably not loaded' });
+    actions.push({ kind: 'run', argv: ['launchctl', 'enable', `${domain}/${LAUNCH_LABEL}`], optional: later });
+    actions.push({ kind: 'run', argv: ['launchctl', 'bootstrap', domain, p.unit], optional: later });
+    return actions;
+  }
+  const write: Action = { kind: 'write', path: p.unit, mode: 0o644, content: unitContent(env, p) };
+  if (probe.which('systemctl') === undefined) return [write, { kind: 'note', text: 'systemctl not found: the service is written but not started; maitre open starts the lounge when needed' }];
+  const actions: Action[] = [write, { kind: 'run', argv: ['systemctl', '--user', 'daemon-reload'] }, { kind: 'run', argv: ['systemctl', '--user', 'reenable', 'maitre'] }, { kind: 'run', argv: ['systemctl', '--user', 'start', 'maitre'] }];
+  // reenable also drops links an older [Install] section left; start leaves a running unit alone; KillMode=process keeps the rooms through the restart.
+  if (existed) actions.push({ kind: 'run', argv: ['systemctl', '--user', 'try-restart', 'maitre'] });
+  return actions;
+}
+
 function desktopContent(p: Paths): string {
   return [
     MARKER,
@@ -349,7 +451,8 @@ function desktopContent(p: Paths): string {
 }
 
 export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Probe, answer?: boolean): Action[] {
-  const p = setupPaths(env);
+  const platform = probe.platform ?? process.platform;
+  const p = setupPaths(env, platform);
   const manifest = parseManifest(probe.read(p.manifest));
   const ours = (path: string): boolean => {
     const text = probe.read(path);
@@ -366,7 +469,7 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
   const home = env.MAITRE_HOME ? [`[ -n "\${MAITRE_HOME:-}" ] || MAITRE_HOME=${shQuote(p.mh)}; export MAITRE_HOME`] : [];
   const node = shQuote(process.execPath), bin = shQuote(MAITRE_BIN);
   // Under systemd, Restart=on-failure would repeat a desktop notification every RestartSec.
-  const wrapper = [
+  const wrapper = platform === 'win32' ? batchWrapper(env, p) : [
     '#!/bin/sh',
     MARKER,
     ...home,
@@ -388,27 +491,20 @@ export function planSetup(opts: SetupOptions, env: NodeJS.ProcessEnv, probe: Pro
     if (!onPath(dirname(p.local), env.PATH)) actions.push({ kind: 'note', text: `${dirname(p.local)} is not on your PATH; add it to run maitre from a terminal` });
   }
 
-  if (!opts.noService) {
-    if (!ours(p.unit)) actions.push(left(p.unit, 'the service is not installed'));
-    else {
-      actions.push({ kind: 'write', path: p.unit, mode: 0o644, content: unitContent(env, p) });
-      if (probe.which('systemctl') === undefined) actions.push({ kind: 'note', text: 'systemctl not found: the service is written but not started; maitre open starts the lounge when needed' });
-      else {
-        actions.push({ kind: 'run', argv: ['systemctl', '--user', 'daemon-reload'] }, { kind: 'run', argv: ['systemctl', '--user', 'reenable', 'maitre'] }, { kind: 'run', argv: ['systemctl', '--user', 'start', 'maitre'] });
-        // reenable also drops links an older [Install] section left; start leaves a running unit alone; KillMode=process keeps the rooms through the restart.
-        if (probe.read(p.unit) !== undefined) actions.push({ kind: 'run', argv: ['systemctl', '--user', 'try-restart', 'maitre'] });
-      }
-    }
-  }
+  if (!opts.noService) actions.push(...(ours(p.unit) ? planService(env, probe, p, platform) : [left(p.unit, 'the service is not installed')]));
 
-  for (const size of ICON_SIZES) {
-    const from = join(REPO_ROOT, 'docs', 'assets', `icon-${size}.png`);
-    const to = join(p.data, 'icons', 'hicolor', `${size}x${size}`, 'apps', 'maitre.png');
-    const current = probe.sha256(to);
-    const mine = current === undefined || current === probe.sha256(from) || manifest.files.some((f) => f.path === to && f.sha256 === current);
-    actions.push(mine ? { kind: 'copy', from, to } : left(to, 'the app uses the icon found there'));
+  // The app entry and its icons are XDG files, which macOS and Windows do not read.
+  if (platform === 'darwin' || platform === 'win32') actions.push({ kind: 'note', text: `no app icon on this system; open the lounge with: ${commandWord(p.wrapper, platform)} open` });
+  else {
+    for (const size of ICON_SIZES) {
+      const from = join(REPO_ROOT, 'docs', 'assets', `icon-${size}.png`);
+      const to = join(p.data, 'icons', 'hicolor', `${size}x${size}`, 'apps', 'maitre.png');
+      const current = probe.sha256(to);
+      const mine = current === undefined || current === probe.sha256(from) || manifest.files.some((f) => f.path === to && f.sha256 === current);
+      actions.push(mine ? { kind: 'copy', from, to } : left(to, 'the app uses the icon found there'));
+    }
+    actions.push(ours(p.desktop) ? { kind: 'write', path: p.desktop, mode: 0o644, content: desktopContent(p) } : left(p.desktop, 'the app entry is not installed'));
   }
-  actions.push(ours(p.desktop) ? { kind: 'write', path: p.desktop, mode: 0o644, content: desktopContent(p) } : left(p.desktop, 'the app entry is not installed'));
 
   if (!opts.noShortcut) actions.push(...planShortcut(opts, env, probe, p, manifest));
 
@@ -464,9 +560,11 @@ function planPlugin(opts: SetupOptions, probe: Probe, answer: boolean | undefine
 }
 
 export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe: Probe, plugin: SetupOptions['plugin'] = 'ask'): Action[] {
-  const p = setupPaths(env);
+  const platform = probe.platform ?? process.platform;
+  const p = setupPaths(env, platform);
   const actions: Action[] = [];
-  const systemctl = probe.which('systemctl') !== undefined;
+  const manager = platform === 'darwin' ? 'launchctl' : 'systemctl';
+  const managed = platform !== 'win32' && probe.which(manager) !== undefined;
   // By name: XDG_CONFIG_HOME or HOME may differ from what they were at install.
   const isUnit = (path: string): boolean => basename(path) === basename(p.unit);
   const files = [...manifest.files].sort((a, b) => Number(isUnit(b.path)) - Number(isUnit(a.path)));
@@ -485,10 +583,12 @@ export function planUninstall(manifest: Manifest, env: NodeJS.ProcessEnv, probe:
       continue;
     }
     const unit = isUnit(f.path);
-    if (unit && systemctl) actions.push({ kind: 'run', argv: ['systemctl', '--user', 'disable', '--now', 'maitre'] });
-    else if (unit) actions.push({ kind: 'note', text: 'systemctl not found: stop the lounge service by hand' });
+    if (unit && platform === 'win32') actions.push({ kind: 'note', text: 'a lounge already running keeps running until you sign out; end its node.exe in Task Manager to stop it now' });
+    else if (unit && !managed) actions.push({ kind: 'note', text: `${manager} not found: stop the lounge service by hand` });
+    else if (unit && platform === 'darwin') actions.push({ kind: 'run', argv: ['launchctl', 'bootout', `gui/${process.getuid?.()}/${LAUNCH_LABEL}`], optional: 'it was probably not loaded' });
+    else if (unit) actions.push({ kind: 'run', argv: ['systemctl', '--user', 'disable', '--now', 'maitre'] });
     actions.push({ kind: 'remove', path: f.path });
-    if (unit && systemctl) actions.push({ kind: 'run', argv: ['systemctl', '--user', 'daemon-reload'] });
+    if (unit && managed && platform !== 'darwin') actions.push({ kind: 'run', argv: ['systemctl', '--user', 'daemon-reload'] });
   }
   // Only the directories that are maître's alone or per icon size; rmdir leaves any that still holds something.
   const icons = manifest.files.filter((f) => basename(f.path) === 'maitre.png');
@@ -775,11 +875,13 @@ function showIndex(roots: string[], env: NodeJS.ProcessEnv): void {
 }
 
 function nextSteps(env: NodeJS.ProcessEnv, probe: Probe): string[] {
-  const p = setupPaths(env);
+  const platform = probe.platform ?? process.platform;
+  const p = setupPaths(env, platform);
   // A file at ~/.local/bin/maitre that setup left alone is not maître: point at the wrapper instead.
   const text = probe.read(p.local);
-  if (text === undefined || !hasMarker(text)) return [shellWord(p.wrapper)];
-  return [...(onPath(dirname(p.local), env.PATH) ? [] : ['export PATH="$HOME/.local/bin:$PATH"  # add it to your shell profile too']), 'maitre'];
+  if (text === undefined || !hasMarker(text)) return [commandWord(p.wrapper, platform)];
+  const addPath = platform === 'win32' ? `add ${dirname(p.local)} to your user PATH, then open a new terminal` : 'export PATH="$HOME/.local/bin:$PATH"  # add it to your shell profile too';
+  return [...(onPath(dirname(p.local), env.PATH) ? [] : [addPath]), 'maitre'];
 }
 
 async function askYes(question: string): Promise<boolean> {

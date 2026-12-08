@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELP, parseArgs } from '../src/cli.js';
-import { runChecks, type DoctorProbes } from '../src/doctor.js';
+import { runChecks, systemDoctorProbes, type DoctorProbes } from '../src/doctor.js';
 import { liveLounge } from '../src/lounge-file.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
 
@@ -79,6 +79,35 @@ test('doctor: a herdr that gives no version, a stopped service and an unreadable
     ['herdr --version failed', 'lounge service not active', 'project index unreadable: bad JSON'],
   );
   assert.equal(checks[6].fix, 'systemctl --user enable --now maitre');
+});
+
+test('doctor: the service check and its fix follow the platform', async () => {
+  const service = async (platform: NodeJS.Platform, over: Partial<DoctorProbes>) => (await runChecks({ ...healthy, platform, ...over }))[6];
+  assert.match((await service('darwin', { serviceActive: () => false })).fix!, /^launchctl bootstrap gui\//);
+  assert.equal((await service('darwin', { serviceInstalled: () => false })).fix, 'run ./setup in the maître folder');
+  assert.deepEqual(await service('win32', { serviceActive: () => false }), { ok: true, text: 'lounge service starts at sign-in' });
+  assert.equal((await service('win32', { serviceInstalled: () => false })).fix, 'run setup.cmd in the maître folder');
+});
+
+test('doctor: on darwin the service is the LaunchAgent, running as launchctl print says', () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-doctor-mac-'));
+  try {
+    const bin = join(home, 'bin');
+    mkdirSync(bin);
+    const env = { HOME: home, PATH: bin };
+    const launchctl = (state: string) => writeFileSync(join(bin, 'launchctl'), `#!/bin/sh\n[ "$1" = print ] && printf 'x = {\\n\\tstate = ${state}\\n}\\n'\n`, { mode: 0o755 });
+    const probes = systemDoctorProbes(env, 'darwin');
+    assert.equal(probes.serviceInstalled(), false);
+    mkdirSync(join(home, 'Library', 'LaunchAgents'), { recursive: true });
+    writeFileSync(join(home, 'Library', 'LaunchAgents', 'io.github.danielrdg.maitre.plist'), '');
+    assert.equal(probes.serviceInstalled(), true);
+    launchctl('running');
+    assert.equal(probes.serviceActive(), true);
+    launchctl('waiting');
+    assert.equal(probes.serviceActive(), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });
 
 test('parseArgs parses doctor, which takes no arguments; HELP lists it', () => {

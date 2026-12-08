@@ -3,8 +3,10 @@ import assert from 'node:assert/strict';
 import {
   FPS, SIZE, SAFE, DEFAULT_SMOKE_LINE, parseFlags, numbersCard, timeline, beatTimes, layoutCaption, fadeAt,
   insideSafe, frameProblems, parseVolume, parseDetect, findFlashes, mediaProblems,
+  skyCamera,
 } from '../scripts/promo-video.mjs';
 import { MusicController, SONGS } from '../lounge/js/music.js';
+import { FLOOR } from '../lounge/js/places.js';
 
 // A stand-in for canvas measureText: every character 0.75 of the font size, wider than the pixel fonts average.
 const measure = (text, size) => text.length * size * 0.75;
@@ -169,4 +171,12 @@ test('text fades in and out', () => {
   assert.equal(fadeAt(2.5, 5), 1);
   assert.equal(fadeAt(5, 5), 0);
   assert.ok(fadeAt(0.2, 5) > 0 && fadeAt(0.2, 5) < 1);
+});
+
+test('the fireworks shot fills the frame with the window, so the sparks read on a phone', () => {
+  const { s: scale, x } = skyCamera(FLOOR.win, SIZE);
+  assert.ok(FLOOR.win.w * scale >= SIZE * 0.9 && FLOOR.win.w * scale <= SIZE);
+  assert.equal(x, FLOOR.win.x + FLOOR.win.w / 2);
+  // A stage pixel is still at least 6 px on a 390 px wide screen.
+  assert.ok(scale * (390 / SIZE) >= 6);
 });

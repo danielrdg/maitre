@@ -107,6 +107,9 @@ export const fadeAt = (t, dur, fade = 0.4) => Math.max(0, Math.min(1, t / fade, 
 
 // ---------- checks ----------
 
+// The terrace window is the only place the lounge draws fireworks: the sky shot is as close as its width allows.
+export const skyCamera = (win, size) => ({ s: Math.floor(size / win.w), x: win.x + win.w / 2 });
+
 export const insideSafe = r => r.x >= SAFE && r.y >= SAFE && r.x + r.w <= SIZE - SAFE && r.y + r.h <= SIZE - SAFE;
 const hits = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
@@ -205,7 +208,7 @@ async function buildOverlay({ spec, px, lang }) {
 // Builds window.__promo: frame(i) draws video frame i and returns it as a PNG with the boxes it drew, audio()
 // renders the sound the frames scheduled and returns a WAV. Frames must be asked for in order. Every module
 // comes from the lounge.
-async function installStage({ scenes, size, fps, safe, images, layoutSource, fadeSource }) {
+async function installStage({ scenes, size, fps, safe, images, layoutSource, fadeSource, skySource }) {
   const imp = p => import(new URL(p, location.href).href);
   const { mulberry32 } = await imp('js/rng.js');
   // music.js fills its noise buffer from Math.random.
@@ -214,6 +217,7 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
     ['sim', 'agents', 'demo', 'places', 'scene-facade', 'scene-lobby', 'scene', 'scene-static', 'themes', 'building', 'labels', 'i18n', 'sfx', 'music', 'slots', 'ambient', 'hud', 'panel', 'particles']
       .map(n => imp(`js/${n}.js`)));
   const layoutCaption = (0, eval)(`(${layoutSource})`), fadeAt = (0, eval)(`(${fadeSource})`);
+  const skyCamera = (0, eval)(`(${skySource})`);
   const art = {};
   for (const [name, url] of Object.entries(images)) { art[name] = new Image(); art[name].src = url; await art[name].decode(); }
   // The page asks for the regular weights only: a caption measured before the bold one arrives wraps too late.
@@ -457,6 +461,20 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
     }
   }
 
+  // The lounge's own sparks, redrawn above the night shade at full colour and with a glow.
+  function drawSparks(cam, parts) {
+    const win = statics.WIN;
+    g.save();
+    g.beginPath(); g.rect(...px(cam, win.x, win.y), win.w * cam.s, 148 * cam.s); g.clip();
+    for (const p of parts) {
+      if (p.k !== 'spark') continue;
+      g.globalAlpha = Math.min(1, 2 * (1 - p.life / p.max));
+      g.fillStyle = g.shadowColor = p.c; g.shadowBlur = cam.s;
+      g.fillRect(...px(cam, Math.round(p.x), Math.round(p.y)), cam.s, cam.s);
+    }
+    g.restore();
+  }
+
   function compose(cam, w, shown, t, reserved, must) {
     g.imageSmoothingEnabled = false;
     g.fillStyle = '#080b1a'; g.fillRect(0, 0, size, size);
@@ -467,6 +485,7 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
       const [x, y] = px(cam, ...shown.terraceNeon);
       outlined(tr('neon.terrace'), x, y, pixelify(8 * cam.s), '#ffe0ef', 'center', 6, null);
     }
+    if (cam.sparks) drawSparks(cam, w.particles.parts);
     drawTags(cam, shown, reserved, must);
     drawPopups(cam, w, t);
   }
@@ -634,13 +653,22 @@ async function installStage({ scenes, size, fps, safe, images, layoutSource, fad
               w.cheerUntil = t + 1.5;
               star.state = 'dance';
             }
+            // The same word as over the figure, so the sky reads as that merge.
+            if (shot === SKY) shout(w, tr('pop.merge'), '#ffd45c', t, size / 2, 200, 2.4, 120);
           });
           if (shot >= MERGE) {
-            // More bursts on a steady count, so the window is never dark.
-            const k = Math.floor((l - sc.cuts[MERGE - 1]) * 4);
-            if (k >= burst) { burst = k + 1; particles.emitFirework(w.particles); if (k % 2 === 0) sfx.noise(0.2, 0.05); }
             if (shot === MERGE) return focus(7, star.x, star.y - 34, size / 2, 620);
-            return focus(10, 550 + drift(l - sc.cuts[SKY - 1], sc.dur - sc.cuts[SKY - 1], -4), 82);
+            // A burst every half second, each at a spot inside the close frame.
+            const since = l - sc.cuts[SKY - 1], k = Math.floor(since * 2);
+            if (k >= burst) {
+              burst = k + 1;
+              const from = w.particles.parts.length, [x, y] = [[540, 62], [562, 72], [542, 80], [560, 58], [551, 70]][k % 5];
+              particles.emitFirework(w.particles);
+              for (const p of w.particles.parts.slice(from)) { p.x = x; p.y = y; }
+              sfx.noise(0.2, 0.05);
+            }
+            const sky = skyCamera(statics.WIN, size);
+            return { ...focus(sky.s, sky.x + drift(since, sc.dur - sc.cuts[SKY - 1], -1), 70), sparks: true };
           }
           if (shot === ISSUES || shot === PASSED) return beside(l, shot);
           return shot === FIX ? focus(7, 232 + drift(l - sc.cuts[FIX - 1], sc.cuts[FIX] - sc.cuts[FIX - 1], 8), 212, size / 2, 640) : close();
@@ -905,7 +933,7 @@ async function main() {
       images[name] = `data:image/png;base64,${shot}`;
     }
     const frames = await page.evaluate(installStage, { scenes, size: SIZE, fps: FPS, safe: SAFE, images,
-      layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString() });
+      layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString(), skySource: skyCamera.toString() });
 
     const silent = join(tmp, 'video.mp4');
     // Frames go straight to ffmpeg: a few thousand PNGs would not need to touch the disk.

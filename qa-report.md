@@ -10,7 +10,7 @@ No problems in 3268 frames.
 | black frames | 0 | ok |
 | frozen stretches (0.5 s) | 0 | ok |
 | flashes | 0 | ok |
-| text and overlays inside the 6% safe margin | 11323 boxes | ok |
+| text and overlays inside the 6% safe margin | 11462 boxes | ok |
 | name tags whole | 3191 tags, 9 names | ok |
 | name tags not overlapping or covered | 3191 tags | ok |
 | no unfilled values |  | ok |

@@ -1172,3 +1172,14 @@ test('a brief with a NUL byte is refused before anything is created', async () =
   assert.equal(existsSync(join(sb.home, 'scratch')), false);
   assert.equal(readRoom('x'), undefined);
 });
+
+test("opening again a room whose tab still shows Claude's box (herdr lost it) is refused: tab kept, no new one", async () => {
+  await openScratch();
+  const st = sb.state();
+  Object.assign(st.panes['w1:p1']!, { agent: 'shell', screen: `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n` });
+  sb.setState(st);
+  const before = herdrCalls('workspace', 'create').length;
+  await assert.rejects(openScratch(), /was not opened: its tab shows a Claude herdr does not detect/);
+  assert.ok(sb.state().workspaces.w1);
+  assert.equal(herdrCalls('workspace', 'create').length, before);
+});

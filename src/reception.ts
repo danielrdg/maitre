@@ -21,7 +21,7 @@ import { writeReceptionSettings } from './hook-settings.js';
 import { liveLounge, type LoungeInfo } from './lounge-file.js';
 import { openWindow, ticketUrl, uiLang } from './open-app.js';
 import { maitreHome } from './paths.js';
-import { closeLabeledTabs, closeRoomTabs, isRecord, liveness, markNotRunning, probeRoom, roomLabel } from './room-open.js';
+import { closeLabeledTabs, closeRoomTabs, isRecord, liveness, lostClaude, markNotRunning, probeRoom, roomLabel } from './room-open.js';
 import { runForeground } from './room-run.js';
 import { stillStarting } from './wake.js';
 import { isOpening } from './queue.js';
@@ -189,6 +189,7 @@ async function sweepRooms(env: NodeJS.ProcessEnv, warnings: string[]): Promise<s
       if (rec === undefined || !isRecord(rec)) continue;
       if (rec.herdr?.workspaceId !== listed.herdr?.workspaceId) workspaces = await listWorkspaces();
       if ((await probeRoom(rec, workspaces, env)) !== 'not running' || stillStarting(rec, workspaces, env)) continue;
+      if ((await lostClaude(rec, env, workspaces)) !== undefined) continue;
       const hadTab = workspaces.some((w) => w.label === roomLabel(rec));
       await closeRoomTabs(rec, workspaces);
       if (hadTab || rec.closedAt === undefined) closed.push(rec.room);

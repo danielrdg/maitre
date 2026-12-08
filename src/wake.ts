@@ -14,6 +14,7 @@ import {
   TRUST_BLOCKED_TEXT,
   TRUST_LINE,
   closeRoomTabs,
+  lostClaude,
   createRoomTab,
   fileSize,
   isRecord,
@@ -403,6 +404,8 @@ export async function wakeRoom(name: string, env: NodeJS.ProcessEnv = process.en
       return { resumed: true, lines: [`${room} is already running`], needsYou: false };
     }
     if (stillStarting(rec, workspaces, env)) throw stillStartingError(room);
+    const lost = await lostClaude(rec, env, workspaces);
+    if (lost !== undefined) throw new Error(`${room} was not woken: ${lost} — check that tab (or exit it there), then wake it again`);
     const session = wakeSession(rec, env);
     if (session === undefined) {
       const out = rec.seat !== undefined ? `close it with: maitre room close ${room}, then open it again` : 'open it again';

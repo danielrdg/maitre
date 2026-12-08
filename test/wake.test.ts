@@ -1155,3 +1155,17 @@ test("another session starting under the room's marker (outside its tab) is no f
   assert.deepEqual(w, { resumed: true, lines: ['woke a: resumed its session'], needsYou: false });
   assert.equal(runs().filter((r) => r.includes("'--brief-file'")).length, 1, 'no fresh start');
 });
+
+test("a wake of a room whose old tab still shows Claude's box (herdr lost it) is refused: tab kept, no new one", async () => {
+  await open('a');
+  event('a', 'SessionStart');
+  const st = sb.state();
+  Object.assign(st.panes[readRoom('a')!.herdr!.paneId]!, { agent: 'shell', screen: `${'─'.repeat(40)}\n❯ \n${'─'.repeat(40)}\n` });
+  sb.setState(st);
+  const before = creates().length;
+  const kept = tabs();
+  await assert.rejects(wakeRoom('a', process.env, QUICK), /a was not woken: its tab shows a Claude herdr does not detect/);
+  assert.deepEqual(tabs(), kept);
+  assert.equal(creates().length, before);
+  assert.deepEqual(reservations(), []);
+});

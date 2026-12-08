@@ -1281,3 +1281,44 @@ test('the refusal of a second dispatch names every request id of the route', asy
   writeStored(2, { route: STORED, requestIds: ['1', '2'], dispatchedAt: 1 });
   await assert.rejects(dispatchRouteDetailed('2', sb.env), { message: 'route 2 was already dispatched; to send it again, run: maitre route 1 2' });
 });
+
+const SLACK_REQUEST = 'revisa o PR que o Vinicius me pediu no Slack';
+
+async function questionFor(request: string, env: NodeJS.ProcessEnv): Promise<{ prompt: string; question: string | undefined }> {
+  writeIndex(PROJECTS);
+  const r = await route(request, reply(envelope({ ...NEW_ROOM, project: 'nope' }), env));
+  return { prompt: claudeCalls().at(-1)!.argv[1]!, question: r.question };
+}
+
+test('with the lounge in pt-BR the router is told to fall back to Portuguese, and its own project question is in Portuguese', async () => {
+  mkdirSync(sb.home, { recursive: true });
+  writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ lang: 'pt-BR' }));
+  const { prompt, question } = await questionFor('corrige o bug da nota', {});
+  assert.match(prompt, /language of the request.*unclear.*in Brazilian Portuguese>/);
+  assert.equal(question, 'Qual projeto: backend, web?');
+  assert.match(parseRoute(envelope({ ...NEW_ROOM, project: 'nope' }), [], [], [], undefined, undefined, 'pt-BR').question!, /^Nenhum projeto/);
+});
+
+test('without a configured lang an English request keeps English: prompt fallback and project question', async () => {
+  const { prompt, question } = await questionFor('fix the invoice bug', {});
+  assert.match(prompt, /language of the request.*unclear.*in English>/);
+  assert.equal(question, 'Which project: backend, web?');
+});
+
+test('the router passes on the question the model wrote in the user language as it is', () => {
+  const question = 'É no backend ou no web?';
+  assert.equal(parseRoute(envelope({ ...NEW_ROOM, question }), PROJECTS, []).question, question);
+});
+
+test('a request whose details are in a Slack message goes to a scratch room with its text, without a question', () => {
+  assert.match(ROUTER_SYSTEM, /Slack/);
+  assert.match(ROUTER_SYSTEM, /never ask for what a room can find/i);
+  assert.match(ROUTER_SYSTEM, /language the request is written in/);
+  writeIndex(PROJECTS);
+  writeRequest(1, SLACK_REQUEST);
+  const env = reply(envelope({ ...NEW_ROOM, project: null, room: { kind: 'new', name: 'review-pr' } }));
+  assert.equal(cli(['route', '1'], env).stdout.startsWith('route 1 → new room review-pr in scratch'), true);
+  const d = cli(['dispatch', '1'], env);
+  assert.equal(d.status, 0, d.stderr);
+  assert.match(readFileSync(join(roomDir('review-pr', sb.env), 'brief.md'), 'utf8'), new RegExp(SLACK_REQUEST));
+});

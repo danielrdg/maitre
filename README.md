@@ -68,7 +68,7 @@ cd maitre
 ./setup
 ```
 
-`./setup` builds maître, checks for herdr, Claude Code and `git`, asks where your repos live, and installs a login service for the lounge, an app icon and, on GNOME, the Super+M quick prompt. It also offers an optional Claude Code plugin that shows the sessions you start yourself in the lounge, and never installs it without your yes (`./setup --plugin` says yes up front). Run it again after a `git pull`.
+`./setup` builds maître, checks for herdr, Claude Code and `git`, asks where your repos live (suggesting the folders your Claude Code sessions ran in), offers to import those sessions' history, and installs a login service for the lounge, an app icon and, on GNOME, the Super+M quick prompt. It also offers an optional Claude Code plugin that shows the sessions you start yourself in the lounge, and never installs it without your yes (`./setup --plugin` says yes up front). Run it again after a `git pull`.
 
 Just looking? The demo lounge runs on simulated agents and needs neither Claude Code nor herdr:
 

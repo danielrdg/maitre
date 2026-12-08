@@ -1,15 +1,19 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { createInterface } from 'node:readline/promises';
-import { basename, delimiter, dirname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadConfig, writeJsonAtomic } from './config.js';
 import { HERDR_INSTALL } from './herdr.js';
+import { importHistory } from './history-import.js';
+import { HISTORY, summarizeSession } from './history.js';
 import { findBinary, unitFile } from './open-app.js';
+import { maitreHome } from './paths.js';
 import { scanProjects } from './projects.js';
 import { runtimeContent, runtimeFile } from './runtime-pointer.js';
+import { claudeProjectsDir, findTranscripts, TranscriptSkip, transcriptLines } from './transcripts.js';
 
 export const MARKER = '# Managed by maitre setup';
 export const PLUGIN_ID = 'maitre@maitre';
@@ -31,7 +35,6 @@ const TOOL_MS = 10_000;
 const RUN_MS = 120_000;
 const PLUGIN_LISTED = new RegExp(`(^|[^\\w@.-])${PLUGIN_ID}(?![\\w@.-])`, 'm');
 const PLUGIN_LATER = `install it later with: claude plugin marketplace add ${MARKETPLACE} && claude plugin install ${PLUGIN_ID} --scope user`;
-const PLUGIN_QUESTION = `Install maître's Claude Code plugin? It shows every Claude Code session you start from now on in the lounge, and lets you answer its prompts there. It runs: claude plugin marketplace add ${MARKETPLACE}, claude plugin install ${PLUGIN_ID} --scope user [y/N] `;
 // What maître cannot run without, each with the line that installs it.
 const NEEDED: [string, string][] = [
   ['herdr', HERDR_INSTALL],
@@ -667,10 +670,62 @@ const isDir = (p: string): boolean => {
   }
 };
 
-async function chooseRoots(opts: SetupOptions, env: NodeJS.ProcessEnv): Promise<string[]> {
+interface PastSessions {
+  count: number;
+  // The repos those sessions ran in.
+  repos: string[];
+}
+
+function repoOf(cwd: string): string | undefined {
+  if (!isAbsolute(cwd)) return undefined;
+  for (let dir = resolve(cwd); dir !== dirname(dir); dir = dirname(dir)) {
+    const dotGit = join(dir, '.git');
+    if (isDir(dotGit)) return dir;
+    try {
+      // A worktree's .git is a file naming <repo>/.git/worktrees/<name>; the index lists the repo, not the worktree.
+      const main = /^gitdir: (.+)\/\.git\/worktrees\/[^/]+\s*$/.exec(readFileSync(dotGit, 'utf8'))?.[1];
+      return main === undefined ? dir : resolve(dir, main);
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
+}
+
+// The sessions the user ran themself, counted as the history import reads them.
+// shortcut: each transcript is read whole, as the import's dry run does again; stop at the first prompt if setup gets slow.
+function pastSessions(env: NodeJS.ProcessEnv): PastSessions {
+  const ctx = { maitreHome: maitreHome(env), tmp: tmpdir(), projects: [] };
+  const seen = new Set<string>();
+  const repos = new Set<string>();
+  for (const file of findTranscripts(claudeProjectsDir(env), { now: Date.now(), days: HISTORY.days })) {
+    let got;
+    try {
+      got = summarizeSession(transcriptLines(file.path), ctx);
+    } catch (err) {
+      if (err instanceof TranscriptSkip) continue;
+      throw err;
+    }
+    if (!('session' in got)) continue;
+    seen.add(got.session.uuid ?? file.id);
+    const repo = got.session.cwd === null ? undefined : repoOf(got.session.cwd);
+    if (repo !== undefined) repos.add(repo);
+  }
+  return { count: seen.size, repos: [...repos].sort() };
+}
+
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+// The folders that hold those repos: a root's children are scanned, not the root. Never HOME or above it.
+function rootsOf(repos: string[], home: string): string[] {
+  // The path comes from a transcript and is printed in a question, so control characters are refused.
+  return [...new Set(repos.map((r) => dirname(r)))].filter((d) => isDir(d) && relative(d, home).startsWith('..') && !/\p{Cc}/u.test(d));
+}
+
+async function chooseRoots(opts: SetupOptions, env: NodeJS.ProcessEnv, repos: string[]): Promise<string[]> {
   const home = env.HOME || homedir();
   const configured = loadConfig(env).roots;
-  const fallback = configured.length > 0 ? configured : DEV_DIRS.map((d) => join(home, d)).filter(isDir);
+  const fallback = configured.length > 0 ? configured : [...new Set([...rootsOf(repos, home), ...DEV_DIRS.map((d) => join(home, d)).filter(isDir)])];
   let roots = opts.roots;
   if (roots === undefined && !opts.yes && process.stdin.isTTY && process.stdout.isTTY) {
     const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -709,20 +764,44 @@ function nextSteps(env: NodeJS.ProcessEnv, probe: Probe): string[] {
   return [...(onPath(dirname(p.local), env.PATH) ? [] : ['export PATH="$HOME/.local/bin:$PATH"  # add it to your shell profile too']), 'maitre'];
 }
 
-async function askPlugin(opts: SetupOptions, probe: Probe): Promise<boolean | undefined> {
-  if (opts.plugin !== 'ask' || opts.yes || opts.dryRun || !process.stdin.isTTY || !process.stdout.isTTY) return undefined;
-  if (probe.which('claude') === undefined || pluginInstalled(probe)) return undefined;
+async function askYes(question: string): Promise<boolean> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   try {
-    return /^\s*y(es)?\s*$/i.test(await rl.question(PLUGIN_QUESTION));
+    return /^\s*y(es)?\s*$/i.test(await rl.question(question));
   } finally {
     rl.close();
+  }
+}
+
+function pluginQuestion(sessions: number): string {
+  const ran = sessions > 0 ? `You ran ${plural(sessions, 'Claude Code session')} in the last ${HISTORY.days} days. ` : '';
+  return `${ran}With the maître plugin, every new session shows in the lounge and can be answered there.\nWithout it, the lounge only lists the live ones, read-only. Install it? [y/N] `;
+}
+
+async function askPlugin(opts: SetupOptions, probe: Probe, past: PastSessions | undefined): Promise<boolean | undefined> {
+  // No past sessions were read means setup is not asking anything: --yes, --dry-run or no terminal.
+  if (opts.plugin !== 'ask' || past === undefined) return undefined;
+  if (probe.which('claude') === undefined || pluginInstalled(probe)) return undefined;
+  return askYes(pluginQuestion(past.count));
+}
+
+// Runs after the plan is applied: the import names each session's project from the index. A failure leaves setup done.
+async function offerImport(env: NodeJS.ProcessEnv): Promise<void> {
+  const opts = { days: HISTORY.days, yes: true };
+  try {
+    if ((await importHistory({ ...opts, dryRun: true }, env)).toClassify === 0) return;
+    if (await askYes('Import them? [y/N] ')) await importHistory({ ...opts, dryRun: false }, env);
+    else console.log('maitre: not imported; do it later with: maitre history import');
+  } catch (err) {
+    console.error(`maitre: history not imported: ${(err as Error).message}; try later with: maitre history import`);
   }
 }
 
 export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = process.env): Promise<number> {
   try {
     const probe = systemProbe(env);
+    const interactive = !opts.yes && !opts.dryRun && process.stdin.isTTY === true && process.stdout.isTTY === true;
+    let past: PastSessions | undefined;
     let actions: Action[];
     if (opts.uninstall) {
       const manifest = setupPaths(env).manifest;
@@ -739,9 +818,13 @@ export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = proc
         console.error('maitre: nothing was set up; install the above and run setup again, or pass --yes to go on without it');
         return 1;
       }
-      const roots = await chooseRoots(opts, env);
+      if (interactive) past = pastSessions(env);
+      if (past !== undefined && past.count > 0) {
+        console.log(`maitre: found ${plural(past.count, 'Claude Code session')} from the last ${HISTORY.days} days, in ${plural(past.repos.length, 'project')}`);
+      }
+      const roots = await chooseRoots(opts, env, past?.repos ?? []);
       showIndex(roots, env);
-      actions = planSetup({ ...opts, roots }, env, probe, await askPlugin(opts, probe));
+      actions = planSetup({ ...opts, roots }, env, probe, await askPlugin(opts, probe, past));
     }
     if (opts.dryRun) {
       console.log('maitre setup --dry-run: nothing is changed; this is what setup would do');
@@ -750,6 +833,7 @@ export async function runSetup(opts: SetupOptions, env: NodeJS.ProcessEnv = proc
       applyUninstall(actions, env);
     } else {
       applySetup(actions, env);
+      if (past !== undefined && past.count > 0) await offerImport(env);
       console.log(['maitre: set up', '', 'Next:', ...nextSteps(env, probe).map((l) => `  ${l}`)].join('\n'));
     }
     return 0;

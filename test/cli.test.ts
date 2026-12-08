@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { HookLine } from '../src/events.js';
-import { HELP, parseArgs, runHistoryImport } from '../src/cli.js';
+import { HELP, parseArgs, pauseForWarnings, runHistoryImport } from '../src/cli.js';
 import { liveLounge, loungeFile } from '../src/lounge-file.js';
 import { roomDir } from '../src/paths.js';
 import { openRoom } from '../src/room-open.js';
@@ -969,5 +969,20 @@ test('room send to a busy room that ends unconfirmed exits 4, and the help says 
     assert.match(HELP, /room send .*exit 3 .*4 /);
   } finally {
     sb.restore();
+  }
+});
+
+test('start warnings wait for Enter only when herdr is about to take a TTY', async () => {
+  const waits = async (warnings: string[], tty: boolean, env: NodeJS.ProcessEnv = {}) => {
+    let n = 0;
+    await pauseForWarnings(warnings, { stdin: tty, stdout: tty }, env, async () => void n++);
+    return n;
+  };
+  assert.equal(await waits(['a', 'b'], true), 1);
+  assert.equal(await waits(['a'], false), 0);
+  assert.equal(await waits([], true), 0);
+  assert.equal(await waits(['a'], true, { HERDR_ENV: '1' }), 0);
+  for (const tty of [{ stdin: true, stdout: false }, { stdin: false, stdout: true }]) {
+    await pauseForWarnings(['a'], tty, {}, async () => assert.fail('waited without a TTY'));
   }
 });

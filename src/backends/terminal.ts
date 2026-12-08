@@ -9,7 +9,7 @@ import { procInfo } from '../platform.js';
 import type { RoomBackend, RoomLiveness, RoomSpec, TerminalHandle } from '../room-backend.js';
 import { listRooms } from '../rooms.js';
 import { commandLine } from './herdr.js';
-import { BackendError } from './error.js';
+import { BackendError, HERDR_INSTALL } from './error.js';
 
 // docs/design.md §6.15.2: a window maître can neither read nor type into, followed through the room's hook
 // events, the session registry and the wrapper's run.json and MaitreExit line.
@@ -129,7 +129,8 @@ export function createTerminalBackend(deps: TerminalDeps = {}): RoomBackend<Term
   function windowArgv({ argv, env: vars }: RoomSpec): string[] {
     const at = argv.findIndex((a, i) => a === 'room' && argv[i + 1] === 'run');
     if (at < 0 || vars.MAITRE_ROOM === undefined || vars.MAITRE_HOME === undefined) {
-      throw new BackendError('not_built', 'the terminal backend opens only rooms so far; `maitre` itself needs herdr (rooms.backend in config.json)');
+      const next = findBinary('herdr', env()) === undefined ? HERDR_INSTALL : 'set rooms.backend to "herdr" in config.json';
+      throw new BackendError('not_built', `the terminal backend opens only rooms so far, not \`maitre\` itself; ${next}`);
     }
     return [...argv.slice(0, at + 3), '--home', vars.MAITRE_HOME, ...argv.slice(at + 3)];
   }

@@ -45,7 +45,7 @@ export type Admitted = { kind: 'open'; release: () => void } | { kind: 'queued';
 interface Probe {
   names: Set<string>;
   at: number;
-  // There are active rooms and none can be parked (that types) or closed (that reads) by maître.
+  // There are active rooms and maître can free none: closing and parking both read the input box first.
   stuck: boolean;
 }
 
@@ -74,8 +74,7 @@ async function probeActive(env: NodeJS.ProcessEnv): Promise<Probe> {
     for (const { rec, activity, pr } of candidates) {
       if (!isActive(rec, activity, (await probeRoom(rec, windows, env)) !== 'not running', pr)) continue;
       names.add(rec.room);
-      const { canRead, canType } = backendFor(rec);
-      if (canRead || canType) stuck = false;
+      if (backendFor(rec).canRead) stuck = false;
     }
   }
   return { names, at, stuck: stuck && names.size > 0 };

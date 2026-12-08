@@ -684,13 +684,12 @@ test('a full house no park or close can free says the queue waits for the user t
   off({ canRead: false, canType: false });
   await admit(route('b'), ['1']);
   assert.deepEqual(waiting(), [WAITS_FOR_USER]);
-  // Either capability alone still frees seats: parking needs to type, closing needs to read.
-  for (const flags of [{ canRead: true, canType: false }, { canRead: false, canType: true }]) {
-    off(flags);
-    await doormanTick(process.env, { open: async () => {} });
-    assert.deepEqual(waiting(), [undefined]);
-  }
-  off({ canRead: false, canType: false });
+  // A backend that reads can still close, though it cannot type.
+  off({ canRead: true, canType: false });
+  await doormanTick(process.env, { open: async () => {} });
+  assert.deepEqual(waiting(), [undefined]);
+  // One that cannot read can neither close nor park, though it types.
+  off({ canRead: false, canType: true });
   await doormanTick(process.env, { open: async () => {} });
   assert.deepEqual(waiting(), [WAITS_FOR_USER]);
   // A seat freed by the user opens the head all the same.

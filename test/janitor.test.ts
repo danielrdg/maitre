@@ -1853,7 +1853,7 @@ test('canRead off: a live room is never closed, couched or parked, whatever its 
   event('a', 'Stop');
   age('a', 5 * HOURS);
   pr(rec, { state: 'MERGED' });
-  without(t, 'canRead', 'canType');
+  without(t, 'canRead');
   for (const status of ['idle', 'unknown', 'working']) {
     const st = sb.state();
     st.panes[rec.herdr!.paneId]!.agent = status === 'unknown' ? 'unknown' : status;

@@ -215,7 +215,8 @@ test('fresh install writes every file with the marker, the unit runs an absolute
   assert.ok(!unit.includes('default.target'), unit);
   assert.deepEqual(b.calls('systemctl'), [
     ['--user', 'daemon-reload'],
-    ['--user', 'enable', '--now', 'maitre'],
+    ['--user', 'reenable', 'maitre'],
+    ['--user', 'start', 'maitre'],
   ]);
 
   const desktop = read(p.desktop);
@@ -276,9 +277,11 @@ test('running setup twice changes nothing more, and install → install → unin
   assert.deepEqual(state(b), first);
   assert.deepEqual(b.calls('systemctl'), [
     ['--user', 'daemon-reload'],
-    ['--user', 'enable', '--now', 'maitre'],
+    ['--user', 'reenable', 'maitre'],
+    ['--user', 'start', 'maitre'],
     ['--user', 'daemon-reload'],
-    ['--user', 'enable', '--now', 'maitre'],
+    ['--user', 'reenable', 'maitre'],
+    ['--user', 'start', 'maitre'],
     ['--user', 'try-restart', 'maitre'],
   ]);
   const dry = b.run('--yes', '--roots', b.code, '--dry-run');
@@ -346,7 +349,8 @@ test('--dry-run prints one line per action and leaves every temp dir byte-identi
     `write ${p.local} (0755)`,
     `write ${join(b.home, '.config', 'systemd', 'user', 'maitre.service')} (0644)`,
     'run systemctl --user daemon-reload',
-    'run systemctl --user enable --now maitre',
+    'run systemctl --user reenable maitre',
+    'run systemctl --user start maitre',
     `copy ${join(REPO, 'docs', 'assets', 'icon-192.png')} -> ${p.icon192}`,
     `write ${p.desktop} (0644)`,
     `gset ${MK} custom-keybindings ['${KEYBINDING_PATH}']`,
@@ -368,7 +372,7 @@ test('uninstall removes every maître file, the unit and the keybinding, and kee
   assert.equal(read(join(b.mh, 'config.json')), config);
   assert.ok(existsSync(join(b.mh, 'state', 'projects.json')));
   assert.match(r.out, /kept .*\.maitre/);
-  assert.deepEqual(b.calls('systemctl').slice(2), [
+  assert.deepEqual(b.calls('systemctl').slice(3), [
     ['--user', 'disable', '--now', 'maitre'],
     ['--user', 'daemon-reload'],
   ]);
@@ -517,6 +521,44 @@ test('an unreadable message tray is kept in installed.json, not taken as already
   assert.equal(again.status, 0, again.out);
   assert.equal(b.readDb()[TRAY]['toggle-message-tray'], "['<Super>v', '<Super>m']");
   assert.equal(existsSync(join(b.mh, 'installed.json')), false);
+});
+
+test('a re-run with another shortcut gives <Super>m back to the message tray', () => {
+  const b = sandbox();
+  assert.equal(b.run('--yes', '--roots', b.code).status, 0);
+  const r = b.run('--yes', '--roots', b.code, '--shortcut', '<Super><Alt>k');
+  assert.equal(r.status, 0, r.out);
+  assert.equal(b.readDb()[OURS].binding, "'<Super><Alt>k'");
+  assert.equal(b.readDb()[TRAY]['toggle-message-tray'], "['<Super>v', '<Super>m']");
+  assert.ok(!manifestOf(b).settings.some((s) => s.schema === TRAY));
+
+  // The entry is gone, so uninstall does not undo what the user changes from here on.
+  const db = b.readDb();
+  db[TRAY]['toggle-message-tray'] = "['<Super>v']";
+  writeFileSync(b.db, JSON.stringify(db));
+  assert.equal(b.run('--uninstall').status, 0);
+  assert.equal(b.readDb()[TRAY]['toggle-message-tray'], "['<Super>v']");
+});
+
+test('a re-run with another shortcut keeps the tray entry while the tray cannot be read', () => {
+  const b = sandbox();
+  assert.equal(b.run('--yes', '--roots', b.code).status, 0);
+  const db = b.readDb();
+  delete db[TRAY]['toggle-message-tray'];
+  writeFileSync(b.db, JSON.stringify(db));
+  const r = b.run('--yes', '--roots', b.code, '--shortcut', '<Super><Alt>k');
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /cannot read toggle-message-tray/);
+  assert.ok(manifestOf(b).settings.some((s) => s.schema === TRAY));
+});
+
+test('a re-run whose new shortcut is taken leaves <Super>m with maître', () => {
+  const b = sandbox();
+  assert.equal(b.run('--yes', '--roots', b.code).status, 0);
+  const r = b.run('--yes', '--roots', b.code, '--shortcut', '<Super>h');
+  assert.equal(r.status, 0, r.out);
+  assert.equal(b.readDb()[OURS].binding, "'<Super>m'");
+  assert.equal(b.readDb()[TRAY]['toggle-message-tray'], "['<Super>v']");
 });
 
 const pointerOf = (b: Box) => join(b.config, 'maitre', 'runtime.json');
@@ -912,7 +954,7 @@ test('uninstall stops the service even when the config dir differs from the one 
   b.env.XDG_CONFIG_HOME = join(b.root, 'other-config');
   const r = b.run('--uninstall');
   assert.equal(r.status, 0, r.out);
-  assert.deepEqual(b.calls('systemctl').slice(2), [
+  assert.deepEqual(b.calls('systemctl').slice(3), [
     ['--user', 'disable', '--now', 'maitre'],
     ['--user', 'daemon-reload'],
   ]);

@@ -17,6 +17,9 @@ const POLL_MS = 100;
 const TICKET_MS = 5_000;
 const TOOL_MS = 2_000;
 const MAX_TICKET_BYTES = 4096;
+// macOS `open` and Windows `start` exit once the app is launched; a cold start is slower than a tool.
+const OPENER_MS = 10_000;
+const BY_HAND = 'watch the lounge (maitre open) for rooms that need you';
 
 export type WindowKind = 'lounge' | 'prompt';
 
@@ -27,23 +30,34 @@ export interface Screen {
   y: number;
 }
 
-export function findBinary(name: string, env: NodeJS.ProcessEnv): string | undefined {
+export function findBinary(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string | undefined {
+  // Windows commands are files with one of PATHEXT's extensions.
+  const names = platform === 'win32' ? [...(env.PATHEXT || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean).map((e) => name + e), name] : [name];
   for (const dir of (env.PATH ?? '').split(delimiter)) {
     if (dir === '') continue;
-    const path = join(dir, name);
-    try {
-      if (!statSync(path).isFile()) continue;
-      accessSync(path, constants.X_OK);
-      return path;
-    } catch {
-      // Not here.
+    for (const file of names) {
+      const path = join(dir, file);
+      try {
+        if (!statSync(path).isFile()) continue;
+        accessSync(path, constants.X_OK);
+        return path;
+      } catch {
+        // Not here.
+      }
     }
   }
   return undefined;
 }
 
-export function hasDisplay(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+// macOS and Windows have no DISPLAY: a desktop is taken for granted there.
+export function hasDisplay(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin' || platform === 'win32' || Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
+}
+
+export function noWindowReason(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'darwin') return 'no browser found (Google Chrome or open)';
+  if (platform === 'win32') return 'no browser found (chrome.exe or start)';
+  return hasDisplay(env, platform) ? 'no browser found (google-chrome or xdg-open)' : 'no display for a window';
 }
 
 // MAITRE_TOOL_TIMEOUT_MS is for tests on a loaded machine; spawnSync throws on a negative or fractional timeout.
@@ -92,27 +106,56 @@ function launch(bin: string, args: string[], env: NodeJS.ProcessEnv): Promise<bo
   });
 }
 
-export async function openWindow(kind: WindowKind, url: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  if (!hasDisplay(env)) return false;
+// True only on exit 0, for an opener that reports a missing app that way.
+function succeeds(bin: string, args: string[], env: NodeJS.ProcessEnv, verbatim = false): Promise<boolean> {
+  return new Promise((resolve) => {
+    const child = spawn(bin, args, { stdio: 'ignore', env, timeout: OPENER_MS, windowsHide: true, windowsVerbatimArguments: verbatim });
+    child.once('error', () => resolve(false));
+    child.once('exit', (code) => resolve(code === 0));
+  });
+}
+
+function windowsChrome(env: NodeJS.ProcessEnv): string | undefined {
+  return [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA]
+    .flatMap((dir) => (dir ? [join(dir, 'Google', 'Chrome', 'Application', 'chrome.exe')] : []))
+    .find((p) => existsSync(p));
+}
+
+// cmd reads & as a command separator, so the URL is quoted and passed verbatim; quotes cannot hold " or %VAR%.
+function windowsStart(url: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (/["%\r\n]/.test(url)) return Promise.resolve(false);
+  return succeeds(env.ComSpec || 'cmd.exe', ['/d', '/c', 'start', '""', `"${url}"`], env, true);
+}
+
+export async function openWindow(kind: WindowKind, url: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<boolean> {
+  if (!hasDisplay(env, platform)) return false;
   const childEnv = cleanEnv(env);
-  const chrome = CHROMES.map((b) => findBinary(b, env)).find((p) => p !== undefined);
+  const mac = platform === 'darwin';
+  const win = platform === 'win32';
+  // On macOS this is `open`, which finds Chrome itself.
+  const chrome = mac ? findBinary('open', env) : win ? windowsChrome(env) : CHROMES.map((b) => findBinary(b, env)).find((p) => p !== undefined);
   if (chrome === undefined) {
+    if (mac) return false;
+    if (win) return windowsStart(url, childEnv);
     const xdg = findBinary('xdg-open', env);
     return xdg !== undefined && launch(xdg, [url], childEnv);
   }
   const profile = join(maitreHome(env), 'chrome');
   mkdirSync(profile, { recursive: true, mode: 0o700 });
-  const args = [`--user-data-dir=${profile}`, '--class=maitre', '--no-first-run', '--no-default-browser-check', `--app=${url}`];
+  // --class names the X11 window; it means nothing elsewhere.
+  const args = [`--user-data-dir=${profile}`, ...(mac || win ? [] : ['--class=maitre']), '--no-first-run', '--no-default-browser-check', `--app=${url}`];
   // Chrome honours size and position only on a cold profile start; the prompt page also places itself.
   if (kind === 'prompt') {
     args.push(`--window-size=${PROMPT_W},${PROMPT_H}`);
-    const s = screenSize(env);
+    // No xrandr off Linux: Chrome picks the position.
+    const s = mac || win ? undefined : screenSize(env);
     if (s !== undefined) {
       const x = s.x + Math.max(0, Math.floor((s.w - PROMPT_W) / 2));
       const y = s.y + Math.max(0, Math.floor((s.h - PROMPT_H) / 2));
       args.push(`--window-position=${x},${y}`);
     }
   }
+  if (mac) return (await succeeds(chrome, ['-na', 'Google Chrome', '--args', ...args], childEnv)) || succeeds(chrome, [url], childEnv);
   return launch(chrome, args, childEnv);
 }
 
@@ -186,7 +229,7 @@ function startServe(env: NodeJS.ProcessEnv, log: string): ChildProcess {
   const fd = openSync(log, 'a', 0o600);
   try {
     chmodSync(log, 0o600);
-    const child = spawn(process.execPath, [MAITRE_BIN, 'serve'], { cwd: home, detached: true, stdio: ['ignore', fd, fd], env: { ...cleanEnv(env), MAITRE_HOME: home } });
+    const child = spawn(process.execPath, [MAITRE_BIN, 'serve'], { cwd: home, detached: true, stdio: ['ignore', fd, fd], env: { ...cleanEnv(env), MAITRE_HOME: home }, windowsHide: true });
     child.on('error', () => {});
     child.unref();
     return child;
@@ -195,14 +238,15 @@ function startServe(env: NodeJS.ProcessEnv, log: string): ChildProcess {
   }
 }
 
-export async function ensureLounge(env: NodeJS.ProcessEnv = process.env, opts: { timeoutMs?: number; pollMs?: number } = {}): Promise<LoungeInfo> {
+export async function ensureLounge(env: NodeJS.ProcessEnv = process.env, opts: { timeoutMs?: number; pollMs?: number; platform?: NodeJS.Platform } = {}): Promise<LoungeInfo> {
   // One budget for the first probe, systemctl and the poll; only the probe running when it ends may overrun it.
   const deadline = Date.now() + (opts.timeoutMs ?? START_MS);
   const running = await liveLounge(env);
   if (running !== undefined) return running;
   let hint: string;
   let exited = false;
-  if (existsSync(unitFile(env))) {
+  const platform = opts.platform ?? process.platform;
+  if (platform !== 'darwin' && platform !== 'win32' && existsSync(unitFile(env))) {
     hint = 'see journalctl --user -u maitre';
     const systemctl = findBinary('systemctl', env);
     const r = systemctl === undefined ? undefined : spawnSync(systemctl, ['--user', 'start', 'maitre'], { env, stdio: 'ignore', timeout: Math.max(1, deadline - Date.now()) });
@@ -222,7 +266,27 @@ export async function ensureLounge(env: NodeJS.ProcessEnv = process.env, opts: {
   }
 }
 
-export function notifyDesktop(message: string, env: NodeJS.ProcessEnv = process.env): void {
+// osascript's arguments. The text goes inside AppleScript string literals: control characters become spaces.
+export function osascriptArgs(title: string, body: string): string[] {
+  const quoted = (s: string) => `"${s.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/[\\"]/g, '\\$&')}"`;
+  return ['-e', `display notification ${quoted(body)} with title ${quoted(title)}`];
+}
+
+export const OSASCRIPT_FAILED = `osascript did not show a notification; ${BY_HAND}`;
+// shortcut: no Windows toast, since a PowerShell WinRT one is untried on a real machine; add it once it can be.
+export const NO_WINDOWS_NOTICES = `no desktop notifications on Windows; ${BY_HAND}`;
+
+export function notifyDesktop(message: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): void {
+  if (platform === 'win32') return warnOnce(NO_WINDOWS_NOTICES);
+  if (platform === 'darwin') {
+    const osascript = findBinary('osascript', env);
+    if (osascript === undefined) return warnOnce(OSASCRIPT_FAILED);
+    // Not waited for: the lounge calls this from its own event loop.
+    const child = spawn(osascript, osascriptArgs('maître', message), { env: cleanEnv(env), stdio: 'ignore', timeout: OPENER_MS });
+    child.on('error', () => warnOnce(OSASCRIPT_FAILED));
+    child.on('exit', (code) => code !== 0 && warnOnce(OSASCRIPT_FAILED));
+    return;
+  }
   const bin = findBinary('notify-send', env);
   if (bin === undefined) return;
   try {

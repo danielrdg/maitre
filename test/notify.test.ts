@@ -984,3 +984,47 @@ test('without answerSession wired, a session prompt gets Open lounge only', asyn
   await until(() => calls.length === 1);
   assert.deepEqual(actionsOf(calls[0]!.args), ['--action=open=Open lounge']);
 });
+
+// --- macOS and Windows: no buttons, and nothing Linux is run
+
+const offLinux = (platform: NodeJS.Platform, warned: string[] = []) =>
+  make({
+    platform,
+    plain: undefined,
+    actions: async () => assert.fail('notify-send was probed'),
+    displayEnv: async () => assert.fail('the user manager was asked'),
+    warn: (l) => void warned.push(l),
+  });
+
+test('on macOS a block is shown by osascript, unescaped from markup and quoted for AppleScript', async () => {
+  const { n, calls } = offLinux('darwin');
+  n.notifyBlock('a', question({ questions: [{ question: 'Use <b> & "x"?', options: [{ label: 'Yes' }] }] }), true);
+  await until(() => calls.length === 1);
+  assert.equal(calls[0]!.cmd, 'osascript');
+  assert.deepEqual(calls[0]!.args, ['-e', 'display notification "Use <b> & \\"x\\"?" with title "maître · a"']);
+  calls[0]!.child.pick('', 0);
+  await n.idle();
+  assert.equal(calls.length, 1);
+});
+
+test('on macOS a failing osascript is noted once', async () => {
+  const warned: string[] = [];
+  const { n, calls } = offLinux('darwin', warned);
+  for (const [i, id] of ['toolu_1', 'toolu_2'].entries()) {
+    n.notifyBlock('a', question({ toolUseId: id }), true);
+    await until(() => calls.length === i + 1);
+    calls[i]!.child.pick('', 1);
+    await n.idle();
+  }
+  assert.deepEqual(warned, ['maitre: osascript did not show a notification; watch the lounge (maitre open) for rooms that need you']);
+});
+
+test('on Windows nothing is spawned and one note says so', async () => {
+  const warned: string[] = [];
+  const { n, calls } = offLinux('win32', warned);
+  n.notifyBlock('a', question({ toolUseId: 'toolu_1' }), true);
+  n.notifyBlock('b', question({ toolUseId: 'toolu_2' }), true);
+  await n.idle();
+  assert.deepEqual(calls, []);
+  assert.deepEqual(warned, ['maitre: no desktop notifications on Windows; watch the lounge (maitre open) for rooms that need you']);
+});

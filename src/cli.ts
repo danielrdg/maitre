@@ -11,7 +11,7 @@ import { blockNotifier, type BlockNotifier } from './notify.js';
 import { ReceptionQueue, receptionRoutes } from './lounge-reception.js';
 import { LoungeTaken, claimLounge, liveLounge, readLoungeInfo, releaseLounge } from './lounge-file.js';
 import { startLoungeServer, TicketStore } from './lounge-server.js';
-import { ensureLounge, hasDisplay, notifyDesktop, openWindow, ticketUrl, uiLang } from './open-app.js';
+import { ensureLounge, noWindowReason, notifyDesktop, openWindow, ticketUrl, uiLang } from './open-app.js';
 import { configPath, loadConfig, passSettings, saveConfig, settings } from './config.js';
 import { maitreHome, roomSlug, REPO_ROOT } from './paths.js';
 import { NO_PROJECTS, readIndex, scanProjects, writeIndex } from './projects.js';
@@ -451,8 +451,6 @@ function formatRows(rows: RoomRow[]): string[] {
   const widths = cells[0].map((_, i) => Math.max(...cells.map((c) => c[i].length)));
   return cells.map((c) => c.map((v, i) => (i === c.length - 1 ? v : v.padEnd(widths[i]))).join('  '));
 }
-
-const noWindowReason = (env: NodeJS.ProcessEnv): string => (hasDisplay(env) ? 'no browser found (google-chrome or xdg-open)' : 'no display for a window');
 
 // Usually run from an app icon or a shortcut, with no terminal to read stderr: failures also notify.
 async function openDoor(cmd: 'open' | 'prompt', env: NodeJS.ProcessEnv = process.env): Promise<number> {

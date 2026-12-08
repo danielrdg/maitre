@@ -36,13 +36,14 @@ export const COPY = {
     stage: {
       shop: 'loja', invoice: 'nota-fiscal', billing: 'pix', signup: 'cadastro', helpers: ['leitor', 'revisor', 'busca'],
       request: 'arruma o arredondamento da nota fiscal', you: 'você, na recepção', opened: 'sala aberta · api',
-      reply: ['vai para o andar api,', 'numa sala nova: nota-fiscal'], held: 'PR retido: muda o juiz',
+      reply: ['vai para o andar api,', 'numa sala nova: nota-fiscal'], held: ['PR retido: ele muda o código', 'que julga os PRs'],
     },
     panel: {
       task: 'Calcular o frete no checkout',
       issues: ['Abriu o PR do frete', 'Verificador testou com cupom', 'Frete zerado quando há cupom'],
       fixing: ['Verificador testou com cupom', 'Frete zerado quando há cupom', 'Corrigiu o frete com cupom'],
       passed: ['Corrigiu o frete com cupom', 'Teste novo passou', 'Segunda rodada aprovada'],
+      fixed: 'Corrigido, vem a rodada 2 de 3',
       waiting: 'aguardando merge',
     },
   },
@@ -61,13 +62,14 @@ export const COPY = {
       shop: 'shop', invoice: 'invoice', billing: 'billing', signup: 'signup', helpers: ['reader', 'reviewer', 'search'],
       // Typed at 19 characters a second, and sent 2.3 s after the first one.
       request: 'fix the rounding on the invoice', you: 'you, at the reception', opened: 'room opened · api',
-      reply: ['off to the api floor,', 'in a new room: invoice'], held: 'PR held: edits the judge',
+      reply: ['off to the api floor,', 'in a new room: invoice'], held: ['PR held: it changes the code', 'that judges PRs'],
     },
     panel: {
       task: 'Add shipping cost to checkout',
       issues: ['Opened the shipping PR', 'Verifier tried a coupon', 'Shipping is zero with a coupon'],
       fixing: ['Verifier tried a coupon', 'Shipping is zero with a coupon', 'Fixed shipping with a coupon'],
       passed: ['Fixed shipping with a coupon', 'The new test passed', 'Second round approved'],
+      fixed: 'Fixed, round 2 of 3 is next',
       waiting: 'waiting to merge',
     },
   },
@@ -81,6 +83,9 @@ export const portugueseLeft = texts => [...new Set(texts)].filter(t => PORTUGUES
 // 6% of the frame: no caption, panel or banner comes closer to an edge.
 export const SAFE = Math.ceil(SIZE * 0.06);
 const DURATION = [50, 60];
+// The least height of a capital letter, in frame pixels, that still reads on a phone. `overlay` is every text
+// drawn on the canvas: captions, popups, the closing.
+export const MIN_CAP = { body: 28, label: 22, overlay: 20 };
 
 export function parseFlags(argv) {
   const { values } = parseArgs({ args: argv, options: {
@@ -198,6 +203,8 @@ export function figureBoxes(hitboxes, cam, tags) {
   });
 }
 
+const sized = b => b.texts ?? (b.cap === undefined ? [] : [b]);
+
 // What is wrong with one frame, from the boxes it drew: 'figure' (a person, with its tag if any), 'tag' (a name;
 // `full` is how it reads whole), 'text',
 // 'popup', 'overlay' (a caption box, a panel, a banner) and 'missing' (a tag the shot is about and did not draw).
@@ -214,7 +221,13 @@ export function frameProblems(boxes) {
       if (!inside && hits(b, { x: 0, y: 0, w: SIZE, h: SIZE })) problems.push(`figure "${b.text}" is cut by the frame edge`);
       continue;
     }
-    if (b.kind !== 'tag' && !insideSafe(b)) problems.push(`"${b.text}" leaves the safe margin`);
+    if (!insideSafe(b)) problems.push(`${b.kind === 'tag' ? 'tag ' : ''}"${b.text}" leaves the safe margin`);
+    // `texts` are the lines inside a photographed card or banner; a canvas text carries its own `cap`.
+    for (const t of sized(b)) {
+      const min = MIN_CAP[t.role ?? 'overlay'];
+      // Half a pixel: a font's capital height is rarely whole.
+      if (!(t.cap >= min - 0.5)) problems.push(`"${t.text}" is too small: capitals of ${t.cap.toFixed(1)} px, wanted ${min}`);
+    }
   }
   tags.forEach((a, i) => {
     if (a.text !== a.full) problems.push(`tag "${a.full}" is cut to "${a.text}"`);
@@ -291,6 +304,9 @@ async function buildOverlay({ spec, px, lang }) {
   stage.className = 'stage';
   stage.style.cssText = `position:fixed;left:0;top:0;width:${1150 * px}px;background:transparent`;
   document.body.replaceChildren(stage);
+  const style = document.createElement('style');
+  style.textContent = spec.css;
+  stage.append(style);
   let el;
   if (spec.chip) {
     el = document.createElement('button');
@@ -310,13 +326,24 @@ async function buildOverlay({ spec, px, lang }) {
     panelJs.renderPanel(el, { ...panelJs.panelModel(spec.agent, lang, spec.now), ...spec.model }, () => {}, { lang, portrait });
   }
   await document.fonts.ready;
-  return { whole: el.scrollHeight <= el.clientHeight + 1, text: el.innerText };
+  // The height of a capital in every line shown, for the QA. The photograph is 1:1, so it is that in the frame too.
+  const g = document.createElement('canvas').getContext('2d');
+  const texts = [];
+  const walk = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    const at = node.parentElement;
+    if (!node.textContent.trim() || !at.getClientRects().length) continue;
+    const f = getComputedStyle(at);
+    g.font = `${f.fontWeight} ${f.fontSize} ${f.fontFamily}`;
+    texts.push({ text: node.textContent.trim(), role: at.closest('.lbl, .chip') ? 'label' : 'body', cap: g.measureText('H').actualBoundingBoxAscent, font: `${f.fontSize} ${f.fontFamily}` });
+  }
+  return { whole: el.scrollHeight <= el.clientHeight + 1, text: el.innerText, texts };
 }
 
 // Builds window.__promo: frame(i) draws video frame i and returns it as a PNG with the boxes it drew, audio()
 // renders the sound the frames scheduled and returns a WAV. Frames must be asked for in order. Every module
 // comes from the lounge.
-async function installStage({ lang, copy, scenes, size, fps, safe, images, glyphs, layoutSource, fadeSource, figureSource }) {
+async function installStage({ lang, copy, scenes, size, fps, safe, images, lines, glyphs, layoutSource, fadeSource, figureSource }) {
   const imp = p => import(new URL(p, location.href).href);
   // Every string any canvas draws, the lounge's own included, for the QA of the language.
   const said = new Set(), fillText = CanvasRenderingContext2D.prototype.fillText;
@@ -394,6 +421,7 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
   let boxes = [];
   const note = (kind, text, r, extra) => { if (g.globalAlpha > 0.05) boxes.push({ kind, text, ...r, ...extra }); };
 
+  const capOf = font => { g.save(); g.font = font; g.textBaseline = 'alphabetic'; const h = g.measureText('H').actualBoundingBoxAscent; g.restore(); return h; };
   function textRect(text, x, y, font, align = 'center', stroke = 6) {
     g.font = font; g.textAlign = align; g.textBaseline = 'middle';
     const m = g.measureText(text), half = stroke / 2;
@@ -404,7 +432,7 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
     const r = textRect(text, x, y, font, align, stroke);
     g.lineJoin = 'round'; g.lineWidth = stroke; g.strokeStyle = '#140b08'; g.strokeText(text, x, y);
     g.fillStyle = color; g.fillText(text, x, y);
-    if (kind) note(kind, text, r, extra);
+    if (kind) note(kind, text, r, { ...(kind === 'tag' ? {} : { cap: capOf(font) }), ...extra });
   }
   // A text of one line, shrunk to fit the safe width.
   function line(text, y, color, maxSize, stroke = 10) {
@@ -422,7 +450,7 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
         if (c === '#') g.fillRect(x + (n * 6 + rx) * u - pad, y + ry * u - pad, u + 2 * pad, u + 2 * pad);
       })));
     }
-    note('text', text, { x: x - 3, y: y - 3, w: w + 6, h: 7 * u + 6 });
+    note('text', text, { x: x - 3, y: y - 3, w: w + 6, h: 7 * u + 6 }, { cap: 7 * u });
   }
 
   // 'maître' in Pixelify, with the logotype's pixel circumflex (see .circ in style.css): the font's own is a blob.
@@ -727,8 +755,10 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
             g.save(); g.globalAlpha = fadeAt(l - OPEN, sc.dur, 0.2);
             box(180, 330, 720, 150, '#f7e7c6', '#140b08', 'resposta');
             g.fillStyle = '#140b08'; g.font = pixelify(46); g.textAlign = 'center'; g.textBaseline = 'middle';
-            g.fillText(copy.reply[0], size / 2, 378);
-            g.fillText(copy.reply[1], size / 2, 434);
+            copy.reply.forEach((l, i) => {
+              g.fillText(l, size / 2, 378 + 56 * i);
+              note('text', l, textRect(l, size / 2, 378 + 56 * i, pixelify(46), 'center', 0), { cap: capOf(pixelify(46)) });
+            });
             g.restore();
           }
         },
@@ -743,7 +773,7 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
         ...[LOOKS.h, LOOKS.i, LOOKS.j].map((lk, i) => [copy.helpers[i], lk]).map(([type, lk]) => [`login/${type}`, 'slot', lk, 'app', {}, `login ↳ ${type}`]),
       ]);
       // Gathered round the armchair as one group, the middle one a step forward so the three tags have room.
-      w.agents.slice(1).forEach((a, i) => Object.assign(a, { x: [455, 497, 541][i], y: [238, 276, 238][i] }));
+      w.agents.slice(1).forEach((a, i) => Object.assign(a, { x: [441, 483, 527][i], y: [238, 276, 238][i] }));
       const done = new Set();
       const once = (key, when, l, fn) => { if (l >= when && !done.has(key)) { done.add(key); fn(); } };
       const state = panelJs.stateText(w.agents[0], lang);
@@ -779,6 +809,7 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
       const place = (state, pass) => { star.state = state; star.info.pass = pass && { state: pass }; agentsJs.seat(w.agents, star, floors); };
       const close = () => focus(8, star.x, star.y - 30, size / 2, 640);
       const beside = (l, shot) => focus(8, star.x + drift(l - sc.cuts[shot - 1], sc.cuts[shot] - sc.cuts[shot - 1], 4), star.y - 30, 205, 700);
+      const CARDS = { [ISSUES]: 'issues', [FIX]: 'fixing', [PASSED]: 'passed' };
       let burst = 0;
       return {
         world: w,
@@ -786,11 +817,11 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
           once(shot, () => {
             w.popups = [];
             if (shot === VERIFY) sfx.pop();
-            if (shot === ISSUES) { star.info.pass = { state: 'issues' }; sfx.buzz(); shout(w, 'ISSUES', '#ff8b7b', t, 205, 400, 3, 72); }
-            // The seat right of the dealer, so the frame beside the panel holds no half figure.
+            if (shot === ISSUES) { star.info.pass = { state: 'issues' }; sfx.buzz(); }
+            // The seat right of the dealer, so the frame behind the card holds no half figure.
             if (shot === FIX) { place('work'); Object.assign(star, { spot: 3, x: 284 }); sfx.thunk(); }
             if (shot === AGAIN) { place('whisky', 'verifying'); sfx.pop(); }
-            if (shot === PASSED) { star.info.pass = { state: 'merging' }; sfx.send(); shout(w, 'PASS', '#5fd39a', t, 205, 400, 2.4, 84); }
+            if (shot === PASSED) { star.info.pass = { state: 'merging' }; sfx.send(); }
             if (shot === MERGE) {
               star.info.pass = { state: 'merged' };
               sim.celebrate(w, w.view, t, hooks(w, t, false));
@@ -812,10 +843,11 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
             }
             return { ...focus(7, 500 + drift(since, sc.dur - sc.cuts[MERGE - 1], 2), 163), sparks: true };
           }
-          return shot === ISSUES || shot === FIX || shot === PASSED ? beside(l, shot) : close();
+          return CARDS[shot] ? beside(l, shot) : close();
         },
-        panel: shot => ({ [ISSUES]: 'issues', [FIX]: 'fixing', [PASSED]: 'passed' })[shot],
-        must: () => ['checkout'],
+        panel: shot => CARDS[shot],
+        // Under a card the figure's tag is the card's title.
+        must: shot => (CARDS[shot] ? [] : ['checkout']),
         captionTop: () => true,
       };
     },
@@ -832,7 +864,7 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
         world: w,
         at(l, t, shot) {
           once(shot, () => {
-            if (!shot) { shout(w, copy.held, '#ff8b7b', t, size / 2, 300, sc.cuts[0], 62); return; }
+            if (!shot) { copy.held.forEach((l, i) => shout(w, l, '#ff8b7b', t, size / 2, 280 + 70 * i, sc.cuts[0], 52)); return; }
             setView(w, 'lobby');
             rings = 0;
           });
@@ -933,15 +965,17 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
       const capBox = cap && captionAt(cap.text, current.captionTop(shot));
       const reserved = capBox ? [{ x: capBox.x - 6, y: capBox.y - 6, w: capBox.w + 12, h: capBox.h + 12 }] : [];
       const name = current.panel?.(shot);
-      const panel = name && { img: art[name], name: `painel ${name}`, x: size - safe - art[name].width, y: capBox ? Math.round(capBox.y + capBox.h) + 24 : safe };
-      const chip = current.chip && { img: art.chip, name: 'faixa', x: Math.round((size - art.chip.width) / 2), y: safe };
+      // At the foot of the frame, under the caption.
+      const panel = name && { img: art[name], name: `painel ${name}`, texts: lines[name],
+        x: Math.round((size - art[name].width) / 2), y: size - safe - art[name].height };
+      const chip = current.chip && { img: art.chip, name: 'faixa', texts: lines.chip, x: Math.round((size - art.chip.width) / 2), y: safe };
       const laid = [panel, chip].filter(Boolean);
       for (const o of laid) reserved.push({ x: o.x, y: o.y, w: o.img.width, h: o.img.height });
       compose(cam, w, shown, t, reserved, current.must?.(shot) ?? []);
       current.over?.(cam, shown, local, shot);
       for (const o of laid) {
         g.drawImage(o.img, o.x, o.y);
-        note('overlay', o.name, { x: o.x, y: o.y, w: o.img.width, h: o.img.height });
+        note('overlay', o.name, { x: o.x, y: o.y, w: o.img.width, h: o.img.height }, { texts: o.texts });
       }
       if (capBox) caption(capBox, fadeAt(local - cap.from + 0.1, cap.to - cap.from + 0.2, 0.2));
       return { png: out.toDataURL('image/png'), boxes };
@@ -981,6 +1015,24 @@ async function installStage({ lang, copy, scenes, size, fps, safe, images, glyph
   return frames;
 }
 
+// The lounge's card and banner are sized for a desktop window: the video's are as wide as the safe frame, with
+// capitals of at least MIN_CAP. `!important` outweighs the stylesheet's long selector for the text read at length.
+const CARD_CSS = `
+  .stage .panel { box-sizing: border-box; width: ${SIZE - 2 * SAFE}px; padding: 8px 28px 12px; }
+  .stage .panel .x { display: none; }
+  .stage .panel .head { gap: 20px; margin: 0; }
+  .stage .panel .head canvas { width: 36px; height: 68px; }
+  .stage .panel .head > div:last-child { display: flex; flex-wrap: wrap; align-items: center; column-gap: 12px; }
+  .stage .panel h4 { font-size: 44px; }
+  .stage .panel .chip { font-size: 36px; line-height: 1.1; padding: 0 10px; margin: 0; }
+  .stage .panel .lbl { font-size: 36px; margin: 8px 0 0; }
+  .stage .panel :is(.val, li) { font-size: 40px !important; line-height: 1.15 !important; }
+`;
+const BANNER_CSS = `
+  .stage #chip { box-sizing: border-box; max-width: ${SIZE - 2 * SAFE}px !important; white-space: normal; font-size: 43px; line-height: 1.2; }
+  .stage #chip b { font-size: 45px; }
+`;
+
 // The panels and the banner of the story, as the lounge draws them.
 export function overlaySpecs(lang) {
   const { panel, stage: { signup } } = COPY[lang];
@@ -990,12 +1042,14 @@ export function overlaySpecs(lang) {
     info: { live: true, since: now - minutes * 60000, task: panel.task, where: 'api · maitre/checkout', steps, pass },
   });
   return {
-    issues: { px: 1.4, now, agent: checkout('work', 4, panel.issues, { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
-    fixing: { px: 1.4, now, agent: checkout('work', 7, panel.fixing, { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
-    passed: { px: 1.4, now, agent: checkout('whisky', 1, panel.passed, { state: 'merging', round: 2, maxRounds: 3, sha: '9c1d7e4' }),
+    issues: { px: 2, css: CARD_CSS, now, agent: checkout('work', 4, panel.issues, { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
+    fixing: { px: 2, css: CARD_CSS, now, agent: checkout('work', 7, panel.fixing, { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }),
+      // No state of the lounge's own says "fixed, not yet verified again".
+      model: { pass: `${panel.fixed} · 9c1d7e4` } },
+    passed: { px: 2, css: CARD_CSS, now, agent: checkout('whisky', 1, panel.passed, { state: 'merging', round: 2, maxRounds: 3, sha: '9c1d7e4' }),
       // The panel's own words for 'merging' would say the merge is under way while the chip says it waits.
       model: { pass: `PASS · ${panel.waiting} · 9c1d7e4` } },
-    chip: { px: 2.6, chip: true, agent: { id: signup, label: signup, state: 'whisky', info: { project: 'site', pass: { state: 'held' } } } },
+    chip: { px: 2.6, css: BANNER_CSS, chip: true, agent: { id: signup, label: signup, state: 'whisky', info: { project: 'site', pass: { state: 'held' } } } },
   };
 }
 
@@ -1053,6 +1107,7 @@ function qa(file, drawn, tmpDir, said) {
   const row = (check, value, ok) => `| ${check} | ${value} | ${ok ? 'ok' : 'FAIL'} |`;
   const none = re => !onScreen.some(p => re.test(p));
   const report = join(dirname(file), 'qa-report.md');
+  const caps = all.flatMap(sized);
   writeFileSync(report, [
     '# Promo video QA', '', `${problems.length ? `${problems.length} problem(s)` : 'No problems'} in ${drawn.length} frames.`, '',
     '| Check | Measured | Result |', '| --- | --- | --- |',
@@ -1063,7 +1118,10 @@ function qa(file, drawn, tmpDir, said) {
     row('black frames', media.blacks.length, !media.blacks.length),
     row('frozen stretches (0.5 s)', media.freezes.length, !media.freezes.length),
     row('flashes', findFlashes(media.luma).length, !findFlashes(media.luma).length),
-    row('text and overlays inside the 6% safe margin, none across a panel edge', `${count('text') + count('popup') + count('overlay')} boxes`, none(/safe margin|crosses/)),
+    row('text, overlays and name tags inside the 6% safe margin, none across a panel edge', `${count('text') + count('popup') + count('overlay') + count('tag')} boxes`, none(/safe margin|crosses/)),
+    row(`capital height: card and banner body ${MIN_CAP.body} px, their labels ${MIN_CAP.label} px, other overlay text ${MIN_CAP.overlay} px`,
+      ['body', 'label', 'overlay'].map(r => `${r} ${Math.min(...caps.filter(t => (t.role ?? 'overlay') === r).map(t => t.cap)).toFixed(1)}`).join(', '),
+      caps.length > 0 && none(/too small/)),
     row('figures wholly in or out of the frame', `${count('figure')} boxes`, none(/frame edge/)),
     row('name tags whole', `${count('tag')} tags, ${names.length} names`, none(/is cut|runs off|has no tag/)),
     row('name tags not overlapping or covered', `${count('tag')} tags`, none(/overlap|covered/)),
@@ -1112,16 +1170,17 @@ async function main() {
     // banner.html is a page of the lounge with its stylesheet and no running lounge of its own.
     await page.goto(`${origin}/banner.html`, { waitUntil: 'load' });
     await fontsReady(page);
-    const images = {};
+    const images = {}, lines = {};
     const said = [];
     for (const [name, { px, ...spec }] of Object.entries(overlaySpecs(flags.lang))) {
-      const { whole, text } = await page.evaluate(buildOverlay, { spec, px, lang: flags.lang });
+      const { whole, text, texts } = await page.evaluate(buildOverlay, { spec, px, lang: flags.lang });
+      lines[name] = texts;
       said.push(...text.split('\n'));
       if (!whole) throw new CaptureError(`the ${name} panel does not show whole: shorten its text`);
       const shot = await (await page.$('[data-shot]')).screenshot({ encoding: 'base64', omitBackground: true });
       images[name] = `data:image/png;base64,${shot}`;
     }
-    const frames = await page.evaluate(installStage, { lang: flags.lang, copy: COPY[flags.lang].stage, scenes, size: SIZE, fps: FPS, safe: SAFE, images, glyphs: DIGITS,
+    const frames = await page.evaluate(installStage, { lang: flags.lang, copy: COPY[flags.lang].stage, scenes, size: SIZE, fps: FPS, safe: SAFE, images, lines, glyphs: DIGITS,
       layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString(), figureSource: figureBoxes.toString() });
 
     const silent = join(tmp, 'video.mp4');

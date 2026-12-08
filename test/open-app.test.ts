@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { mode } from './win32.js';
 import { createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loungeFile, readLoungeInfo, type LoungeInfo } from '../src/lounge-file.js';
-import { ensureLounge, notifyDesktop, openWindow, screenSize, ticketUrl, uiLang } from '../src/open-app.js';
+import { ensureLounge, hasDisplay, noWindowReason, notifyDesktop, openWindow, screenSize, ticketUrl, uiLang } from '../src/open-app.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
@@ -380,4 +380,114 @@ test("notifyDesktop runs notify-send without the Claude Code session's markers, 
   assert.equal(seen.env.CLAUDE_CODE_USE_VERTEX, '1');
   assert.equal(seen.env.DISPLAY, ':99');
   assert.equal(seen.env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/bus');
+});
+
+test('there is always a display on macOS and Windows, and Linux still needs one', () => {
+  assert.equal(hasDisplay({}, 'darwin'), true);
+  assert.equal(hasDisplay({}, 'win32'), true);
+  assert.equal(hasDisplay({}, 'linux'), false);
+});
+
+test('noWindowReason names what each platform looks for', () => {
+  assert.equal(noWindowReason({}, 'linux'), 'no display for a window');
+  assert.equal(noWindowReason({ DISPLAY: ':1' }, 'linux'), 'no browser found (google-chrome or xdg-open)');
+  assert.equal(noWindowReason({}, 'darwin'), 'no browser found (Google Chrome or open)');
+  assert.equal(noWindowReason({}, 'win32'), 'no browser found (chrome.exe or start)');
+});
+
+test('openWindow on macOS asks open for a Chrome app window, with no display and no xrandr', async () => {
+  const { fb, home, env } = sandbox();
+  fb.add('open');
+  fb.add('xrandr', { stdout: XRANDR });
+  const url = `http://127.0.0.1:8737/prompt.html?ticket=${TICKET}`;
+  assert.equal(await openWindow('prompt', url, { ...env, DISPLAY: undefined }, 'darwin'), true);
+  assert.deepEqual(fb.calls('open'), [
+    ['-na', 'Google Chrome', '--args', `--user-data-dir=${join(home, 'chrome')}`, '--no-first-run', '--no-default-browser-check', `--app=${url}`, '--window-size=560,180'],
+  ]);
+  assert.deepEqual(fb.calls('xrandr'), []);
+});
+
+test('openWindow on macOS without Chrome opens the URL in the default browser', async () => {
+  const { fb, env } = sandbox();
+  // Like open -na for an app that is not installed: exit 1.
+  fb.add('open', { exit: 1, before: 'if [ "$1" != -na ]; then echo "$1" > "$0.url"; exit 0; fi' });
+  const url = `http://127.0.0.1:8737/?ticket=${TICKET}`;
+  assert.equal(await openWindow('lounge', url, env, 'darwin'), true);
+  assert.equal(readFileSync(join(fb.bin, 'open.url'), 'utf8'), `${url}\n`);
+  assert.equal(fb.calls('open')[0]![0], '-na');
+});
+
+test('openWindow on macOS is false when open is missing or fails both ways', async () => {
+  const { fb, env } = sandbox();
+  assert.equal(await openWindow('lounge', 'http://127.0.0.1:1/', env, 'darwin'), false);
+  fb.add('open', { exit: 1 });
+  assert.equal(await openWindow('lounge', 'http://127.0.0.1:1/', env, 'darwin'), false);
+});
+
+test('openWindow on Windows runs chrome.exe from Program Files or LocalAppData', async () => {
+  for (const name of ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA']) {
+    const { fb, home, env } = sandbox();
+    const dir = join(fb.dir, 'Google', 'Chrome', 'Application');
+    mkdirSync(dir, { recursive: true });
+    fb.add('chrome.exe');
+    renameSync(join(fb.bin, 'chrome.exe'), join(dir, 'chrome.exe'));
+    const url = `http://127.0.0.1:8737/?ticket=${TICKET}`;
+    assert.equal(await openWindow('lounge', url, { ...env, DISPLAY: undefined, [name]: fb.dir }, 'win32'), true, name);
+    assert.deepEqual(await fb.waitCalls('chrome.exe'), [[`--user-data-dir=${join(home, 'chrome')}`, '--no-first-run', '--no-default-browser-check', `--app=${url}`]]);
+  }
+});
+
+test('openWindow on Windows without Chrome uses cmd start with the URL quoted, and refuses what quotes cannot hold', async () => {
+  const { fb, env } = sandbox();
+  fb.add('cmd.exe');
+  const win = { ...env, ComSpec: join(fb.bin, 'cmd.exe') };
+  const url = `http://127.0.0.1:8737/?ticket=${TICKET}&lang=pt-BR`;
+  assert.equal(await openWindow('lounge', url, win, 'win32'), true);
+  assert.deepEqual(fb.calls('cmd.exe'), [['/d', '/c', 'start', '""', `"${url}"`]]);
+  for (const bad of ['http://x/"&calc', 'http://x/%PATH%', 'http://x/\n']) assert.equal(await openWindow('lounge', bad, win, 'win32'), false, bad);
+  assert.equal(fb.calls('cmd.exe').length, 1);
+  fb.add('cmd.exe', { exit: 1 });
+  assert.equal(await openWindow('lounge', url, win, 'win32'), false);
+});
+
+test('ensureLounge off Linux starts serve itself even with a unit file, never systemctl', async () => {
+  for (const platform of ['darwin', 'win32'] as const) {
+    const { fb, home, env } = sandbox();
+    const unitDir = join(home, 'config', 'systemd', 'user');
+    mkdirSync(unitDir, { recursive: true });
+    writeFileSync(join(unitDir, 'maitre.service'), '# Managed by maitre setup\n');
+    fb.add('systemctl');
+    const serve = servePreload(home);
+    try {
+      const info = await ensureLounge({ ...env, NODE_OPTIONS: `--require ${serve.preload}` }, { platform });
+      assert.deepEqual(readLoungeInfo(env), info);
+      assert.deepEqual(fb.calls('systemctl'), []);
+      assert.equal(existsSync(join(home, 'serve.log')), true);
+    } finally {
+      await serve.stop();
+    }
+  }
+});
+
+test('notifyDesktop on macOS runs osascript with the text escaped', async () => {
+  const { fb, env } = sandbox();
+  fb.add('osascript');
+  fb.add('notify-send');
+  notifyDesktop('say "hi" \\ bye\nnow', env, 'darwin');
+  assert.deepEqual(await fb.waitCalls('osascript'), [['-e', 'display notification "say \\"hi\\" \\\\ bye now" with title "maître"']]);
+  assert.deepEqual(fb.calls('notify-send'), []);
+});
+
+test('notifyDesktop on Windows, or macOS without osascript, only notes it once', (t) => {
+  const { fb, env } = sandbox();
+  fb.add('notify-send');
+  const lines: string[] = [];
+  t.mock.method(console, 'error', (l: string) => void lines.push(l));
+  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'win32');
+  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'darwin');
+  assert.deepEqual(lines, [
+    'maitre: warning: no desktop notifications on Windows; watch the lounge (maitre open) for rooms that need you',
+    'maitre: warning: osascript did not show a notification; watch the lounge (maitre open) for rooms that need you',
+  ]);
+  assert.deepEqual(fb.calls('notify-send'), []);
 });

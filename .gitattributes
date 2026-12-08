@@ -2,3 +2,5 @@
 * text=auto eol=lf
 *.ansi -text
 lounge/fonts/OFL-*.txt -text
+# cmd.exe misreads a batch file with LF line ends.
+*.cmd text eol=crlf

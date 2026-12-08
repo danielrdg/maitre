@@ -1,5 +1,6 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { cleanEnv } from './env.js';
+import { NO_WINDOWS_NOTICES, OSASCRIPT_FAILED, osascriptArgs } from './open-app.js';
 import { answerBlock, displayEnv, offersChoice, type AnswerReply } from './lounge-reception.js';
 import { shownText } from './pending.js';
 import { answerOptions } from './session-decisions.js';
@@ -9,6 +10,7 @@ import { DECLARED_TOOL, type Block, type RoomState } from './room-state.js';
 // A button goes through the answer route's own checks (answerBlock for a room, answerSession for a session), so a
 // block that moved on is refused.
 export interface NotifierDeps {
+  platform?: NodeJS.Platform;
   spawn?: typeof spawn;
   // Whether this notify-send takes --action (default: its --help mentions it). A yes is kept; a no or a
   // timeout is asked again after REPROBE_MS.
@@ -56,6 +58,8 @@ const flat = (s: string) => s.replace(/[\t\n\r ]+/g, ' ').trim();
 const label = (s: string) => shownText(flat(s), LABEL_MAX);
 // Notification servers read the body as markup.
 const bodyText = (s: string) => shownText(flat(s), BODY_MAX).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// macOS shows it as it is.
+const unmarked = (s: string) => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 
 function blockIdentity(room: string, block: Block): string {
   if (block.tool === DECLARED_TOOL && block.since !== undefined) return `${room}\0declared\0${block.since}`;
@@ -170,6 +174,9 @@ export function blockNotifier(env: NodeJS.ProcessEnv, deps: NotifierDeps): Block
   const answer = deps.answer ?? ((room, body) => answerBlock(room, body, env));
   const warn = deps.warn ?? ((l) => console.error(l));
   const now = deps.now ?? Date.now;
+  const platform = deps.platform ?? process.platform;
+  const offLinux = platform === 'darwin' || platform === 'win32';
+  let noted = false;
   const notified = new Set<string>();
   // Each child with what ends it: SIGTERM, then SIGKILL if it is still there after killMs.
   const children = new Map<ChildProcess, () => void>();
@@ -236,14 +243,33 @@ export function blockNotifier(env: NodeJS.ProcessEnv, deps: NotifierDeps): Block
       child.on('close', (code: number | null) => finish(code));
     });
 
+  const note = (line: string) => {
+    if (!noted) warn(`maitre: ${line}`);
+    noted = true;
+  };
+
+  // No buttons off Linux, so nothing to wait for or open.
+  const native = (title: string, body: string, e: NodeJS.ProcessEnv) => {
+    if (stopped) return;
+    if (platform === 'win32') return note(NO_WINDOWS_NOTICES);
+    hold(
+      track(run('osascript', osascriptArgs(unmarked(title), unmarked(body)), { env: e, stdio: 'ignore' })).then(({ code }) => {
+        if (code !== 0 && !stopped) note(OSASCRIPT_FAILED);
+      }),
+    );
+  };
+
   const plain =
     deps.plain ??
+    (offLinux ? native : undefined) ??
     ((title: string, body: string, e: NodeJS.ProcessEnv) => {
       if (stopped) return;
       hold(track(run('notify-send', [APP, '--', title, body], { env: e, stdio: 'ignore' })).then(() => {}));
     });
 
   const show = async (title: string, { body, send, choices }: Shown) => {
+    // Before display and supports: both run Linux tools.
+    if (offLinux) return plain(title, body, cleanEnv(env));
     const e = cleanEnv((await display(env)) ?? env);
     if (stopped) return;
     if (!(await supports(e))) return plain(title, body, e);

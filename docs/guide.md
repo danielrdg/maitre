@@ -5,7 +5,7 @@ Everything the [README](../README.md) leaves out: how to install and run maître
 ## Requirements
 
 - **Node.js 20 or newer.**
-- **Linux.** macOS is planned, and nothing in the design blocks it.
+- **Linux, macOS (Apple silicon) or Windows (x86_64).** maître is developed and tested on Linux. The macOS and Windows support is new: setup, the login service and `doctor` have unit tests for both, but have not run on a real Mac or Windows machine.
 - **Google Chrome** (optional): the lounge and the quick prompt open as app windows, with maître's own Chrome profile. Chromium is not used: on Ubuntu it is a snap, which cannot use a profile in maître's hidden folder. Without Google Chrome, the lounge opens as a tab in your default browser and the prompt is a normal tab, not a small window.
 - **For real rooms:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), with `claude` on your `PATH`.
 - **For the reception and rooms:** [herdr](https://herdr.dev) (tested with 0.8.2), Claude Code (tested with 2.1), and `git`. Your projects are local clones with an `origin` remote.
@@ -166,7 +166,7 @@ These run in the lounge process too, next to the doorman and the janitor.
 **Watching PRs.** Every `pr.pollMinutes` (2 by default) the lounge looks at each code room's PR with your `gh` login, when `origin` is on GitHub. It finds the PR from a PR link the room printed, or from the room's branch. Then:
 
 - **a check fails** or **a review or comment arrives** (from anyone but the PR's author): the room gets a **notice**, an orange balloon in the lounge, with no bell and no sound. Click the room for the notice and a link to the PR. `maitre room list` shows it after the room's state (`; PR ci: CI failed: build`). A review that lands in the same poll as a failing check rides on the CI notice (`CI failed: build; new review from <login>`). The notice goes away when you next prompt the room, and a merge or a close replaces it with a notice of its own. maître does not prompt the room itself, unless you set `pr.autoWake` to `true`: then the room is woken if needed and gets one line, `maître PR notice (ci): <PR URL>` or `maître PR notice (review from <login>): <PR URL>`, never the text of a comment. A room with text in its input box, or one being closed, is not told, and neither is a room whose PR was merged or closed in the same poll;
-- **the PR is merged:** the room dances on the floor for `pr.danceMinutes` (3 by default), then the janitor closes it with minutes that say why, without the 4 h wait. A merged branch counts as landed. If something else is pending, a running room goes to the couch instead, and a parked one stays parked, its reasons shown as `pending:` in `maitre room list`. The dance shows only while the room is at rest: a room that works or needs you keeps its place (and its bell);
+- **the PR is merged:** the room dances on the floor for `pr.danceMinutes` (3 by default), then the janitor closes it with minutes that say why, without the 4 h wait, whether its Claude is resting at the prompt (a `maitre status waiting` it never took back included) or already gone. A merged branch counts as landed. If something else is pending, a running room goes to the couch instead, and a parked one stays parked, its reasons shown as `pending:` in `maitre room list`. The dance shows only while the room is at rest: a room that works or needs you keeps its place (and its bell);
 - **the PR is closed without merge:** the room closes with minutes the same way, and its branch stays. Local work left behind sends a running room to the couch; a parked one stays parked.
 
 **The router's memory.** The router sees the 10 newest minutes in the vault (room, project, date and the first line of what was asked). When a new request picks up the topic of a closed room of the same project, the new room's brief ends with that room's newest minutes (up to 6 KB), under `# Minutes of <room> (closed <date>)`.
@@ -368,8 +368,10 @@ A room leaves the lounge when Claude Code ends, even after a crash, because `mai
 ```sh
 git clone https://github.com/danielrdg/maitre
 cd maitre
-./setup               # builds maître, asks where your repos live, installs the service, the app icon and the Super+M prompt
+./setup               # builds maître, asks where your repos live, installs the service and, on Linux, the app icon and the Super+M prompt
 ```
+
+On Windows, run `setup.cmd` (in PowerShell, `.\setup.cmd`) with the same arguments wherever this guide says `./setup`. It runs `npm ci` when `node_modules` is missing and `npm run build` every time, then `maitre setup`.
 
 `./setup` needs Node.js 20 or newer. It runs `npm ci` and `npm run build` when needed, then `maitre setup`. Setup first checks for `herdr` (tested with 0.8.2), `claude` and `git`: if one is missing it prints how to install it and stops (`--yes` warns and goes on; `--dry-run` only warns). It then:
 
@@ -386,6 +388,20 @@ On a terminal, when you have such sessions, setup then offers to import them as 
 Setup ends with a `Next:` block: the `PATH` line when `~/.local/bin` is not on yours, then `maitre`.
 
 maître's windows, the quick prompt and the terminal button are tested on Ubuntu with GNOME 46 on X11, and the shortcut step is written for GNOME. On other desktops setup installs everything except the shortcut and prints the command to bind by hand (see [Without a terminal](#without-a-terminal-works-today)). Wayland sessions are not tested; there the prompt window may not center itself.
+
+**On macOS and Windows** steps 1 and 2 are the same, and steps 3 to 5 differ:
+
+| | macOS | Windows |
+|---|---|---|
+| The command | the same wrapper as on Linux | `maitre.cmd`, in `$MAITRE_HOME/bin` and `%USERPROFILE%\.local\bin` |
+| The login service | a LaunchAgent, `~/Library/LaunchAgents/io.github.danielrdg.maitre.plist`, loaded with `launchctl bootstrap gui/<uid>`; it starts at login and restarts after a failure | `maitre-lounge.cmd` in your Startup folder (`shell:startup`), which needs no administrator rights; it starts at your next sign-in and does not restart after a failure |
+| Its logs | `$MAITRE_HOME/serve.log` | `$MAITRE_HOME/serve.log` and `serve.err.log` |
+| The app icon | none: use `maitre open` | none: use `maitre open` |
+| The shortcut | setup prints the command to bind by hand | setup prints the command to bind by hand |
+
+On macOS the LaunchAgent keeps the `PATH` and `MAITRE_HOME` that setup saw, like the systemd unit; on Windows it gets your sign-in environment, plus `MAITRE_HOME` if it was set. `maitre doctor` checks the LaunchAgent on macOS and, on Windows, that the Startup file exists. `--uninstall` unloads and removes the LaunchAgent, or removes the Startup file; on Windows a lounge already running keeps running until you sign out. Without the service, or until it starts, `maitre open` and `maitre prompt` start the lounge themselves.
+
+The next two paragraphs describe the Linux service.
 
 **The service.** `systemctl --user status maitre` shows it, and it logs with `journalctl --user -u maitre`. Without the service (`--no-service`, or no setup at all), `maitre open` and `maitre prompt` start `maitre serve` in the background themselves and it logs to `$MAITRE_HOME/serve.log`. One lounge runs per `MAITRE_HOME`: a second `maitre serve` sees the first, says so and exits without an error.
 

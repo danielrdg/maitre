@@ -1152,23 +1152,65 @@ test('a merged PR never closes a room while another session under its marker wor
   assert.ok(existsSync(rec.dir));
 });
 
-test("a parked room whose PR merges closes after the dance, without the dead room's wait; a crashed one waits", async () => {
+// As the hooks and `maitre status waiting` write them: the wait is declared in the turn, which then ends.
+function waitingAtPrompt(room: string, background = 0): void {
+  event(room, 'MaitreStatus', { session: '', status: 'waiting', text: 'CI', options: [] });
+  event(room, 'Stop', { background_running: background });
+  event(room, 'Notification', { notification_type: 'idle_prompt' });
+}
+
+test('a merged PR closes a room resting at its prompt with a wait it declared and never took back', async () => {
+  project();
+  const rec = await open('a', 'proj');
+  waitingAtPrompt('a');
+  pr(rec, { state: 'MERGED', dance: { until: Date.now() + HOURS } });
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'skip', reasons: ['dancing'] }]);
+  pr(rec, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] }]);
+  assert.equal(readRoom('a')!.closedBy, 'janitor');
+});
+
+test('a declared wait does not rest while a background subagent runs, or before the turn ends', async () => {
   project();
   const a = await open('a', 'proj');
   const b = await open('b', 'proj');
-  for (const rec of [a, b]) {
-    age(rec.room, HOURS);
-    pr(rec, { state: 'MERGED', dance: { until: Date.now() - 1 } });
-  }
+  waitingAtPrompt('a', 1);
+  waitingAtPrompt('b');
+  event('b', 'PreToolUse', { tool: 'Bash', tool_use_id: 't', input: { command: 'sleep 1' } });
+  for (const rec of [a, b]) pr(rec, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  assert.deepEqual(await janitorTick(), [
+    { room: 'a', decision: 'skip', reasons: ['not idle'] },
+    { room: 'b', decision: 'skip', reasons: ['not idle'] },
+  ]);
+  assert.equal(exitSent(), false);
+});
+
+test('a merged room with a declared wait and uncommitted changes stays on the couch', async () => {
+  project();
+  const rec = await open('a', 'proj');
+  writeFileSync(join(rec.dir, 'f.txt'), 'x');
+  waitingAtPrompt('a');
+  pr(rec, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  const couched = [{ room: 'a', decision: 'couch', reasons: ['uncommitted changes: f.txt'] }];
+  assert.deepEqual(await janitorTick(), couched);
+  assert.deepEqual(await janitorTick(), couched, 'the couch is not cleared as active again');
+  assert.ok(existsSync(join(rec.dir, 'f.txt')));
+});
+
+test("a room whose PR merged and whose Claude is gone closes after the dance, with a seat or without, without the dead room's wait", async () => {
+  project();
+  const a = await open('a', 'proj');
+  const b = await open('b', 'proj');
+  for (const rec of [a, b]) pr(rec, { state: 'MERGED', dance: { until: Date.now() - 1 } });
   writeRoom({ ...readRoom('a')!, seat: { releasedAt: Date.now() - 60_000, session: 's1' } });
   killTabs();
   assert.deepEqual(await janitorTick(), [
     { room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] },
-    { room: 'b', decision: 'skip', reasons: ['not idle yet'] },
+    { room: 'b', decision: 'close', reasons: [`PR merged: ${PR_URL}`] },
   ]);
   assert.equal(readRoom('a')!.closedBy, 'janitor');
   assert.equal(readRoom('a')!.seat, undefined);
-  assert.equal(readRoom('b')!.closedBy, undefined);
+  assert.equal(readRoom('b')!.closedBy, 'janitor');
 });
 
 test('a PR closed without merge closes the room with a note in its minutes; the branch is kept', async () => {
@@ -1293,6 +1335,16 @@ test("a dead room whose own tab shows a shell, or whose run's exit line is there
   lostByHerdr('b', box('left on screen after it exited'));
   event('b', 'MaitreExit', { run: readRoom('b')!.run }, Date.now() - 5 * HOURS);
   assert.equal((await janitorTick()).find((x) => x.room === 'b')!.decision, 'close');
+});
+
+test("a merged room whose woken tab is still starting is not closed as a Claude that is gone", async () => {
+  project();
+  const rec = await open('a', 'proj');
+  pr(rec, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  event('a', 'MaitreStatus', { session: '', status: 'blocked', text: 'starting', options: [], starting: true, resumes: 's1', run: rec.run });
+  lostByHerdr('a', 'Do you trust this folder?\n');
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'skip', reasons: ['still starting'] }]);
+  assert.equal(readRoom('a')!.closedBy, undefined);
 });
 
 test('--dry-run does not promise a park that a draft or a missing session id would skip', async () => {

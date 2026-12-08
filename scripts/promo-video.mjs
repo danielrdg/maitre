@@ -981,7 +981,7 @@ function qa(file, drawn, tmpDir) {
     row('black frames', media.blacks.length, !media.blacks.length),
     row('frozen stretches (0.5 s)', media.freezes.length, !media.freezes.length),
     row('flashes', findFlashes(media.luma).length, !findFlashes(media.luma).length),
-    row('text and overlays inside the 6% safe margin', `${count('text') + count('popup') + count('overlay')} boxes`, none(/safe margin/)),
+    row('text and overlays inside the 6% safe margin, none across a panel edge', `${count('text') + count('popup') + count('overlay')} boxes`, none(/safe margin|crosses/)),
     row('figures with a tag wholly in or out of the frame', `${count('figure')} boxes`, none(/frame edge/)),
     row('name tags whole', `${count('tag')} tags, ${names.length} names`, none(/is cut|runs off|has no tag/)),
     row('name tags not overlapping or covered', `${count('tag')} tags`, none(/overlap|covered/)),

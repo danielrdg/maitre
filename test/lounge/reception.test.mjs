@@ -144,6 +144,7 @@ test('openTerminal posts to the room terminal endpoint and reports errors', asyn
   assert.equal(ok.calls[0].init.headers['x-maitre-request'], '1');
   assert.equal(ok.calls[0].init.headers['content-type'], 'application/json');
   assert.equal(ok.calls[0].init.body, '{}');
+  assert.deepEqual(await openTerminal('api', fakeFetch(json(200, { kind: 'ok', note: 'look for the window' }))), { ok: true, note: 'look for the window' });
 
   assert.deepEqual(await openTerminal('api', fakeFetch(json(409, { kind: 'error', message: 'api is not running' }))),
     { ok: false, message: 'api is not running' });

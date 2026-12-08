@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { roomToAgents, diffRooms, lookFor, createLiveCast, LiveSource, createBell, titleFor, singleRoom } from '../../lounge/js/live.js';
 import { STATE_KEYS, t } from '../../lounge/js/i18n.js';
 import { MODEL } from '../../lounge/js/sprites.js';
-import { panelModel, renderPanel, stateText } from '../../lounge/js/panel.js';
+import { panelModel, renderPanel, stateText, CANNOT_TYPE } from '../../lounge/js/panel.js';
+import { readFileSync } from 'node:fs';
 import { createWorld, stepWorld, makeRngs, STEP, demoActions } from '../../lounge/js/sim.js';
 import { createCast, SPOTS, stepAgents, rehome } from '../../lounge/js/agents.js';
 import { mulberry32 } from '../../lounge/js/rng.js';
@@ -1310,4 +1311,46 @@ test('LiveSource keeps a floor\'s valid openers and drops junk ones', () => {
   const f = { project: 'api', floor: 1, theme: 'hall', locked: false };
   FakeEventSource.last.emit('floors', JSON.stringify([{ ...f, openers: [opener('o', 2), { session: 3, rooms: 1 }, opener('p', 0), null] }]));
   assert.deepEqual(src.floors, [{ ...f, openers: [opener('o', 2)] }]);
+});
+
+const roomPanel = (over, lang = 'en') => {
+  const { main } = roomToAgents(room({ registered: true, kind: 'scratch', ...over }));
+  return panelModel({ ...main, look: { model: main.model } }, lang, 1_000_000);
+};
+
+test('a declared block marked inWindow is read-only', () => {
+  const block = { kind: 'question', tool: 'maitre status', detail: 'Ship?', since: 5, inWindow: true, questions: [{ question: 'Ship?', options: [{ label: 'Yes' }] }] };
+  const m = roomPanel({ state: 'blocked', block });
+  assert.equal(m.block.readOnly, true);
+  assert.equal(m.block.note, 'Answer it in its window');
+});
+
+test('a message a room cannot be typed into comes back with the text and a copy button', () => {
+  const m = roomPanel({});
+  const { doc, root } = fakeDoc();
+  const copied = [];
+  const clicks = new Map();
+  const create = doc.createElement;
+  doc.createElement = tag => { const n = create(tag); n.addEventListener = (type, fn) => type === 'click' && clicks.set(n, fn); return n; };
+  const draw = lines => renderPanel(root, m, () => {}, {
+    onCopyTitle: text => copied.push(text),
+    conversation: { tab: 'conversation', turns: [], error: null, text: 'ship it', state: { phase: 'notSent', lines } },
+  });
+  draw(['r1: another message to it is on its way']);
+  assert.equal(doc.made.filter(n => n.textContent === 'Copy text').length, 0);
+  draw(['r1: needs you: type it in its window']);
+  const button = doc.made.find(n => n.textContent === 'Copy text');
+  clicks.get(button)();
+  assert.deepEqual(copied, ['ship it']);
+});
+
+test('Open in terminal shows the focus note, not as a failure', () => {
+  const { root } = fakeDoc();
+  renderPanel(root, roomPanel({}), () => {}, { onTerminal: () => null, terminalError: { note: 'look for the window titled scratch / r1' } });
+  assert.ok(allText(root).includes('look for the window titled scratch / r1'));
+  assert.ok(!allText(root).includes('Could not open'));
+});
+
+test('the panel matches the server\'s own CannotType line', () => {
+  assert.ok(readFileSync(new URL('../../src/room-open.ts', import.meta.url), 'utf8').includes(`export const CANNOT_TYPE = '${CANNOT_TYPE}';`));
 });

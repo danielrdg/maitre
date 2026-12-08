@@ -7,6 +7,9 @@ import { STYLE_IDS } from './music.js';
 
 const letter = i => String.fromCharCode(65 + i);
 const DECLARED_TOOL = 'maitre status';
+// CANNOT_TYPE in src/room-open.ts, as the line after the room's name.
+export const CANNOT_TYPE = 'needs you: type it in its window';
+export const cannotType = lines => (lines ?? []).some(l => l.endsWith(`: ${CANNOT_TYPE}`));
 // The only permissions the server answers; any other tool is answered in the terminal.
 const ANSWERABLE_TOOLS = new Set(['Bash', 'Edit', 'Write']);
 const MAX_TEXT = 2000;
@@ -54,6 +57,7 @@ function liveBlock(b, lang, answerable, note) {
   if (b.tool === DECLARED_TOOL) {
     if (b.starting === true && b.trust === true && Number.isFinite(b.since)) return trustBlock(b, lang);
     if (b.starting === true || !Number.isFinite(b.since)) return readOnlyLive(b, lang);
+    if (b.inWindow === true) return readOnlyLive(b, lang, t('panel.answerInWindow', lang));
     if (b.answered === true) {
       return { readOnly: true, intro: null, reason: null, questions: [{ text: qs[0]?.question ?? b.detail, options: [] }], note: t('panel.answerSent', lang) };
     }
@@ -311,8 +315,11 @@ function terminalRow(doc, lang, onTerminal, error, hot = false) {
   const row = el(doc, 'div', 'term');
   const btn = el(doc, 'button', hot ? 'opt hot' : 'opt', t('panel.openTerminal', lang));
   const err = el(doc, 'div', 'termerr');
+  // A failure's message, or { note }: what a room with no terminal to open says instead.
   const showError = message => {
-    err.textContent = message ? t('panel.terminalFailed', lang, { message }) : '';
+    const note = message?.note;
+    err.className = note ? 'note' : 'termerr';
+    err.textContent = note ?? (message ? t('panel.terminalFailed', lang, { message }) : '');
     err.style.display = message ? '' : 'none';
   };
   showError(error);
@@ -357,10 +364,10 @@ function fillWake(doc, lang, out, r) {
 const wakeLines = (doc, lang, r) => fillWake(doc, lang, el(doc, 'div', 'woke'), r);
 
 // A note, with the button that copies the session's title when it is the app's.
-function noteRow(doc, lang, text, title, onCopyTitle) {
+function noteRow(doc, lang, text, title, onCopyTitle, label = 'panel.copyTitle') {
   const row = el(doc, 'div', 'note', text);
   if (!title || !onCopyTitle) return row;
-  const btn = el(doc, 'button', 'copy', t('panel.copyTitle', lang));
+  const btn = el(doc, 'button', 'copy', t(label, lang));
   btn.addEventListener('click', () => {
     // A refused clipboard leaves the button as it was: the title is in the note to read.
     new Promise(r => r(onCopyTitle(title))).then(() => { btn.textContent = t('panel.copied', lang); }, () => {});
@@ -477,7 +484,7 @@ export function renderPanel(root, model, onAnswer, {
     const follow = session && model.followUp && onSessionMessage
       ? followUp(doc, lang, model, { onSessionMessage, state: sessionMessageState, text: messageDraft, onDraft: onMessageDraft })
       : session && model.outside ? { node: noteRow(doc, lang, model.appNote ?? t('panel.answerInSession', lang), model.appTitle, onCopyTitle), refocus: () => {} } : null;
-    const shown = conversationView(doc, lang, convo, { running: model.terminal === true, session, pinned, follow: follow?.node });
+    const shown = conversationView(doc, lang, convo, { running: model.terminal === true, session, pinned, follow: follow?.node, onCopy: onCopyTitle });
     top.append(shown.node);
     turnLists.set(root, { figure, list: shown.list });
     if (typeof shown.list.scrollHeight === 'number') shown.list.scrollTop = scroll === 'end' ? shown.list.scrollHeight : scroll;
@@ -602,7 +609,7 @@ function tabRow(doc, lang, convo, blocked) {
 // cards of the details tab), and the message field: a running room's own, or a session's follow-up (`follow`, built by
 // followUp). Enter sends, Shift+Enter starts a new line. state is the message's answer state: busy, and an ok that may
 // not have arrived yet, keep the field disabled.
-function conversationView(doc, lang, convo, { running, session = false, pinned = [], follow = null }) {
+function conversationView(doc, lang, convo, { running, session = false, pinned = [], follow = null, onCopy = null }) {
   const box = el(doc, 'div', 'convo');
   const list = el(doc, 'div', 'turns');
   if (convo.error) list.append(el(doc, 'div', 'termerr', t('convo.failed', lang, { message: convo.error })));
@@ -655,6 +662,7 @@ function conversationView(doc, lang, convo, { running, session = false, pinned =
     const out = el(doc, 'div', state.phase === 'ok' ? 'woke' : state.phase === 'busy' ? 'note' : 'termerr');
     box.append(fillLines(doc, out, state.phase === 'busy' ? [t('panel.sending', lang)] : state.lines));
     if (state.unconfirmed && state.phase === 'notSent') box.append(el(doc, 'div', 'note', t('convo.checkRoom', lang)));
+    if (state.phase === 'notSent' && cannotType(state.lines) && convo.text) box.append(noteRow(doc, lang, convo.text, convo.text, onCopy, 'panel.copyText'));
   }
   refocus = caret => {
     if (input.disabled || !input.focus) return;

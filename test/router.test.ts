@@ -14,6 +14,7 @@ import { readRoom, writeRoom } from '../src/rooms.js';
 import { BRIEF_HEADER } from '../src/room-open.js';
 import { continuedMinutes, hasMinutes, recentMinutes, withMinutes } from '../src/minutes.js';
 import { MAX_BRIEF_BYTES } from '../src/room-open.js';
+import { herdrBackend } from '../src/backends/herdr.js';
 import { ROUTER_SYSTEM, RouterError, buildRouterPrompt, classifyArgs, classifyRequest, dispatchRouteDetailed, modelFor, parseRoute, parseTaskType, routeDetailed, routerArgs, type Route } from '../src/router.js';
 import { ROUTING_FILE, type ModelTable } from '../src/routing-table.js';
 import { readJson } from '../src/config.js';
@@ -1348,4 +1349,16 @@ test("the router is told which language the request is in, so the model's questi
   assert.match(buildRouterPrompt('fix the login problem', PROJECTS, [], [], 'pt-BR'), /the request is in English: write it in English>/);
   assert.match(buildRouterPrompt('conserta o problema do login', PROJECTS, [], [], 'en'), /the request is in Brazilian Portuguese: write it in Brazilian Portuguese>/);
   assert.doesNotMatch(buildRouterPrompt('PR 12', PROJECTS, [], [], 'pt-BR'), /the request is in/);
+});
+
+test('a follow-up to a live room that cannot be typed into: needs you, and the request is not sent', async () => {
+  writeIndex(PROJECTS);
+  await openRoom({ name: 'nf-bug', project: undefined, model: 'sonnet', taskType: 'change', brief: 'fix the NF bug' }, process.env, FAST);
+  writeRequest(16, 'also handle the cancelled notes');
+  mkdirSync(join(sb.home, 'reception', 'routes'), { recursive: true });
+  writeFileSync(routeFile(16), JSON.stringify({ route: { project: null, room: { kind: 'existing', name: 'nf-bug' }, taskType: 'change', model: 'sonnet', hasCode: true, confidence: 0.7 }, requestIds: ['16'] }));
+  Object.assign(herdrBackend, { canType: false });
+  const d = await dispatchRouteDetailed('16');
+  assert.deepEqual(d, { room: 'nf-bug', lines: ['nf-bug: needs you: type it in its window', 'the request was not sent'], needsYou: true });
+  assert.deepEqual(sb.calls().filter((c) => c[0] === 'agent' && c[1] === 'prompt'), []);
 });

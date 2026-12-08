@@ -104,11 +104,11 @@ export function markRunning(rec: RoomRecord, env: NodeJS.ProcessEnv = process.en
 }
 
 // Every tab with this label except `keep`: herdr may have restored copies under new ids.
-export async function closeLabeledTabs(backend: RoomBackend, label: string, windows: Windows, keep?: string): Promise<void> {
+export async function closeLabeledTabs(backend: RoomBackend, label: string, windows: Windows, keep?: string, opts?: { byUser?: boolean }): Promise<void> {
   for (const w of windows) {
     if (w.label !== label || w.id === keep) continue;
     try {
-      await backend.close(w.id);
+      await backend.close(w.id, opts);
     } catch (e) {
       if (!(e instanceof BackendError && e.code === 'workspace_not_found')) throw e;
     }
@@ -118,16 +118,16 @@ export async function closeLabeledTabs(backend: RoomBackend, label: string, wind
 // The room's label, and its record's own tab under another label. herdr numbers tabs from w1 again after a
 // restart with none, so the id alone proves nothing: every pane must also sit in the room's directory, and a
 // tab that holds an agent is never closed this way.
-export async function closeRoomTabs(rec: RoomRecord, windows: Windows, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function closeRoomTabs(rec: RoomRecord, windows: Windows, env: NodeJS.ProcessEnv = process.env, opts?: { byUser?: boolean }): Promise<void> {
   const backend = backendFor(rec);
   const label = roomLabel(rec);
-  await closeLabeledTabs(backend, label, windows);
+  await closeLabeledTabs(backend, label, windows, undefined, opts);
   if (handleOf(rec) === undefined || foreign(rec, env)) return;
   const own = windows.find((w) => w.id === windowOf(rec));
   if (own === undefined || own.label === label) return;
   try {
     for (const pane of await backend.panes(own.id)) if ((await backend.cwd(pane)) !== rec.dir) return;
-    if (!(await backend.holdsAgent(own.id))) await backend.close(own.id);
+    if (!(await backend.holdsAgent(own.id))) await backend.close(own.id, opts);
   } catch (e) {
     if (!(e instanceof BackendError && (e.code === 'workspace_not_found' || e.code === 'pane_not_found'))) throw e;
   }
@@ -443,6 +443,15 @@ export class DeliveryBusy extends Error {
   }
 }
 
+// The room runs in a backend that cannot type. lounge/js/panel.js matches this text to offer the copy button.
+export const CANNOT_TYPE = 'needs you: type it in its window';
+export class CannotType extends Error {
+  constructor(room: string) {
+    super(`${room}: ${CANNOT_TYPE}`);
+    this.name = 'CannotType';
+  }
+}
+
 // The caller's own last check before typing (beforeTyping) failed.
 export class StaleDelivery extends Error {
   constructor(room: string) {
@@ -555,6 +564,7 @@ async function deliverHeld(slug: string, text: string, env: NodeJS.ProcessEnv, o
     markNotRunning(rec, env);
     throw notRunning(rec, env);
   }
+  if (!backend.canType) throw new CannotType(slug);
   if (live === 'blocked') throw waitingOnYou(slug);
   closing();
   // The last look before typing: whatever the box holds would be sent along with the text.
@@ -906,6 +916,7 @@ export async function lostClaude(rec: RoomRecord, env: NodeJS.ProcessEnv = proce
 
 // The herdr half of closing: /exit an idle room with an empty input, then close its tab and any restored
 // copies. A janitor close never cuts a turn: only an idle room (or one already gone) is closed by it.
+// A backend that cannot type gets no /exit: only the user's own close ends its live Claude.
 export async function closeRoomTab(
   rec: RoomRecord,
   env: NodeJS.ProcessEnv = process.env,
@@ -916,12 +927,15 @@ export async function closeRoomTab(
   const windows = await backend.list();
   const live = await probeRoom(rec, windows, env);
   if (opts.by === 'janitor' && live !== 'idle' && live !== 'not running') throw new CloseStopped(rec.room, 'active', 'room became active');
-  if (live === 'not running') {
+  const byUser = opts.by !== 'janitor';
+  // Nothing to check or type: the user was told by checkInput, and asked for the close.
+  const unchecked = byUser && !backend.canType;
+  if (live === 'not running' && !unchecked) {
     const lost = await lostClaude(rec, env, windows);
     if (lost !== undefined) throw new CloseStopped(rec.room, 'input', lost);
   }
-  if (live === 'idle') {
-    const unsent = await unsentInput(rec);
+  if (live === 'idle' && !unchecked) {
+    const unsent = backend.canType ? await unsentInput(rec) : 'its input box could not be checked';
     if (unsent !== undefined) throw new CloseStopped(rec.room, 'input', unsent);
     try {
       const pane = paneOf(rec);
@@ -931,14 +945,19 @@ export async function closeRoomTab(
       // Closing the tab ends the session anyway.
     }
   }
-  await closeRoomTabs(rec, windows, env);
+  await closeRoomTabs(rec, windows, env, { byUser });
   return live;
 }
 
 // For a close by hand, before its minutes are written: the same input check closeRoomTab makes again.
 export async function checkInput(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await backendFor(rec).ready(env);
+  const backend = backendFor(rec);
+  await backend.ready(env);
   const live = await probeRoom(rec, undefined, env);
+  if (!backend.canType) {
+    if (live !== 'not running') process.stderr.write(`maitre: ${rec.room}: its input box could not be checked; closing it ends its Claude\n`);
+    return;
+  }
   if (live === 'not running') {
     const lost = await lostClaude(rec, env);
     if (lost !== undefined) throw new CloseStopped(rec.room, 'input', lost);

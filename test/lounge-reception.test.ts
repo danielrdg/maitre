@@ -9,7 +9,9 @@ import { request } from 'node:http';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { LiveRooms, liveRoutes } from '../src/live-api.js';
+import { herdrBackend } from '../src/backends/herdr.js';
 import {
+  answerBlock,
   BusyError,
   RECEPTION_TIMEOUT_MS,
   RECEPTION_WAIT_MS,
@@ -1848,4 +1850,26 @@ test('message: with the real wiring, the text reaches the room as a prompt, and 
   const draft = await messagePost(port, 'p', { text: 'again' });
   assert.deepEqual(draft.json, { kind: 'notSent', lines: ['p: a draft sits in its input box; send or clear it in its tab'], needsYou: true, open: true });
   assert.equal(herdrCalls('agent', 'prompt').length, prompts, 'nothing typed over the draft');
+});
+
+test('a room that cannot be typed into: the message field and a declared block say so, and nothing is typed', async () => {
+  await openRoom({ name: 'work', model: 'sonnet', taskType: 'simple', brief: 'x' }, process.env, FAST);
+  Object.assign(herdrBackend, { canType: false });
+  const port = await start();
+  const sent = await call(port, '/api/rooms/work/message', { body: JSON.stringify({ text: 'hello' }) });
+  assert.deepEqual(sent.json, { kind: 'notSent', lines: ['work: needs you: type it in its window'], needsYou: true, open: true });
+  const since = Date.now() + 1_000;
+  hookLines('work', { event: 'MaitreStatus', status: 'blocked', text: 'which one?', options: ['a', 'b'], session: '', ts: since });
+  assert.deepEqual(await answerBlock('work', { blockSince: since, choice: 'a' }, process.env), { ok: false, lines: ['answer it in its window'] });
+  assert.deepEqual(herdrCalls('agent', 'prompt'), []);
+});
+
+test("terminal: a backend that cannot type gives focus()'s note to the panel, with no display or terminal needed", async () => {
+  await openRoom({ name: 'work', model: 'sonnet', taskType: 'simple', brief: 'x' }, process.env, FAST);
+  Object.assign(herdrBackend, { canType: false, focus: async () => ({ note: 'look for the window titled scratch / work' }) });
+  const spawned: Spawned[] = [];
+  const port = await start({ env: displayless(), spawned });
+  const res = await call(port, '/api/rooms/work/terminal');
+  assert.deepEqual(res.json, { kind: 'ok', note: 'look for the window titled scratch / work' });
+  assert.deepEqual(spawned, []);
 });

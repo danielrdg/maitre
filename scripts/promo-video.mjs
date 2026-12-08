@@ -45,8 +45,8 @@ export function parseFlags(argv) {
 // The closing's card, from the flags alone: null without them.
 export function numbersCard({ merged, issuesFixed, days }) {
   if (merged === null) return null;
-  const lines = [merged === 1 ? '1 PR verificado e mesclado pela esteira' : `${merged} PRs verificados e mesclados pela esteira`];
-  if (issuesFixed !== null) lines.push(`${issuesFixed} ${issuesFixed === 1 ? 'corrigido' : 'corrigidos'} depois do verificador apontar problemas`);
+  const lines = [merged === 1 ? '1 PR verificado e mesclado pelo pass' : `${merged} PRs verificados e mesclados pelo pass`];
+  if (issuesFixed !== null) lines.push(`${issuesFixed} ${issuesFixed === 1 ? 'corrigido' : 'corrigidos'} após o verificador apontar problemas`);
   if (days !== null) lines.push(days === 1 ? 'em 1 dia' : `em ${days} dias`);
   return lines;
 }
@@ -124,7 +124,19 @@ export const fadeAt = (t, dur, fade = 0.4) => Math.max(0, Math.min(1, t / fade, 
 export const insideSafe = r => r.x >= SAFE && r.y >= SAFE && r.x + r.w <= SIZE - SAFE && r.y + r.h <= SIZE - SAFE;
 const hits = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-// What is wrong with one frame, from the boxes it drew: 'figure' (a named figure with its tag), 'tag' (a name;
+// A box for every person the scene drew, from its hitboxes: the sprite, joined with its tag when it has one.
+// Also runs in the page.
+export function figureBoxes(hitboxes, cam, tags) {
+  return hitboxes.filter(h => h.kind === 'agent' || h.kind === 'npc').map(h => {
+    const x = cam.ox + h.x * cam.s, y = cam.oy + h.y * cam.s;
+    const all = [{ x, y, w: h.w * cam.s, h: h.h * cam.s }, ...(tags.has(h.ref) ? [tags.get(h.ref)] : [])];
+    const left = Math.min(...all.map(r => r.x)), top = Math.min(...all.map(r => r.y));
+    return { kind: 'figure', text: h.ref.label ?? h.ref.id ?? h.ref.kind, x: left, y: top,
+      w: Math.max(...all.map(r => r.x + r.w)) - left, h: Math.max(...all.map(r => r.y + r.h)) - top };
+  });
+}
+
+// What is wrong with one frame, from the boxes it drew: 'figure' (a person, with its tag if any), 'tag' (a name;
 // `full` is how it reads whole), 'text',
 // 'popup', 'overlay' (a caption box, a panel, a banner) and 'missing' (a tag the shot is about and did not draw).
 export function frameProblems(boxes) {
@@ -233,7 +245,7 @@ async function buildOverlay({ spec, px, lang }) {
   stage.append(el);
   if (!spec.chip) {
     const portrait = scene.portrait(spec.agent, () => document.createElement('canvas'));
-    panelJs.renderPanel(el, panelJs.panelModel(spec.agent, lang, spec.now), () => {}, { lang, portrait });
+    panelJs.renderPanel(el, { ...panelJs.panelModel(spec.agent, lang, spec.now), ...spec.model }, () => {}, { lang, portrait });
   }
   await document.fonts.ready;
   return el.scrollHeight <= el.clientHeight + 1;
@@ -242,7 +254,7 @@ async function buildOverlay({ spec, px, lang }) {
 // Builds window.__promo: frame(i) draws video frame i and returns it as a PNG with the boxes it drew, audio()
 // renders the sound the frames scheduled and returns a WAV. Frames must be asked for in order. Every module
 // comes from the lounge.
-async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSource, fadeSource }) {
+async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSource, fadeSource, figureSource }) {
   const imp = p => import(new URL(p, location.href).href);
   const { mulberry32 } = await imp('js/rng.js');
   // music.js fills its noise buffer from Math.random.
@@ -251,6 +263,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
     ['sim', 'agents', 'demo', 'places', 'scene-facade', 'scene-lobby', 'scene', 'scene-static', 'themes', 'building', 'labels', 'i18n', 'sfx', 'music', 'slots', 'ambient', 'hud', 'panel', 'particles']
       .map(n => imp(`js/${n}.js`)));
   const layoutCaption = (0, eval)(`(${layoutSource})`), fadeAt = (0, eval)(`(${fadeSource})`);
+  const figureBoxes = (0, eval)(`(${figureSource})`);
   const art = {};
   for (const [name, url] of Object.entries(images)) { art[name] = new Image(); art[name].src = url; await art[name].decode(); }
   // The page asks for the regular weights only: a caption measured before the bold one arrives wraps too late.
@@ -399,6 +412,9 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
     w.ding.muted = true;
     w.light = ambient.lightAt(23 * 60, false);
     for (const spec of cast) join(w, spec);
+    // The waiter never stops walking and would cross an edge: it waits where no shot reaches.
+    w.ambient.waiter.pause = Infinity;
+    w.npcs.find(n => n.kind === 'waiter').x = 70;
     setView(w, view);
     w.popups = [];
     w.timers = [];
@@ -434,6 +450,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
         npcs: { maitre: w.npcs.find(n => n.kind === 'maitre'), bouncer: w.npcs.find(n => n.kind === 'bouncer') },
         particles: w.particles, focus: null, carOpen: 0, light: w.light, neonOn });
       w.emitters = r.emitters;
+      w.hitboxes = r.hitboxes;
       return { neon: r.neon, agents: [] };
     }
     if (w.view === 'lobby') {
@@ -476,14 +493,14 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
     });
     const font = Math.min(40, 6 * cam.s), worldPx = font / cam.s;
     const metrics = { measure: s => measureIn(silk)(s, font) / cam.s, h: worldPx + 1, width: W };
-    const drawn = new Set();
+    const drawn = new Set(), tagged = new Map();
     // The whole tag, or none of it.
     const free = r => r.x >= 0 && r.y >= 0 && r.x + r.w <= size && r.y + r.h <= size && !reserved.some(o => overlap(r, o));
     labels.layoutTags(figures, metrics).forEach((tag, i) => {
       const f = figures[i];
       const [x, y] = tag ? px(cam, tag.x, tag.y) : [0, 0];
       const r = tag && textRect(tag.text, x, y - font / 2, silk(font), 'center', 7);
-      noteFigure(cam, w, f, r);
+      if (r) tagged.set(f.a, r);
       if (!tag) return;
       if (!free(r)) return;
       outlined(tag.text, x, y - font / 2, silk(font), tagColor[f.cls] ?? '#f7e7c6', 'center', 7, 'tag', { full: f.full });
@@ -497,18 +514,8 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
       outlined(text, sx, sy, silk(s), tagColor.gold, 'center', 7, 'tag', { full: text });
       drawn.add(text);
     });
+    boxes.push(...figureBoxes(w.hitboxes, cam, tagged));
     for (const name of must) if (!drawn.has(name)) boxes.push({ kind: 'missing', text: name });
-  }
-
-  // A figure's sprite and its tag as one box: a pan that cuts either is a problem.
-  function noteFigure(cam, w, f, tag) {
-    const hit = w.hitboxes.find(h => h.ref === f.a);
-    if (!hit) return;
-    const [x, y] = px(cam, hit.x, hit.y);
-    const all = [{ x, y, w: hit.w * cam.s, h: hit.h * cam.s }, ...(tag ? [tag] : [])];
-    const left = Math.min(...all.map(r => r.x)), top = Math.min(...all.map(r => r.y));
-    boxes.push({ kind: 'figure', text: f.name, x: left, y: top,
-      w: Math.max(...all.map(r => r.x + r.w)) - left, h: Math.max(...all.map(r => r.y + r.h)) - top });
   }
 
   // Popups are at stage points, except those marked `screen`. All stay inside the safe margin.
@@ -602,8 +609,9 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
     },
 
     reception(sc) {
-      const w = world('lobby', [['site', 'queue', smokers[0], 'loja'], ['docs', 'queue', smokers[1], 'site']]);
-      for (const a of w.agents) a.info.hideTag = true;
+      const w = world('lobby', []);
+      // No queue and no doorman: the pan to the door would cut them at the left edge.
+      w.npcs = w.npcs.filter(n => n.kind !== 'bouncer');
       const request = 'arruma o arredondamento da nota fiscal';
       const SEND = 3.0, OPEN = 3.4, CUT = sc.cuts[0];
       let typed = 0, sent = false, room = null;
@@ -689,7 +697,9 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
 
     smoke(sc) {
       const w = world('lobby', smokers.slice(2, 10).map((lk, i) => [`pausa-${i}`, 'smoke', lk, 'api', { hideTag: true }]));
-      return { world: w, preroll: 8, at: l => camera(6, pan(l, 190, 340, 0, sc.dur), 14), captionTop: () => false };
+      // The five at the right end of the terrace, in a frame that holds all of them from its first pixel to its last.
+      w.agents.splice(0, 3);
+      return { world: w, preroll: 8, at: l => camera(5, pan(l, 332, 352, 0, sc.dur), 0), captionTop: () => false };
     },
 
     pass(sc) {
@@ -711,7 +721,8 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
             w.popups = [];
             if (shot === VERIFY) sfx.pop();
             if (shot === ISSUES) { star.info.pass = { state: 'issues' }; sfx.buzz(); shout(w, 'ISSUES', '#ff8b7b', t, 205, 400, 3, 72); }
-            if (shot === FIX) { place('work'); sfx.thunk(); }
+            // The seat right of the dealer, so the frame beside the panel holds no half figure.
+            if (shot === FIX) { place('work'); Object.assign(star, { spot: 3, x: 284 }); sfx.thunk(); }
             if (shot === AGAIN) { place('whisky', 'verifying'); sfx.pop(); }
             if (shot === PASSED) { star.info.pass = { state: 'merging' }; sfx.send(); shout(w, 'PASS', '#5fd39a', t, 205, 400, 2.4, 84); }
             if (shot === MERGE) {
@@ -720,6 +731,7 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
               w.cheerUntil = t + 4;
               // Beside the terrace window, so the figure and its fireworks share the frame.
               Object.assign(star, { state: 'dance', spot: 0, x: 524, y: 236, path: [], walking: false });
+              w.npcs.find(n => n.kind === 'barman').x = 438; // wholly inside the merge frame
               w.popups = [];
               shout(w, tr('pop.merge'), '#ffd45c', t, 400, 300, 3.8, 120);
             }
@@ -734,10 +746,9 @@ async function installStage({ scenes, size, fps, safe, images, glyphs, layoutSou
             }
             return { ...focus(7, 500 + drift(since, sc.dur - sc.cuts[MERGE - 1], 2), 163), sparks: true };
           }
-          if (shot === ISSUES || shot === PASSED) return beside(l, shot);
-          return shot === FIX ? focus(7, 232 + drift(l - sc.cuts[FIX - 1], sc.cuts[FIX] - sc.cuts[FIX - 1], 8), 212, size / 2, 640) : close();
+          return shot === ISSUES || shot === FIX || shot === PASSED ? beside(l, shot) : close();
         },
-        panel: shot => (shot === ISSUES ? 'issues' : shot === PASSED ? 'passed' : null),
+        panel: shot => ({ [ISSUES]: 'issues', [FIX]: 'fixing', [PASSED]: 'passed' })[shot],
         must: () => ['checkout'],
         captionTop: () => true,
       };
@@ -913,8 +924,12 @@ function overlaySpecs() {
   return {
     issues: { px: 1.4, now, agent: checkout('work', 4, ['Abriu o PR do frete', 'Verificador testou com cupom', 'Frete zerado quando há cupom'],
       { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
+    fixing: { px: 1.4, now, agent: checkout('work', 7, ['Verificador testou com cupom', 'Frete zerado quando há cupom', 'Corrigiu o frete com cupom'],
+      { state: 'issues', round: 1, maxRounds: 3, sha: '4f2a9c1' }) },
     passed: { px: 1.4, now, agent: checkout('whisky', 1, ['Corrigiu o frete com cupom', 'Teste novo passou', 'Segunda rodada aprovada'],
-      { state: 'merging', round: 2, maxRounds: 3, sha: '9c1d7e4' }) },
+      { state: 'merging', round: 2, maxRounds: 3, sha: '9c1d7e4' }),
+      // The panel's own words for 'merging' would say the merge is under way while the chip says it waits.
+      model: { pass: 'PASS · aguardando merge · 9c1d7e4' } },
     chip: { px: 2.6, chip: true, agent: { id: 'cadastro', label: 'cadastro', state: 'whisky', info: { project: 'site', pass: { state: 'held' } } } },
   };
 }
@@ -982,7 +997,7 @@ function qa(file, drawn, tmpDir) {
     row('frozen stretches (0.5 s)', media.freezes.length, !media.freezes.length),
     row('flashes', findFlashes(media.luma).length, !findFlashes(media.luma).length),
     row('text and overlays inside the 6% safe margin, none across a panel edge', `${count('text') + count('popup') + count('overlay')} boxes`, none(/safe margin|crosses/)),
-    row('figures with a tag wholly in or out of the frame', `${count('figure')} boxes`, none(/frame edge/)),
+    row('figures wholly in or out of the frame', `${count('figure')} boxes`, none(/frame edge/)),
     row('name tags whole', `${count('tag')} tags, ${names.length} names`, none(/is cut|runs off|has no tag/)),
     row('name tags not overlapping or covered', `${count('tag')} tags`, none(/overlap|covered/)),
     row('no unfilled values', '', none(/unfilled/)),
@@ -1037,7 +1052,7 @@ async function main() {
       images[name] = `data:image/png;base64,${shot}`;
     }
     const frames = await page.evaluate(installStage, { scenes, size: SIZE, fps: FPS, safe: SAFE, images, glyphs: DIGITS,
-      layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString() });
+      layoutSource: layoutCaption.toString(), fadeSource: fadeAt.toString(), figureSource: figureBoxes.toString() });
 
     const silent = join(tmp, 'video.mp4');
     // Frames go straight to ffmpeg: a few thousand PNGs would not need to touch the disk.

@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { panelModel, musicMenuModel, renderPanel, sessionOptions } from '../../lounge/js/panel.js';
+import { panelModel, musicMenuModel, renderPanel, sessionOptions, refreshUsage } from '../../lounge/js/panel.js';
+import { roomToAgents } from '../../lounge/js/live.js';
 import { t } from '../../lounge/js/i18n.js';
 import { STYLE_IDS } from '../../lounge/js/music.js';
 import { createCast } from '../../lounge/js/agents.js';
@@ -1340,4 +1341,58 @@ test('the details tab draws the Pass line under its label', () => {
   renderPanel(root, panelModel(a), () => {});
   const nodes = walkNodes(root).map(n => n.textContent);
   assert.equal(nodes[nodes.indexOf(t('panel.pass')) + 1], `Verifying · ${SHA}`);
+});
+
+const PR = 'https://github.com/example/repo/pull/7';
+// Through roomToAgents, which keeps only the fields it knows.
+const fromRoom = over => {
+  const { main } = roomToAgents({ room: 'api', model: 'opus', state: 'smoke', since: 1, task: 't', steps: [], subagents: [], kind: 'code', project: 'api', registered: true, ...over });
+  return { ...main, look: { model: main.model } };
+};
+
+test('a live room shows what it waits on, as text, and a safe link to its PR', () => {
+  const root = clickDoc();
+  renderPanel(root, panelModel(fromRoom({ waitingOn: '<b>CI</b>', prUrl: PR })), () => {});
+  assert.ok(textOf(root).includes(t('panel.waitingOn')));
+  assert.ok(textOf(root).includes('<b>CI</b>'));
+  const links = walkNodes(root).filter(n => n.tag === 'a');
+  assert.deepEqual(links.map(a => [a.href, a.target, a.rel]), [[PR, '_blank', 'noopener noreferrer']]);
+});
+
+test('no waitingOn or PR line for a room without them, a bad URL, or a PR the notice already links', () => {
+  for (const over of [{}, { waitingOn: '', prUrl: 'javascript:alert(1)' }, { waitingOn: 3, prUrl: `${PR}?x=1` }]) {
+    const m = panelModel(fromRoom(over));
+    assert.equal('waitingOn' in m, false);
+    assert.equal('prUrl' in m, false);
+  }
+  const root = clickDoc();
+  renderPanel(root, panelModel(fromRoom({ prUrl: PR, notice: { kind: 'ci', text: 'red', url: PR } })), () => {});
+  assert.equal(walkNodes(root).filter(n => n.tag === 'a').length, 1);
+});
+
+test('a live room takes the live branch even for a block with no kind', () => {
+  const m = panelModel(blockedRoom({ tool: 'Bash', detail: 'ls' }));
+  assert.equal(m.block.readOnly, true);
+});
+
+test('refreshUsage updates the minutes line in place, keeping the portrait and every other node', () => {
+  const root = clickDoc();
+  const agent = fromRoom({ since: 1000 });
+  const portrait = root.ownerDocument.createElement('canvas');
+  renderPanel(root, panelModel(agent, 'en', 1000), () => {}, { portrait });
+  const nodes = walkNodes(root);
+  refreshUsage(root, panelModel(agent, 'en', 1000 + 3 * 60000));
+  assert.ok(textOf(root).includes(t('panel.minutes', 'en', { minutes: 3 })));
+  assert.deepEqual(walkNodes(root).map((n, i) => n === nodes[i]), nodes.map(() => true));
+  assert.ok(nodes.includes(portrait));
+});
+
+test('refreshUsage leaves a panel that no longer shows the line alone', () => {
+  const root = clickDoc();
+  const agent = fromRoom({ since: 1000 });
+  renderPanel(root, panelModel(agent, 'en', 1000), () => {});
+  const line = walkNodes(root).find(n => n.textContent === t('panel.minutes', 'en', { minutes: 0 }));
+  renderPanel(root, panelModel(agent, 'en', 1000), () => {}, { conversation: convo() });
+  refreshUsage(root, panelModel(agent, 'en', 1000 + 3 * 60000));
+  assert.equal(line.textContent, t('panel.minutes', 'en', { minutes: 0 }));
 });

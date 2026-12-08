@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { layoutTags, cutName, tagName, BAND, NAME_W } from '../../lounge/js/labels.js';
+import { layoutTags, cutName, tagName, BAND, NAME_W, CUT } from '../../lounge/js/labels.js';
 import { takeSpot } from '../../lounge/js/agents.js';
 
 // Silkscreen's average advance at the 4 stage px a 1280 px window gives a tag.
@@ -50,13 +50,27 @@ test('8 calling figures at the bell fit above their balloons', () => {
   out.forEach((tg, i) => assert.ok(figures[i].y - tg.y >= 9, 'clear of the balloon'));
 });
 
-test('a long name is cut with an ellipsis; a short one is not, and a lone alert keeps its suffix', () => {
+test('a 20-character name on an uncrowded spot is not cut, and a lone alert keeps its suffix', () => {
+  const name = 'orquestrador-de-juiz';
+  assert.equal(name.length, 20);
+  const lone = { x: 300, y: 200, rise: 0, name };
+  assert.equal(layoutTags([lone], opts)[0].text, name);
+  assert.equal(layoutTags([{ ...lone, alert: true, wrap: n => `${n} · needs you` }], opts)[0].text, `${name} · needs you`);
+});
+
+test('a crowded spot still cuts its names and never overlaps', () => {
+  const figures = crowd('whisky', 'floor:api').map((f, i) => ({ ...f, name: `${names[0]}-${i}` }));
+  const out = layoutTags(figures, opts);
+  check(figures, out);
+  assert.ok(out.some(tg => tg.text.includes(CUT)), out.map(tg => tg.text).join(' | '));
+});
+
+test('the cut mark is two periods, cut in the middle of a long name; a short one is not cut', () => {
+  assert.equal(CUT, '..');
   const cut = cutName(names[0], NAME_W, measure);
-  const [head, tail] = cut.split('…');
+  const [head, tail] = cut.split(CUT);
   assert.ok(measure(cut) <= NAME_W && names[0].startsWith(head) && tail && names[0].endsWith(tail), cut);
   assert.equal(cutName('api-fix', NAME_W, measure), 'api-fix');
-  const [tg] = layoutTags([{ x: 300, y: 200, rise: 0, name: names[0], alert: true, wrap: n => `${n} · needs you` }], opts);
-  assert.equal(tg.text, `${cut} · needs you`);
 });
 
 test('a blocked figure\'s tag wins the place nearest its figure, even when others have to hide', () => {
@@ -105,7 +119,9 @@ test('a subagent tag leads with its type; a room name is left as it is', () => {
   assert.equal(tagName('build-room ↳ general-purpose'), '↳ general-purpose · build-room');
   assert.equal(tagName('build-room'), 'build-room');
   const [tg] = layoutTags([{ x: 300, y: 200, rise: 0, name: tagName('build-room ↳ general-purpose') }], opts);
-  assert.ok(tg.text.startsWith('↳ gen') && tg.text.endsWith('…'), tg.text);
+  assert.equal(tg.text, '↳ general-purpose · build-room');
+  const cut = cutName(tg.text, NAME_W, measure);
+  assert.ok(cut.startsWith('↳ gen') && cut.endsWith(CUT), cut);
 });
 
 test('names that already read differently once cut are not numbered', () => {

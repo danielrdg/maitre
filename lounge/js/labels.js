@@ -3,8 +3,10 @@
 // A tag's bottom is at most this far above its figure's head.
 export const BAND = 24;
 export const NAME_W = 48;
-// A crowd that does not fit cuts its names shorter, step by step.
-const WIDTHS = [NAME_W, 32, 22, 16];
+// Names show whole while they fit; a crowd that does not fit cuts them shorter, step by step.
+const WIDTHS = [Infinity, NAME_W, 32, 22, 16];
+// Silkscreen merges the dots of '…' into an underscore at tag size.
+export const CUT = '..';
 // Space between two tags in a row, so neighbours don't read as one name.
 const GAP = 3;
 
@@ -16,7 +18,7 @@ export function cutName(name, max, measure) {
   let cut;
   for (let keep = chars.length - 1; keep > 0; keep--) {
     const tail = name.includes('↳') ? 0 : Math.floor(keep / 2);
-    cut = `${chars.slice(0, keep - tail).join('')}…${chars.slice(chars.length - tail).join('')}`;
+    cut = `${chars.slice(0, keep - tail).join('')}${CUT}${chars.slice(chars.length - tail).join('')}`;
     if (measure(cut) <= max) break;
   }
   return cut;
@@ -76,7 +78,7 @@ export function layoutTags(figures, opts) {
       const f = figures[i];
       const name = names[step].get(i);
       // A cut-down crowd drops the "needs you" wording: the colour and the balloon still say it.
-      const text = step === 0 && f.wrap ? f.wrap(name) : name;
+      const text = WIDTHS[step] >= NAME_W && f.wrap ? f.wrap(name) : name;
       const tag = placeOne(f, text, taken, opts)
         // No room left: a calling figure's tag takes its own spot anyway.
         ?? (f.alert && step === WIDTHS.length - 1 ? { text, x: f.x, y: f.y - (f.rise || 0), w: measure(text) + 1, h: opts.h } : null);

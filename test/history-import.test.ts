@@ -138,7 +138,7 @@ test(
     assert.deepEqual(s.out, [
       'found 2 transcripts changed in the last 90 days; 0 skipped',
       '1 sessions to classify (one Haiku call each), 1 already imported',
-      '1 open PRs to check again (gh only)',
+      '1 conversations to check again for a PR (gh only)',
       'dry run: nothing classified or written',
     ]);
     assert.deepEqual([readFileSync(historyFile(b.env)), readFileSync(saltFile(b.env))], before);
@@ -377,7 +377,7 @@ test(
     assert.deepEqual(s.out, [
       'found 3 transcripts changed in the last 90 days; 0 skipped',
       '0 sessions to classify (one Haiku call each), 3 already imported',
-      '2 open PRs to check again (gh only)',
+      '2 conversations to check again for a PR (gh only)',
       'imported 0 sessions; 0 left for the next run; 1 PR updates',
     ]);
     assert.deepEqual(s.gh.map((a) => a[2]).sort(), [url(1), url(2)]);
@@ -478,12 +478,55 @@ test(
     assert.deepEqual(s.out, [
       'found 3 transcripts changed in the last 90 days; 0 skipped',
       '0 sessions to classify (one Haiku call each), 1 already imported',
-      '1 open PRs to check again (gh only)',
+      '1 conversations to check again for a PR (gh only)',
       'imported 0 sessions; 0 left for the next run; 1 PR updates',
     ]);
     assert.deepEqual(s.gh.map((a) => a[2]).sort(), [url(1), url(5)]);
     assert.deepEqual([r.toFollow, r.updates], [1, 1]);
     assert.deepEqual(lines(b).at(-1), { v: 1, update: 'pr', session: sessionHash(SALT, RESUMED), pr: 'MERGED', prSeenAt: T });
+  }),
+);
+
+test(
+  'a scratch line with no PR gains one on a later run, and an unchanged one is not rewritten',
+  withBox(async (b) => {
+    const url = 'https://github.com/o/r/pull/1';
+    sess(b, { id: 'sess-late-1', prompt: PROMPT('late'), uuid: RESUMED, last: T - DAY, branch: 'feat/late', cwd: '/code/other', urls: [url] });
+    seed(b, [{ session: sessionHash(SALT, RESUMED), kind: 'scratch', lastEventAt: T - DAY }]);
+    const before = readFileSync(historyFile(b.env));
+    const none = stubs({ gh: async () => view('feat/elsewhere', 1, 'OPEN') });
+    const r1 = await importHistory(YES, b.env, none.deps);
+    assert.deepEqual([r1.toFollow, r1.updates, none.gh.length], [1, 0, 1]);
+    assert.deepEqual(readFileSync(historyFile(b.env)), before);
+
+    const gained = stubs({ gh: async () => view('feat/late', 1, 'OPEN') });
+    assert.equal((await importHistory(YES, b.env, gained.deps)).updates, 1);
+    assert.deepEqual(lines(b).at(-1), { v: 1, update: 'pr', session: sessionHash(SALT, RESUMED), pr: 'OPEN', prSeenAt: T });
+
+    const after = readFileSync(historyFile(b.env));
+    const same = stubs({ gh: async () => view('feat/late', 1, 'OPEN') });
+    const r3 = await importHistory(YES, b.env, same.deps);
+    assert.deepEqual([r3.toFollow, r3.updates, same.gh.length], [1, 0, 1], 'a scratch line that is now OPEN is still followed');
+    assert.deepEqual(readFileSync(historyFile(b.env)), after);
+  }),
+);
+
+test(
+  "the follow-up window runs from the newest copy's last event, not the stored one",
+  withBox(async (b) => {
+    const url = (n: number): string => `https://github.com/o/r/pull/${n}`;
+    sess(b, { id: 'sess-old-1', prompt: PROMPT('old'), last: T - 14 * DAY, branch: 'feat/old', urls: [url(1)] });
+    sess(b, { id: 'sess-orig-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - 20 * DAY, branch: 'feat/resume', urls: [url(2)] });
+    sess(b, { id: 'sess-copy-1', prompt: PROMPT('resume'), uuid: RESUMED, last: T - DAY, branch: 'feat/resume', urls: [url(2)] });
+    // Recent stored time, old transcript: only the transcript counts.
+    seed(b, [
+      { session: sessionHash(SALT, 'sess-old-1'), lastEventAt: T - DAY },
+      { session: sessionHash(SALT, RESUMED), kind: 'code', project: 'shop', pr: 'OPEN', lastEventAt: T - 20 * DAY },
+    ]);
+    const s = stubs({ gh: async () => view('feat/resume', 2, 'MERGED') });
+    const r = await importHistory(YES, b.env, s.deps);
+    assert.deepEqual(s.gh.map((a) => a[2]), [url(2)]);
+    assert.deepEqual([r.toFollow, r.updates], [1, 1]);
   }),
 );
 
@@ -512,13 +555,13 @@ test(
     const removing = (gone: string[]): Stubs => {
       const s = stubs({ gh: async () => view('feat/resume', 1, 'MERGED') });
       s.deps.out = (l) => {
-        if (l.includes('open PRs to check again')) for (const p of gone) rmSync(p);
+        if (l.startsWith('found ')) for (const p of gone) rmSync(p);
       };
       return s;
     };
     const none = removing(paths);
     assert.equal((await importHistory(YES, b.env, none.deps)).updates, 0);
-    assert.deepEqual(none.warns, ['an open PR was left for the next run: transcript unreadable']);
+    assert.deepEqual(none.warns, ['a PR check was left for the next run: transcript unreadable']);
 
     const both = [copy('sess-orig-1'), copy('sess-copy-1')];
     for (const gone of both) {

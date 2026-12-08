@@ -140,10 +140,18 @@ interface ToClassify {
   s: SessionSummary;
 }
 
-interface ToFollow {
+interface Candidate {
   files: TranscriptFile[];
   h: HistorySession;
 }
+
+interface ToFollow {
+  h: HistorySession;
+  branches: string[];
+  prUrls: string[];
+}
+
+const leftCheck = (e: unknown): string => `a PR check was left for the next run: ${firstLine(e)}`;
 
 const lastEvent = (c: { file: TranscriptFile; s: SessionSummary }): number => c.s.lastTimestamp ?? c.file.mtimeMs;
 
@@ -173,7 +181,7 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
   };
   const known = new Map(r.sessions.map((h) => [h.session, h]));
   const conversations = new Map<string, ToClassify[]>();
-  const followed = new Map<string, ToFollow>();
+  const candidates = new Map<string, Candidate>();
   const already = new Set<string>();
   for (const file of files) {
     let key: string;
@@ -185,9 +193,9 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
       const h = salt === undefined ? undefined : known.get(sessionHash(salt, key));
       if (h !== undefined) {
         already.add(h.session);
-        if (h.kind === 'code' && h.pr === 'OPEN' && now - h.lastEventAt < HISTORY.followMs) {
-          const f = followed.get(h.session);
-          if (f === undefined) followed.set(h.session, { files: [file], h });
+        if (h.pr === null || h.pr === 'OPEN') {
+          const f = candidates.get(h.session);
+          if (f === undefined) candidates.set(h.session, { files: [file], h });
           else f.files.push(file);
         }
         continue;
@@ -215,17 +223,47 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
     if (lastEvent(newest) > now - HISTORY.quietMs) skip('in progress');
     else todo.push(newest);
   }
-  const follow = [...followed.values()];
   report.already = already.size;
   report.toClassify = todo.length;
-  report.toFollow = follow.length;
 
   const skipped = SKIP_ORDER.filter((k) => (report.skipped[k] ?? 0) > 0);
   const total = skipped.reduce((n, k) => n + (report.skipped[k] ?? 0), 0);
   const reasons = skipped.length === 0 ? '' : ` (${skipped.map((k) => `${report.skipped[k]} ${k}`).join(', ')})`;
   out(`found ${files.length} transcripts changed in the last ${opts.days} days; ${total} skipped${reasons}`);
+
+  // Read before the counts: only a conversation's copies say its last event and its branches.
+  const follow: ToFollow[] = [];
+  for (const { files, h } of candidates.values()) {
+    // A last event is never later than its file's mtime, so an old conversation is not read.
+    if (files.every((f) => now - f.mtimeMs >= HISTORY.followMs)) continue;
+    let newest: { file: TranscriptFile; s: SessionSummary } | undefined;
+    const branches = new Set<string>();
+    let unread: TranscriptSkip | undefined;
+    for (const file of files) {
+      let got: ReturnType<typeof summarize>;
+      try {
+        got = summarize(file, Infinity);
+      } catch (e) {
+        if (!(e instanceof TranscriptSkip)) throw e;
+        unread = e;
+        continue;
+      }
+      if (!('session' in got)) continue;
+      for (const b of got.session.branches) branches.add(b);
+      if (newest === undefined || lastEvent({ file, s: got.session }) > lastEvent(newest)) newest = { file, s: got.session };
+    }
+    if (newest === undefined) {
+      if (unread !== undefined) warn(leftCheck(unread));
+      continue;
+    }
+    // Without a branch and a PR link resolvePr asks gh nothing, so it is not counted.
+    if (now - lastEvent(newest) >= HISTORY.followMs || branches.size === 0 || newest.s.prUrls.length === 0) continue;
+    follow.push({ h, branches: [...branches], prUrls: newest.s.prUrls });
+  }
+  report.toFollow = follow.length;
+
   out(`${todo.length} sessions to classify (one Haiku call each), ${report.already} already imported`);
-  if (follow.length > 0) out(`${follow.length} open PRs to check again (gh only)`);
+  if (follow.length > 0) out(`${follow.length} conversations to check again for a PR (gh only)`);
 
   if (opts.dryRun) {
     out('dry run: nothing classified or written');
@@ -268,35 +306,15 @@ export async function importHistory(opts: ImportOptions, env: NodeJS.ProcessEnv 
   );
 
   await Promise.all(
-    follow.map(({ files, h }) =>
+    follow.map(({ h, branches, prUrls }) =>
       pool(async () => {
         try {
-          let newest: { file: TranscriptFile; s: SessionSummary } | undefined;
-          const branches = new Set<string>();
-          let unread: TranscriptSkip | undefined;
-          for (const file of files) {
-            let got: ReturnType<typeof summarize>;
-            try {
-              got = summarize(file, Infinity);
-            } catch (e) {
-              if (!(e instanceof TranscriptSkip)) throw e;
-              unread = e;
-              continue;
-            }
-            if (!('session' in got)) continue;
-            for (const b of got.session.branches) branches.add(b);
-            if (newest === undefined || lastEvent({ file, s: got.session }) > lastEvent(newest)) newest = { file, s: got.session };
-          }
-          if (newest === undefined) {
-            if (unread !== undefined) throw unread;
-            return;
-          }
-          const pr = await resolvePr({ branches: [...branches], prUrls: newest.s.prUrls }, gh);
+          const pr = await resolvePr({ branches, prUrls }, gh);
           if (pr === null || pr === h.pr) return;
           append(historyUpdateLine({ session: h.session, pr, prSeenAt: now }));
           report.updates++;
         } catch (e) {
-          warn(`an open PR was left for the next run: ${firstLine(e)}`);
+          warn(leftCheck(e));
         }
       }),
     ),

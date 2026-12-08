@@ -145,7 +145,7 @@ maitre doctor
 
 It prints `ok` or `FAIL` for each check (tools, `PATH`, the service, the project index, the plugin, the lounge), with the fix next to each failure, and exits 1 if any fails. The plugin is optional, but doctor still reports `FAIL` without it.
 
-**Language.** The lounge and the prompt window follow your locale (`LC_ALL`, else `LC_MESSAGES`, else `LANG`): Portuguese for `pt`, English otherwise. To pick one for good, set `"lang": "en"` or `"lang": "pt-BR"` in `~/.maitre/config.json`; `maitre lounge --lang <l>` picks it for one run. Messages from the router and dispatch stay in English.
+**Language.** The lounge and the prompt window follow your locale (`LC_ALL`, else `LC_MESSAGES`, else `LANG`): Portuguese for `pt`, English otherwise. To pick one for good, set `"lang": "en"` or `"lang": "pt-BR"` in `~/.maitre/config.json`; `maitre lounge --lang <l>` picks it for one run. The router asks its questions in the language of your request, or in that language setting when it cannot tell; dispatch's messages stay in English.
 
 Every command, the janitor's rules and what you can answer from the lounge are in **[the maître guide](docs/guide.md)**.
 

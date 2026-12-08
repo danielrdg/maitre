@@ -1294,14 +1294,14 @@ test('with the lounge in pt-BR the router is told to fall back to Portuguese, an
   mkdirSync(sb.home, { recursive: true });
   writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ lang: 'pt-BR' }));
   const { prompt, question } = await questionFor('corrige o bug da nota', {});
-  assert.match(prompt, /language of the request.*unclear.*in Brazilian Portuguese>/);
+  assert.match(prompt, /write it in Brazilian Portuguese>/);
   assert.equal(question, 'Qual projeto: backend, web?');
   assert.match(parseRoute(envelope({ ...NEW_ROOM, project: 'nope' }), [], [], [], undefined, undefined, 'pt-BR').question!, /^Nenhum projeto/);
 });
 
 test('without a configured lang an English request keeps English: prompt fallback and project question', async () => {
   const { prompt, question } = await questionFor('fix the invoice bug', {});
-  assert.match(prompt, /language of the request.*unclear.*in English>/);
+  assert.match(prompt, /write it in English>/);
   assert.equal(question, 'Which project: backend, web?');
 });
 
@@ -1321,4 +1321,29 @@ test('a request whose details are in a Slack message goes to a scratch room with
   const d = cli(['dispatch', '1'], env);
   assert.equal(d.status, 0, d.stderr);
   assert.match(readFileSync(join(roomDir('review-pr', sb.env), 'brief.md'), 'utf8'), new RegExp(SLACK_REQUEST));
+});
+
+test("maître's own question follows the request's language whatever the lounge's is, and the lounge's only when the request shows none", async () => {
+  mkdirSync(sb.home, { recursive: true });
+  const cases: [string, string, 'en' | 'pt-BR'][] = [
+    ['pt-BR', 'fix the login problem', 'en'],
+    ['pt-BR', 'fix that bug', 'en'],
+    ['pt-BR', 'review the PR Vinícius asked me about on Slack', 'en'],
+    ['en', 'arruma aquele bug', 'pt-BR'],
+    ['en', 'o Vinicius me pediu no Slack pra revisar um PR', 'pt-BR'],
+    ['en', 'faz o review do PR', 'pt-BR'],
+    ['pt-BR', 'https://github.com/acme/web/pull/12', 'pt-BR'],
+    ['en', 'https://github.com/acme/web/pull/12', 'en'],
+  ];
+  for (const [lounge, request, want] of cases) {
+    writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ lang: lounge }));
+    const { question } = await questionFor(request, {});
+    assert.equal(question, `${want === 'en' ? 'Which project' : 'Qual projeto'}: backend, web?`, `${lounge} lounge: ${request}`);
+  }
+});
+
+test("the router is told which language the request is in, so the model's question does not follow the lounge's", () => {
+  assert.match(buildRouterPrompt('fix the login problem', PROJECTS, [], [], 'pt-BR'), /the request is in English: write it in English>/);
+  assert.match(buildRouterPrompt('conserta o problema do login', PROJECTS, [], [], 'en'), /the request is in Brazilian Portuguese: write it in Brazilian Portuguese>/);
+  assert.doesNotMatch(buildRouterPrompt('PR 12', PROJECTS, [], [], 'pt-BR'), /the request is in/);
 });

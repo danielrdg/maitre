@@ -70,6 +70,20 @@ const QUESTIONS = {
   'pt-BR': { language: 'Brazilian Portuguese', noProjects: 'Nenhum projeto indexado; rode: maitre index --root <dir>', which: 'Qual projeto' },
 } as const;
 
+// shortcut: tells only English from Portuguese, by common words; another language, or a tie, is left to the model and the lounge's lang.
+const WORDS: Record<UiLang, Set<string>> = {
+  en: new Set('the that this these an to of and my is it on for with please can you me about asked fix add make'.split(' ')),
+  'pt-BR': new Set('o os um uma que não é pra para com na nos da dos de em ao esse essa isso aquele aquela meu minha me pediu você quero preciso faz arruma conserta corrige revisa cria'.split(' ')),
+};
+
+export function requestLang(text: string): UiLang | undefined {
+  const words = text.replace(/https?:\/\/\S+/g, ' ').toLowerCase().match(/\p{L}+/gu) ?? [];
+  const count = (lang: UiLang) => words.filter((w) => WORDS[lang].has(w)).length;
+  const en = count('en');
+  const pt = count('pt-BR');
+  return en === pt ? undefined : en > pt ? 'en' : 'pt-BR';
+}
+
 const oneLine = (s: string, max: number) => s.replace(/\s+/g, ' ').trim().slice(0, max);
 
 function clipWords(s: string, max: number): string {
@@ -97,6 +111,11 @@ export function buildRouterPrompt(request: string, projects: Project[], rooms: R
   // Task lines and minutes are other people's text too: all of it goes inside the one fence.
   const shown = [clipped, '', 'Open rooms (name | project | state | task):', ...roomLines, ...minuteLines].join('\n');
   const fence = fenceFor(shown);
+  const written = requestLang(request);
+  const questionLang =
+    written !== undefined
+      ? `the request is in ${QUESTIONS[written].language}: write it in ${QUESTIONS[written].language}`
+      : `in the language of the request text between the fences; only when that language is unclear, such as a bare name or a link, in ${QUESTIONS[lang].language}`;
   const projectLines = projects.length === 0 ? ['(none)'] : projects.map((p) => `- ${p.name} — ${p.path}`);
   return [
     'Classify the request below: which project it belongs to, which room should handle it, and what kind of work it is.',
@@ -115,7 +134,7 @@ export function buildRouterPrompt(request: string, projects: Project[], rooms: R
     ' "taskType": "simple" (quick lookup or trivial answer) | "explore" (read and research, no changes) | "change" (small or medium code change) | "build" (new feature or large work) | "decide" (design or architecture decision),',
     ' "hasCode": <true when it touches code>,',
     ' "confidence": <number from 0 to 1>,',
-    ` "question": <optional string under 150 characters, only when you cannot pick a project or a room; in the language of the request text between the fences, whatever it is (an English request gets an English question); only when that language is unclear, such as a bare name or a link, in ${QUESTIONS[lang].language}>,`,
+    ` "question": <optional string under 150 characters, only when you cannot pick a project or a room; ${questionLang}>,`,
     ' "continues": <optional: the name of a closed room from the minutes whose work this request picks up>}',
   ].join('\n');
 }
@@ -236,7 +255,6 @@ export function parseRoute(raw: string, projects: Project[], openRooms: string[]
     if (hit !== undefined) resolved = hit.name;
     // An open room already has its project.
     else if (ask === undefined && kind === 'new') {
-      // shortcut: maître's own question follows the lounge's lang, not the request's; detect the request's if that proves wrong.
       ask = projects.length === 0 ? QUESTIONS[lang].noProjects : `${QUESTIONS[lang].which}: ${projects.map((p) => p.name).join(', ')}?`;
     }
   }
@@ -369,7 +387,7 @@ export async function routeDetailed(request: string, env: NodeJS.ProcessEnv = pr
   // A name that failed to open from the queue is refused by room open until it is removed: not a new name.
   taken.push(...failedNames(env));
   const usage = parseUsage(raw);
-  return { route: parseRoute(raw, projects, rooms.map((r) => r.name), taken, (c, p) => hasMinutes(c, p, env), loaded.table, lang), ...(warning !== undefined ? { warning } : {}), ...(usage !== undefined ? { usage } : {}) };
+  return { route: parseRoute(raw, projects, rooms.map((r) => r.name), taken, (c, p) => hasMinutes(c, p, env), loaded.table, requestLang(request) ?? lang), ...(warning !== undefined ? { warning } : {}), ...(usage !== undefined ? { usage } : {}) };
 }
 
 const routeFile = (id: string, env: NodeJS.ProcessEnv) => join(maitreHome(env), 'reception', 'routes', `${id}.json`);

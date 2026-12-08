@@ -23,11 +23,9 @@ try {
   } else if (typeof raw === 'string' && raw.trim() !== '' && !SYNTHETIC.test(raw)) {
     const text = unwrapPasted(raw);
     const id = storeRequest(home, text);
-    if (id !== undefined) {
-      process.stdout.write(
-        JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: `This message is request ${id}.` } }),
-      );
-    }
+    process.stdout.write(
+      JSON.stringify({ hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: `This message is request ${id}.` } }),
+    );
   }
 } catch {
   // Never block the user's message.

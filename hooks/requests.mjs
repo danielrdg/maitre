@@ -4,7 +4,8 @@ import { chmodSync, closeSync, mkdirSync, openSync, readdirSync, writeSync } fro
 import { join } from 'node:path';
 
 const FILE = /^([0-9]{1,12})\.md$/;
-const TRIES = 50;
+const TRIES = 10_000;
+const RESCAN = 100;
 // Claude Code wraps a pasted prompt in these tags. Same rule as unwrapPasted() in src/room-open.ts.
 const PASTED = /<pasted_content id="[\w-]+">\n?|\n?<\/pasted_content id="[\w-]+">/g;
 
@@ -27,14 +28,16 @@ export function storeRequest(home, text) {
   const dir = join(home, 'reception', 'requests');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   chmodSync(dir, 0o700);
-  for (let i = 0; i < TRIES; i++) {
-    const id = nextId(dir);
+  let id = nextId(dir);
+  for (let i = 1; i <= TRIES; i++) {
     let fd;
     try {
       fd = openSync(join(dir, `${id}.md`), 'wx', 0o600);
     } catch (e) {
-      if (e.code === 'EEXIST') continue;
-      throw e;
+      if (e.code !== 'EEXIST') throw e;
+      // A long run of collisions means we are far behind: rescan, but never go back.
+      id = i % RESCAN === 0 ? Math.max(id + 1, nextId(dir)) : id + 1;
+      continue;
     }
     try {
       const buf = Buffer.from(text, 'utf8');
@@ -44,5 +47,5 @@ export function storeRequest(home, text) {
     }
     return id;
   }
-  return undefined;
+  throw new Error(`could not store the request: no free request id in ${dir} after ${TRIES} tries`);
 }

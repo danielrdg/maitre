@@ -6,7 +6,7 @@ import { maitreHome } from './paths.js';
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 
 interface RequestsModule {
-  storeRequest(home: string, text: string): number | undefined;
+  storeRequest(home: string, text: string): number;
 }
 
 let loaded: Promise<RequestsModule> | undefined;
@@ -17,9 +17,7 @@ function load(): Promise<RequestsModule> {
 }
 
 export async function storeRequest(text: string, env: NodeJS.ProcessEnv = process.env): Promise<string> {
-  const id = (await load()).storeRequest(maitreHome(env), text);
-  if (id === undefined) throw new Error('could not store the request');
-  return String(id);
+  return String((await load()).storeRequest(maitreHome(env), text));
 }
 
 export const isRequestId = (s: string): boolean => /^[0-9]{1,12}$/.test(s);

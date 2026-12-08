@@ -20,7 +20,7 @@ import {
   type Reservation,
 } from './queue.js';
 import { readRequests } from './requests.js';
-import { deliverToRoom, isRecord, openRoom, probeRoom, readEventsTail } from './room-open.js';
+import { deliverToRoom, describeDelivery, type Delivered, isRecord, openRoom, probeRoom, readEventsTail } from './room-open.js';
 import { canWake, stillStarting, wakeRoom } from './wake.js';
 import { listRooms, readRoom, type RoomRecord } from './rooms.js';
 import { withMinutes } from './minutes.js';
@@ -304,7 +304,7 @@ export const INTERRUPTED = 'maître: this room was interrupted: its Claude was k
 
 export interface WakeAllDeps {
   wake?: typeof wakeRoom;
-  deliver?: (room: string, text: string, env: NodeJS.ProcessEnv) => Promise<unknown>;
+  deliver?: (room: string, text: string, env: NodeJS.ProcessEnv) => Promise<Delivered>;
 }
 
 // Its run left no exit line (killed with it), or one with a failing code. A parked or closed room has none to tell.
@@ -342,7 +342,11 @@ export async function wakeAllDead(env: NodeJS.ProcessEnv = process.env, say: (li
       const woken = await wake(room, env, { request: INTERRUPTED });
       for (const line of woken.lines) say(line);
       // A fresh Claude has the note in its brief already; one waiting on you cannot take it.
-      if (woken.resumed && !woken.needsYou) await deliver(room, INTERRUPTED, env);
+      if (woken.resumed && !woken.needsYou) {
+        const sent = await deliver(room, INTERRUPTED, env);
+        say(describeDelivery(room, sent));
+        if (sent.result === 'unsent' || sent.result === 'unconfirmed') ok = false;
+      }
     } catch (err) {
       ok = false;
       say(`${room}: ${message(err)}`);

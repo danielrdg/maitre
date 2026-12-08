@@ -507,6 +507,21 @@ test('an orphaned verifying job (no verifier process) is shown as such and relea
   }
 });
 
+test('the first tick of a fresh lounge queues an orphaned verifying job and keeps its round', async () => {
+  const w = world();
+  try {
+    writeJob({ url: URL1, project: 'app', repo: 'acme/app', number: 7, room: 'total-row', headSha: SHA1, state: 'verifying', round: 1, onHold: false, verdicts: [], updatedAt: 1 }, w.env);
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    assert.equal(w.job().round, 1);
+    const log = readFileSync(join(w.home, 'state', 'pass.log'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(log.map((l) => [l.from, l.to]), [['verifying', 'queued'], ['queued', 'verifying']]);
+    await t.stop();
+  } finally {
+    w.cleanup();
+  }
+});
+
 test('pass status says a passed job waits at the gate, since when and on what', async () => {
   const w = world();
   try {

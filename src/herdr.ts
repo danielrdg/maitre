@@ -138,7 +138,11 @@ export async function ensureServer(env: NodeJS.ProcessEnv = process.env): Promis
       // Without herdr on PATH the plain spawn fails with ENOENT, which says how to install it.
       const found = (env.PATH ?? '').split(delimiter).some((d) => existsSync(join(d, 'herdr')));
       // Its own scope: a kill of the lounge's service must not take the server and every room with it.
-      const [cmd, ...args] = [...((found && scopePrefix(`maitre-herdr-${herdrSession(env)}-${Date.now()}`, ['ManagedOOMPreference=avoid', 'OOMPolicy=continue'], env)) || []), 'herdr', ...argv];
+      const scope = found ? scopePrefix(`maitre-herdr-${herdrSession(env)}-${Date.now()}`, ['ManagedOOMPreference=avoid', 'OOMPolicy=continue'], env) : undefined;
+      if (found && scope === undefined && process.platform === 'linux' && env.XDG_RUNTIME_DIR && env.MAITRE_SCOPES !== '0') {
+        process.stderr.write('maitre: warning: systemd-run could not make a scope; the herdr server stays in the cgroup of what started it\n');
+      }
+      const [cmd, ...args] = [...(scope ?? []), 'herdr', ...argv];
       // The home directory: the caller's own may be a worktree that is removed while the server lives.
       const child = spawn(cmd!, args, { cwd: env.HOME || homedir(), detached: true, stdio: ['ignore', 'ignore', log], env: cleanEnv(env) });
       child.once('error', (e: NodeJS.ErrnoException) => reject(e.code === 'ENOENT' ? execFailed(['server'], argv, e) : new HerdrError('exec_failed', `herdr server: ${e.message}`, argv)));

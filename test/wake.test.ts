@@ -1203,7 +1203,10 @@ test('wake --all-dead: wakes only the rooms that died, tells each it was interru
       woken.push(room);
       return { resumed: true, lines: [`woke ${room}`], needsYou: false };
     },
-    deliver: async (room: string, text: string) => void told.push(`${room}: ${text.split(':').slice(0, 2).join(':')}`),
+    deliver: async (room: string, text: string) => {
+      told.push(`${room}: ${text.split(':').slice(0, 2).join(':')}`);
+      return { result: 'delivered' as const, busy: false };
+    },
   };
   assert.equal(await wakeAllDead(process.env, (l) => said.push(l), deps), true);
   assert.deepEqual(woken.sort(), ['failed', 'killed']);

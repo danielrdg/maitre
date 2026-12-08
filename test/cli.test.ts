@@ -766,6 +766,7 @@ test('maitre lounge --demo opens its window with a ticket too', async () => {
 });
 
 test('parseArgs parses room wake; HELP lists it; room run passes --resume through to claude', () => {
+  assert.deepEqual(parseArgs(['room', 'wake', '--all-dead']), { cmd: 'room-wake-dead' });
   assert.deepEqual(parseArgs(['room', 'wake', 'Nf Bug']), { cmd: 'room-wake', room: 'Nf Bug' });
   for (const argv of [['room', 'wake'], ['room', 'wake', 'x', 'y'], ['room', 'wake', '-x']]) assert.equal(parseArgs(argv).cmd, 'usage', argv.join(' '));
   assert.match(HELP, /^ {2}maitre room wake <room>$/m);

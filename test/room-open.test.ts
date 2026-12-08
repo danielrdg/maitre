@@ -1,5 +1,7 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
@@ -15,9 +17,11 @@ import { BRIEF_HEADER, DeliveryBusy, DraftInBox, StaleDelivery, describeDelivery
 import { modelFor } from '../src/router.js';
 import { reduce, type RoomState } from '../src/room-state.js';
 import { readRoom, tallyOf, writeRoom, type RoomRecord } from '../src/rooms.js';
-import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+import { basePath, herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 import { procReader } from '../src/outside.js';
 import { writeEntry } from './outside-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const sendToRoom = async (...args: Parameters<typeof deliverToRoom>) => (await deliverToRoom(...args)).result;
 
@@ -35,7 +39,7 @@ beforeEach(() => {
   sb = herdrSandbox();
   // A close by hand may ask `gh` about a PR and `claude` for the minutes: never the machine's own.
   for (const [name, script] of [['claude', 'fake-claude-router.mjs'], ['gh', 'fake-gh.mjs']]) {
-    writeFileSync(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${join(ROOT, 'test', 'fixtures', script)}" "$@"\n`, { mode: 0o755 });
+    writeExe(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${join(ROOT, 'test', 'fixtures', script)}" "$@"\n`);
   }
   Object.assign(process.env, { FAKE_CLAUDE_EXIT: '1', FAKE_CLAUDE_LOG: join(sb.dir, 'claude.log'), FAKE_GH_LOG: join(sb.dir, 'gh.log') });
 });
@@ -96,7 +100,7 @@ test('openRoom: a code room gets a worktree, a herdr tab running only quoted maÃ
 
   const briefPath = join(roomDir('nf-bug'), 'brief.md');
   assert.equal(readFileSync(briefPath, 'utf8'), `${BRIEF_HEADER}\n\n${HOSTILE}`);
-  assert.equal(statSync(briefPath).mode & 0o777, 0o600);
+  assert.equal(statSync(briefPath).mode & 0o777, mode(0o600));
 
   const run = herdrCalls('pane', 'run');
   assert.equal(run.length, 1);
@@ -115,11 +119,10 @@ test('the pane command, run by a shell, hands claude the brief verbatim as its l
   const cmd = herdrCalls('pane', 'run')[0][3];
   const fake = join(sb.dir, 'fake-claude');
   mkdirSync(fake);
-  writeFileSync(join(fake, 'claude'), `#!${process.execPath}\nrequire('fs').writeFileSync(process.env.FAKE_OUT, JSON.stringify(process.argv.slice(2)));\n`);
-  chmodSync(join(fake, 'claude'), 0o755);
+  writeExe(join(fake, 'claude'), `#!${process.execPath}\nrequire('fs').writeFileSync(process.env.FAKE_OUT, JSON.stringify(process.argv.slice(2)));\n`);
   const out = join(sb.dir, 'argv.json');
   execFileSync('/bin/sh', ['-c', cmd], {
-    env: { PATH: [fake, dirname(process.execPath), '/usr/bin', '/bin'].join(delimiter), MAITRE_HOME: sb.home, MAITRE_ROOM: 'x', FAKE_OUT: out, HOME: sb.dir },
+    env: { PATH: [fake, ...basePath()].join(delimiter), MAITRE_HOME: sb.home, MAITRE_ROOM: 'x', FAKE_OUT: out, HOME: sb.dir },
     stdio: 'ignore',
   });
   const argv = JSON.parse(readFileSync(out, 'utf8')) as string[];
@@ -1235,7 +1238,7 @@ test("room close closes the record's own tab under another label: a bare shell i
   }
 });
 
-test('openRoom records the Claude session above it, never for the doorman, and nothing without one', async () => {
+test('openRoom records the Claude session above it, never for the doorman, and nothing without one', { skip: process.platform !== 'linux' && 'reads the opener from /proc (src/outside.ts)' }, async () => {
   assert.equal((await openScratch('none')).openedBy, undefined);
   writeEntry(process.env.MAITRE_CLAUDE_SESSIONS_DIR!, { pid: process.pid, procStart: procReader().read(process.pid)!.start, sessionId: 'sess-opener', cwd: '/p' });
   await openScratch('mine');

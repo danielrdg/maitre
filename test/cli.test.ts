@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { testOn, mode, STOPPED } from './win32.js';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -16,7 +16,12 @@ import { fakeBin, type FakeBin } from './fake-bin.js';
 import { herdrSandbox } from './herdr-sandbox.js';
 import { CLAUDE_EXE, writeEntry } from './outside-fixtures.js';
 
+const test = testOn(import.meta.url);
+
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
+
+// Linux's display check and its browser and notifier names; macOS and Windows are covered in open-app.test.
+const NO_DISPLAY = process.platform !== 'linux' && 'needs a Linux display, google-chrome and notify-send';
 
 test('parseArgs parses lounge flags', () => {
   assert.deepEqual(parseArgs(['lounge', '--demo', '--port', '9000', '--no-open', '--lang', 'pt-BR']), {
@@ -119,7 +124,7 @@ test('maitre lounge with every fallback port busy prints one line and exits 1', 
   }
 });
 
-test('maitre lounge that cannot open its window says which URL to open by hand, shell-quoted', async () => {
+test('maitre lounge that cannot open its window says which URL to open by hand, shell-quoted', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const live = run(home, ['lounge', '--port', '0', '--lang', 'pt-BR'], { ...env, DISPLAY: undefined });
@@ -319,8 +324,8 @@ test('maitre status appends a MaitreStatus line to the room', () => {
     assert.equal(l.text, 'CI');
     assert.deepEqual(l.options, []);
     assert.ok(Number.isFinite(l.ts));
-    assert.equal(statSync(file).mode & 0o777, 0o600);
-    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.equal(statSync(file).mode & 0o777, mode(0o600));
+    assert.equal(statSync(dir).mode & 0o777, mode(0o700));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -424,6 +429,8 @@ function run(home: string, args: string[], extra: NodeJS.ProcessEnv = {}): Runni
       };
       waiters.push(check);
       check();
+      // A lounge never exits by itself: a line it will not print must fail the test, not hang the run.
+      setTimeout(() => rej(new Error(`no ${re} in 60 s: ${out}`)), 60_000).unref();
       void exited.then(() => rej(new Error(`exited before ${re}: ${out}`)));
     });
   return { child, out: () => out, line, exited };
@@ -442,7 +449,7 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
     const info = readInfo(home);
     assert.deepEqual(info, { port, token: info.token, pid: first.child.pid });
     assert.match(info.token, /^[0-9a-f]{64}$/);
-    assert.equal(statSync(loungeFile({ MAITRE_HOME: home })).mode & 0o777, 0o600);
+    assert.equal(statSync(loungeFile({ MAITRE_HOME: home })).mode & 0o777, mode(0o600));
     assert.doesNotMatch(first.out(), /key=/);
     assert.ok(!first.out().includes(info.token), 'the token is never printed');
 
@@ -460,12 +467,13 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
     await demo.line(/maitre lounge: \S+demo=1/);
     assert.deepEqual(readInfo(home), info);
     demo.child.kill('SIGTERM');
-    assert.equal(await demo.exited, 0);
+    assert.equal(await demo.exited, STOPPED);
     assert.deepEqual(readInfo(home), info);
 
     first.child.kill('SIGTERM');
-    assert.equal(await first.exited, 0);
-    assert.deepEqual(readInfo(home), { ...info, pid: 0 });
+    assert.equal(await first.exited, STOPPED);
+    // Only a signal lets it release the file; Windows just ends the process.
+    if (process.platform !== 'win32') assert.deepEqual(readInfo(home), { ...info, pid: 0 });
     const again = run(home, ['serve', '--port', String(port)]);
     try {
       const m2 = await again.line(/maitre serve: \S+:(\d+)\S*\n/);
@@ -474,7 +482,7 @@ test('maitre serve owns lounge.json, prints no key, a second lounge refuses to s
       assert.equal(reuse.status, 200);
     } finally {
       again.child.kill('SIGTERM');
-      assert.equal(await again.exited, 0);
+      assert.equal(await again.exited, STOPPED);
     }
   } finally {
     first.child.kill('SIGTERM');
@@ -491,7 +499,8 @@ test('a serve that loses the claim to a lounge started alongside it reports that
   writeFileSync(preload, `const net = require('net');\nconst listen = net.Server.prototype.listen;\nnet.Server.prototype.listen = function (...a) {\n  require('fs').writeFileSync(${JSON.stringify(loungeFile({ MAITRE_HOME: home }))}, ${JSON.stringify(JSON.stringify(winner))});\n  return listen.apply(this, a);\n};\n`);
   const s = run(home, ['serve', '--port', '0'], { NODE_OPTIONS: `--require ${preload}` });
   try {
-    const deadline = setTimeout(() => s.child.kill('SIGKILL'), 10_000);
+    // Windows reads process start times through PowerShell, which is slow to start on a busy runner.
+    const deadline = setTimeout(() => s.child.kill('SIGKILL'), process.platform === 'win32' ? 60_000 : 10_000);
     assert.equal(await s.exited, 0);
     clearTimeout(deadline);
     assert.equal(s.out(), 'maitre: a lounge is already running on port 8737\n');
@@ -510,7 +519,7 @@ test('maitre serve still closes and exits 0 when lounge.json cannot be released'
     // A directory where the atomic write puts its temp file: the write throws, even for root.
     mkdirSync(`${loungeFile({ MAITRE_HOME: home })}.${s.child.pid}.tmp`);
     s.child.kill('SIGTERM');
-    assert.equal(await s.exited, 0);
+    assert.equal(await s.exited, STOPPED);
     assert.match(s.out(), /maitre: could not release lounge\.json/);
   } finally {
     s.child.kill('SIGKILL');
@@ -526,7 +535,7 @@ test('maitre serve releases lounge.json on SIGHUP', async () => {
     const info = readInfo(home);
     assert.equal(info.pid, s.child.pid);
     s.child.kill('SIGHUP');
-    assert.equal(await s.exited, 0);
+    assert.equal(await s.exited, STOPPED);
     assert.deepEqual(readInfo(home), { ...info, pid: 0 });
   } finally {
     s.child.kill('SIGTERM');
@@ -557,11 +566,11 @@ test('maitre serve takes over after a crashed owner, on another port with a new 
     const api = await fetch(`http://127.0.0.1:${info.port}/api/state`, { headers: { 'x-maitre-token': info.token } });
     assert.equal(api.status, 200);
     assert.deepEqual(await liveLounge({ MAITRE_HOME: home }), info);
-    assert.equal(statSync(loungeFile({ MAITRE_HOME: home })).mode & 0o777, 0o600);
+    assert.equal(statSync(loungeFile({ MAITRE_HOME: home })).mode & 0o777, mode(0o600));
     assert.doesNotMatch(s.out(), /key=/);
   } finally {
     s.child.kill('SIGTERM');
-    assert.equal(await s.exited, 0);
+    assert.equal(await s.exited, STOPPED);
     rmSync(home, { recursive: true, force: true });
   }
 });
@@ -574,7 +583,7 @@ test('maitre lounge --demo never touches lounge.json', async () => {
     assert.equal(existsSync(loungeFile({ MAITRE_HOME: home })), false);
   } finally {
     s.child.kill('SIGTERM');
-    assert.equal(await s.exited, 0);
+    assert.equal(await s.exited, STOPPED);
     assert.equal(existsSync(loungeFile({ MAITRE_HOME: home })), false);
     rmSync(home, { recursive: true, force: true });
   }
@@ -644,7 +653,7 @@ async function assertTicketWorks(url: URL): Promise<void> {
   assert.match(res.headers.get('set-cookie') ?? '', /HttpOnly; SameSite=Strict/);
 }
 
-test('maitre open and maitre prompt open app windows with a ticket, never the token', async () => {
+test('maitre open and maitre prompt open app windows with a ticket, never the token', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const serve = run(home, ['serve', '--port', '0']);
@@ -682,7 +691,7 @@ test('maitre open and maitre prompt open app windows with a ticket, never the to
   }
 });
 
-test('maitre open without a display prints a one-time URL and exits 1', async () => {
+test('maitre open without a display prints a one-time URL and exits 1', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const serve = run(home, ['serve', '--port', '0']);
@@ -705,7 +714,7 @@ test('maitre open without a display prints a one-time URL and exits 1', async ()
   }
 });
 
-test('maitre prompt that cannot start the lounge says so, also as a desktop notification', async () => {
+test('maitre prompt that cannot start the lounge says so, also as a desktop notification', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   try {
@@ -723,7 +732,7 @@ test('maitre prompt that cannot start the lounge says so, also as a desktop noti
   }
 });
 
-test('maitre lounge opens its own window with a ticket and still prints its key URL', async () => {
+test('maitre lounge opens its own window with a ticket and still prints its key URL', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const live = run(home, ['lounge', '--port', '0', '--lang', 'pt-BR'], env);
@@ -745,7 +754,7 @@ test('maitre lounge opens its own window with a ticket and still prints its key 
   }
 });
 
-test('maitre lounge --demo opens its window with a ticket too', async () => {
+test('maitre lounge --demo opens its window with a ticket too', { skip: NO_DISPLAY }, async () => {
   const home = mkdtempSync(join(tmpdir(), 'maitre-doors-'));
   const { fb, env } = doors(home);
   const demo = run(home, ['lounge', '--demo', '--port', '0'], env);
@@ -870,7 +879,7 @@ test('maitre serve shows every Claude Code session: the registry scan at once an
     await until(async () => (await state(port, token)).find((r) => r.room === `@${LATER}`)?.state === 'blocked', 20_000);
 
     first.child.kill('SIGTERM');
-    assert.equal(await first.exited, 0);
+    assert.equal(await first.exited, STOPPED);
     writeEntry(registry, { pid: 4242, procStart: '555', sessionId: SESSION, cwd: '/w/api', status: 'idle' });
     second = run(home, ['serve', '--port', '0'], extra);
     const port2 = Number((await second.line(/maitre serve: \S+:(\d+)\S*\n/))[1]);

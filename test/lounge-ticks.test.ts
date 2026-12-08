@@ -1,5 +1,7 @@
 import { after, test, beforeEach, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
+import { STOPPED } from './win32.js';
+import { writeExe } from './fake-exe.js';
 import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -34,8 +36,7 @@ let ticks: Ticks | undefined;
 beforeEach(() => {
   sb = herdrSandbox();
   for (const [name, script] of [['claude', FAKE_CLAUDE], ['gh', FAKE_GH]]) {
-    writeFileSync(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-    chmodSync(join(sb.bin, name), 0o755);
+    writeExe(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
   }
   const userHome = join(sb.dir, 'user');
   mkdirSync(userHome);
@@ -498,9 +499,10 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) test(`maitre serve runs the
     assert.ok(names.includes('c'));
   } finally {
     child.kill(signal);
-    assert.equal(await exited, 0);
+    assert.equal(await exited, STOPPED);
   }
-  assert.equal(JSON.parse(readFileSync(loungeFile(sb.env), 'utf8')).pid, 0, 'lounge.json released');
+  // Only a signal lets serve release the file; Windows just ends the process.
+  if (process.platform !== 'win32') assert.equal(JSON.parse(readFileSync(loungeFile(sb.env), 'utf8')).pid, 0, 'lounge.json released');
   const stray = readdirSync(sb.home, { recursive: true, encoding: 'utf8' }).filter((f) => /(\.tmp|\.lock|(^|\/)closing)$/.test(f));
   assert.deepEqual(stray, []);
 });

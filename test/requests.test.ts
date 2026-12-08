@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { spawn, spawnSync } from 'node:child_process';
 import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -22,9 +23,9 @@ test('20 concurrent storeRequest calls get 20 distinct ids and 0600 files', asyn
     assert.equal(readdirSync(dir).length, 20);
     for (const id of ids) {
       assert.match(id, /^[0-9]+$/);
-      assert.equal(statSync(join(dir, `${id}.md`)).mode & 0o777, 0o600);
+      assert.equal(statSync(join(dir, `${id}.md`)).mode & 0o777, mode(0o600));
     }
-    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.equal(statSync(dir).mode & 0o777, mode(0o700));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -54,7 +55,7 @@ test('storeRequest still stores when the first 60 ids are taken behind its back'
     assert.equal(id, '61');
     assert.equal(scan.mock.callCount(), 1);
     assert.equal(readFileSync(join(dir, '61.md'), 'utf8'), 'mine');
-    assert.equal(statSync(join(dir, '61.md')).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dir, '61.md')).mode & 0o777, mode(0o600));
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();

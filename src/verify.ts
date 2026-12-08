@@ -5,6 +5,7 @@ import { loadConfig, writeJsonAtomic } from './config.js';
 import { processStart } from './closing.js';
 import { cleanEnv } from './env.js';
 import { maitreHome, roomDir } from './paths.js';
+import { SYS, descendants, parseTable, procInfo, psEnv, tableCommand, type Sys } from './platform.js';
 import { readIndex, type Project } from './projects.js';
 import { BRIEF_HEADER } from './room-open.js';
 import { listRooms } from './rooms.js';
@@ -266,7 +267,7 @@ interface Ran {
   stderr: string;
 }
 
-function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal }): Promise<Ran> {
+function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.ProcessEnv; timeout?: number; signal?: AbortSignal; shell?: boolean; onSpawn?: (pid: number) => void }): Promise<Ran> {
   return new Promise((done) => {
     const child = execFile(cmd, args, { ...opts, killSignal: 'SIGKILL', maxBuffer: 16 * 1024 * 1024, encoding: 'utf8' }, (err, stdout, stderr) => {
       if (err === null) return done({ stdout, stderr, code: 0, killed: false });
@@ -274,7 +275,29 @@ function run(cmd: string, args: string[], opts: { cwd: string; env: NodeJS.Proce
       done({ stdout, stderr, code: e.code ?? null, killed: e.killed === true });
     });
     child.stdin?.end();
+    if (child.pid !== undefined) opts.onSpawn?.(child.pid);
   });
+}
+
+// win32 shows no other process's environment: the marker is the verifier's process tree. It is sampled
+// while `claude` runs, since a leftover whose parent has exited is only reachable through that parent's id.
+// shortcut: a process whose parent starts and exits between two samples is missed; a Job Object would hold all.
+const SAMPLE_MS = 3_000;
+
+function watchTree(tree: Map<number, string>): { onSpawn: (pid: number) => void; stop: () => void } {
+  let timer: NodeJS.Timeout | undefined;
+  return {
+    onSpawn: (pid) => {
+      // As a FILETIME: nothing the verifier starts is older than this.
+      tree.set(pid, String(BigInt(Date.now() - 1000) * 10_000n + 116_444_736_000_000_000n));
+      timer = setInterval(() => {
+        execFile(...tableCommand('win32'), { env: psEnv(), encoding: 'utf8', timeout: 10_000 }, (err, stdout) => {
+          if (err === null) descendants(parseTable('win32', stdout), tree);
+        });
+      }, SAMPLE_MS);
+    },
+    stop: () => clearInterval(timer),
+  };
 }
 
 const firstLine = (s: string) => oneLine(s.split('\n')[0] ?? '', 200);
@@ -361,6 +384,11 @@ export class VerifyCancelled extends Error {
 export class VerifyLive extends Error {}
 
 const CLEANUP_MS = 5 * 60_000;
+
+// The project's cleanup command with the run folder as its last argument: sh, or cmd.exe on Windows.
+export function cleanupCall(cmd: string, runDir: string, platform: NodeJS.Platform = process.platform): { file: string; args: string[]; shell: boolean } {
+  return platform === 'win32' ? { file: `${cmd} "${runDir}"`, args: [], shell: true } : { file: '/bin/sh', args: ['-c', `${cmd} "$1"`, 'sh', runDir], shell: false };
+}
 
 // A run folder whose pid file names a process still running (the same one: its start time matches).
 export function liveRun(pidFile: string): number | undefined {
@@ -457,14 +485,15 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   const runDir = runDirOf(home, project.name, pr.number, sha);
   const pidFile = join(runDir, '.pid');
   // MAITRE_ROUTER keeps this headless run out of the lounge and the plugin's hooks, as for the router.
-  // MAITRE_VERIFY_RUN marks every process the run starts, and MAITRE_HOME keeps maitre itself, run by
+  // MAITRE_VERIFY_RUN marks every process the run starts (win32 reads the process tree instead), and MAITRE_HOME keeps maitre itself, run by
   // the verifier, off the owner's home; both come after pass.env, so a project cannot unset them.
   const verifierEnv: NodeJS.ProcessEnv = { ...cleanEnv(env), ...extraEnv, MAITRE_ROUTER: '1', MAITRE_VERIFY_RUN: runDir, MAITRE_HOME: join(runDir, 'home') };
   const warnings: string[] = [];
   // The project's cleanup (its stack down, say), in the worktree with the run folder; told, never fatal.
   const cleanup = async (): Promise<void> => {
     if (cleanupCmd === undefined || !existsSync(worktree)) return;
-    const r = await run0('/bin/sh', ['-c', `${cleanupCmd} "$1"`, 'sh', runDir], { cwd: worktree, env: verifierEnv, timeout: CLEANUP_MS });
+    const call = cleanupCall(cleanupCmd, runDir);
+    const r = await run0(call.file, call.args, { cwd: worktree, env: verifierEnv, timeout: CLEANUP_MS, shell: call.shell });
     if (r.code !== 0) warnings.push(`the cleanup command failed (${r.killed ? 'timed out' : `exit ${String(r.code)}`})${firstLine(r.stderr) === '' ? '' : `: ${firstLine(r.stderr)}`}`);
   };
   if (liveRun(pidFile) !== undefined) throw new VerifyLive(`a run is live for ${prUrl} at ${sha7}`);
@@ -483,6 +512,8 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   writeJsonAtomic(pidFile, { pid: process.pid, ...(start !== undefined ? { start } : {}) });
   mkdirSync(dirname(worktree), { recursive: true, mode: 0o700 });
 
+  const tree = new Map<number, string>();
+  const watch = process.platform === 'win32' ? watchTree(tree) : undefined;
   let saved: Verdict | undefined;
   let kept = false;
   try {
@@ -508,7 +539,7 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
       ...(doneCheck !== undefined ? { doneCheck } : {}),
     });
 
-    const ran = await exec('claude', verifyArgs(prompt, { runDir }), { cwd: worktree, env: verifierEnv, timeout: minutes * 60_000 });
+    const ran = await exec('claude', verifyArgs(prompt, { runDir }), { cwd: worktree, env: verifierEnv, timeout: minutes * 60_000, ...(watch !== undefined ? { onSpawn: watch.onSpawn } : {}) });
     if (ran.code === 'ENOENT') throw new Error('`claude` was not found on PATH; install Claude Code first');
     const why = ran.code === 0 ? '' : claudeError(ran.stdout) || firstLine(ran.stderr);
     let verdict =
@@ -542,8 +573,9 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
     kept = saved.verdict === 'BLOCKED';
     return kept ? { verdict: saved, evidenceDir, worktree, warnings } : { verdict: saved, evidenceDir, warnings };
   } finally {
+    watch?.stop();
     await cleanup().catch((err: Error) => void warnings.push(`the cleanup command failed: ${err.message}`));
-    const left = await stopMarked(runDir).catch(() => []);
+    const left = await stopMarked(runDir, { tree }).catch(() => []);
     if (left.length > 0) warnings.push(`stopped ${left.length} process(es) the run left behind`);
     rmSync(pidFile, { force: true });
     // Only once the evidence is copied, or on a cancel: after BLOCKED or an error it is where to look.
@@ -566,10 +598,15 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
 }
 
 // This process and its ancestors: never stopped, whatever their environment says.
-function ancestors(): Set<number> {
+function ancestors(sys: Sys, table: () => Map<number, number>): Set<number> {
   const out = new Set<number>();
+  const parents = sys.platform === 'darwin' || sys.platform === 'win32' ? table() : undefined;
   for (let pid = process.pid; pid > 1 && !out.has(pid); ) {
     out.add(pid);
+    if (parents !== undefined) {
+      pid = parents.get(pid) ?? 0;
+      continue;
+    }
     try {
       pid = Number(/^\d+ \(.*\) \S+ (\d+)/s.exec(readFileSync(`/proc/${pid}/stat`, 'latin1'))?.[1] ?? 0);
     } catch {
@@ -580,7 +617,15 @@ function ancestors(): Set<number> {
 }
 
 // A zombie has exited; it only waits for its parent to read its status.
-function alive(pid: number): boolean {
+function alive(pid: number, sys: Sys): boolean {
+  if (sys.platform === 'win32') {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  }
+  if (sys.platform === 'darwin') return procInfo(pid, sys)?.zombie === false;
   try {
     return !/^\d+ \(.*\) Z/s.test(readFileSync(`/proc/${pid}/stat`, 'latin1'));
   } catch {
@@ -588,20 +633,30 @@ function alive(pid: number): boolean {
   }
 }
 
-// Stops what a run left behind: each process whose environment has MAITRE_VERIFY_RUN=<runDir>
-// exactly, TERM then KILL. Returns the pids it signalled.
-export async function stopMarked(runDir: string): Promise<number[]> {
+// The processes that carry this run's mark: on Linux and darwin MAITRE_VERIFY_RUN=<runDir> exactly in their
+// environment (darwin: `ps -E`, which hides it for Apple's own binaries), on win32 the sampled process tree.
+function marked(runDir: string, sys: Sys, tree: Map<number, string>): number[] {
   const needle = `MAITRE_VERIFY_RUN=${runDir}`;
-  const skip = ancestors();
+  if (sys.platform === 'win32') return descendants(parseTable('win32', sys.output(...tableCommand('win32'))), tree);
+  if (sys.platform === 'darwin') {
+    return sys.output('/bin/ps', ['-ax', '-ww', '-E', '-o', 'pid=,command=']).split('\n').flatMap((line) => (`${line} `.includes(` ${needle} `) ? [parseInt(line, 10)] : []));
+  }
   const pids: number[] = [];
   for (const d of readdirSync('/proc')) {
-    if (!/^\d+$/.test(d) || skip.has(Number(d))) continue;
+    if (!/^\d+$/.test(d)) continue;
     try {
       if (readFileSync(`/proc/${d}/environ`, 'latin1').split('\0').includes(needle)) pids.push(Number(d));
     } catch {
       // gone, or another user's
     }
   }
+  return pids;
+}
+
+// Stops what a run left behind, TERM then KILL. Returns the pids it signalled.
+export async function stopMarked(runDir: string, { sys = SYS, tree = new Map<number, string>() }: { sys?: Sys; tree?: Map<number, string> } = {}): Promise<number[]> {
+  const skip = ancestors(sys, () => new Map(parseTable(sys.platform, sys.output(...tableCommand(sys.platform))).map((p) => [p.pid, p.ppid])));
+  const pids = marked(runDir, sys, tree).filter((p) => !skip.has(p));
   const signal = (sig: NodeJS.Signals) => {
     for (const p of pids) {
       try {
@@ -613,7 +668,7 @@ export async function stopMarked(runDir: string): Promise<number[]> {
   };
   if (pids.length === 0) return pids;
   signal('SIGTERM');
-  for (let i = 0; i < 30 && pids.some(alive); i++) await new Promise((r) => setTimeout(r, 100));
+  for (let i = 0; i < 30 && pids.some((p) => alive(p, sys)); i++) await new Promise((r) => setTimeout(r, 100));
   signal('SIGKILL');
   return pids;
 }

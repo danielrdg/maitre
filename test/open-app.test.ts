@@ -1,5 +1,8 @@
-import { after, test } from 'node:test';
+import './as-linux.js';
+import { after } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { createHmac } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -11,6 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { loungeFile, readLoungeInfo, type LoungeInfo } from '../src/lounge-file.js';
 import { ensureLounge, hasDisplay, noWindowReason, notifyDesktop, openWindow, screenSize, ticketUrl, uiLang } from '../src/open-app.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
+
+const test = testOn(import.meta.url);
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 const TOKEN = 'ab'.repeat(32);
@@ -37,7 +42,12 @@ function sandbox(): { fb: FakeBin; home: string; env: NodeJS.ProcessEnv } {
   const home = mkdtempSync(join(tmpdir(), 'maitre-open-'));
   cleanups.push(() => {
     fb.cleanup();
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch (err) {
+      // Windows keeps the folder of a process still running; the temp folder goes with the runner.
+      if (process.platform !== 'win32') throw err;
+    }
   });
   return { fb, home, env: { PATH: fb.bin, DISPLAY: ':99', MAITRE_HOME: home, HOME: home, XDG_CONFIG_HOME: join(home, 'config'), MAITRE_TOOL_TIMEOUT_MS: '30000' } };
 }
@@ -49,6 +59,21 @@ const chromeArgs = (home: string, url: string) => [
   '--no-default-browser-check',
   `--app=${url}`,
 ];
+
+// First in the file: each warning prints once per process, and on Windows the tests below print it too.
+test('notifyDesktop on Windows, or macOS without osascript, only notes it once', (t) => {
+  const { fb, env } = sandbox();
+  fb.add('notify-send');
+  const lines: string[] = [];
+  t.mock.method(console, 'error', (l: string) => void lines.push(l));
+  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'win32');
+  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'darwin');
+  assert.deepEqual(lines, [
+    'maitre: warning: no desktop notifications on Windows; watch the lounge (maitre open) for rooms that need you',
+    'maitre: warning: osascript did not show a notification; watch the lounge (maitre open) for rooms that need you',
+  ]);
+  assert.deepEqual(fb.calls('notify-send'), []);
+});
 
 test('openWindow is false without a display and starts nothing', async () => {
   const { fb, env } = sandbox();
@@ -254,7 +279,7 @@ test('ensureLounge without a unit starts serve detached over a stale file from a
     assert.deepEqual(readLoungeInfo(env), info);
     const ping = (await (await fetch(`http://127.0.0.1:${info.port}/api/ping`)).json()) as { pid: number };
     assert.equal(ping.pid, info.pid);
-    assert.equal(statSync(join(home, 'serve.log')).mode & 0o777, 0o600);
+    assert.equal(statSync(join(home, 'serve.log')).mode & 0o777, mode(0o600));
     assert.match(readFileSync(join(home, 'serve.log'), 'utf8'), /maitre serve: http:\/\/127\.0\.0\.1:\d+\/\n/);
     assert.deepEqual(fb.calls('systemctl'), [], 'no unit, no systemctl');
   } finally {
@@ -299,7 +324,7 @@ test('ensureLounge counts a hung systemctl against the same deadline as the poll
   const unitDir = join(home, 'config', 'systemd', 'user');
   mkdirSync(unitDir, { recursive: true });
   writeFileSync(join(unitDir, 'maitre.service'), '# Managed by maitre setup\n');
-  writeFileSync(join(fb.bin, 'systemctl'), `#!${process.execPath}\nsetTimeout(() => {}, 8000);\n`, { mode: 0o755 });
+  writeExe(join(fb.bin, 'systemctl'), `#!${process.execPath}\nsetTimeout(() => {}, 8000);\n`);
   const t0 = Date.now();
   await assert.rejects(ensureLounge(env, { timeoutMs: 300, pollMs: 20 }), /the lounge did not start/);
   assert.ok(Date.now() - t0 < 3000, `took ${Date.now() - t0} ms`);
@@ -353,7 +378,7 @@ test('uiLang follows the config, else the locale, else English', () => {
     writeFileSync(join(home, 'config.json'), JSON.stringify({ roots: [], projects: {}, lang: 'fr' }));
     assert.equal(uiLang(env), 'pt-BR');
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 
@@ -370,7 +395,7 @@ test('ticketUrl adds the language only when it is not English', async () => {
 test("notifyDesktop runs notify-send without the Claude Code session's markers, keeping the desktop's variables", () => {
   const { fb, home, env } = sandbox();
   const out = join(home, 'notify-env.json');
-  writeFileSync(join(fb.bin, 'notify-send'), `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n`, { mode: 0o755 });
+  writeExe(join(fb.bin, 'notify-send'), `#!${process.execPath}\nrequire('fs').writeFileSync(${JSON.stringify(out)}, JSON.stringify({ argv: process.argv.slice(2), env: process.env }));\n`);
   notifyDesktop('room a needs you', { ...env, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 'abc', CLAUDE_CODE_USE_VERTEX: '1', DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/bus' });
   const seen = JSON.parse(readFileSync(out, 'utf8')) as { argv: string[]; env: Record<string, string> };
   assert.deepEqual(seen.argv, ['maître', 'room a needs you']);
@@ -474,19 +499,5 @@ test('notifyDesktop on macOS runs osascript with the text escaped', async () => 
   fb.add('notify-send');
   notifyDesktop('say "hi" \\ bye\nnow', env, 'darwin');
   assert.deepEqual(await fb.waitCalls('osascript'), [['-e', 'display notification "say \\"hi\\" \\\\ bye now" with title "maître"']]);
-  assert.deepEqual(fb.calls('notify-send'), []);
-});
-
-test('notifyDesktop on Windows, or macOS without osascript, only notes it once', (t) => {
-  const { fb, env } = sandbox();
-  fb.add('notify-send');
-  const lines: string[] = [];
-  t.mock.method(console, 'error', (l: string) => void lines.push(l));
-  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'win32');
-  for (let i = 0; i < 2; i++) notifyDesktop('room a needs you', env, 'darwin');
-  assert.deepEqual(lines, [
-    'maitre: warning: no desktop notifications on Windows; watch the lounge (maitre open) for rooms that need you',
-    'maitre: warning: osascript did not show a notification; watch the lounge (maitre open) for rooms that need you',
-  ]);
   assert.deepEqual(fb.calls('notify-send'), []);
 });

@@ -1,5 +1,8 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import './as-linux.js';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -38,6 +41,8 @@ import { ROUTER_TIMEOUT_MS } from '../src/router.js';
 import { WORST_WAKE_MS } from '../src/wake.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
+const test = testOn(import.meta.url);
+
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const FAKE_CLAUDE = join(ROOT, 'test', 'fixtures', 'fake-claude-router.mjs');
 const FAKE_GH = join(ROOT, 'test', 'fixtures', 'fake-gh.mjs');
@@ -56,10 +61,9 @@ let live: LiveRooms;
 beforeEach(() => {
   sb = herdrSandbox();
   claudeLog = join(sb.dir, 'claude.log');
-  writeFileSync(join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
-  chmodSync(join(sb.bin, 'claude'), 0o755);
+  writeExe(join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
   // A close by hand may ask `gh` about a PR: never the machine's own.
-  writeFileSync(join(sb.bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`, { mode: 0o755 });
+  writeExe(join(sb.bin, 'gh'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_GH}" "$@"\n`);
   Object.assign(process.env, { FAKE_CLAUDE_LOG: claudeLog, FAKE_CLAUDE_EXIT: '0', FAKE_CLAUDE_SLEEP_MS: '0', FAKE_GH_LOG: join(sb.dir, 'gh.log') });
 });
 
@@ -98,8 +102,7 @@ function fakeBin(dir: string, name: string): string {
   mkdirSync(dir, { recursive: true });
   const log = join(dir, `${name}.log`);
   const v = `FAKE_${name.toUpperCase().replace(/-/g, '_')}_OUT`;
-  writeFileSync(join(dir, name), `#!/bin/sh\necho "$@" >> '${log}'\nprintf '%s' "$${v}"\n`);
-  chmodSync(join(dir, name), 0o755);
+  writeExe(join(dir, name), `#!/bin/sh\necho "$@" >> '${log}'\nprintf '%s' "$${v}"\n`);
   return log;
 }
 
@@ -816,7 +819,7 @@ test('displayEnv keeps an env that has a display and asks the user manager only 
 test('displayEnv defaults XDG_RUNTIME_DIR so systemctl --user can reach the user manager', async () => {
   const dir = join(sb.dir, 'xdg');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'systemctl'), `#!${process.execPath}\nconsole.log('DISPLAY=' + process.env.XDG_RUNTIME_DIR);\n`, { mode: 0o755 });
+  writeExe(join(dir, 'systemctl'), `#!${process.execPath}\nconsole.log('DISPLAY=' + process.env.XDG_RUNTIME_DIR);\n`);
   assert.equal((await displayEnv({ PATH: dir }))?.DISPLAY, `/run/user/${process.getuid!()}`);
   assert.equal((await displayEnv({ PATH: dir, XDG_RUNTIME_DIR: '/tmp/own' }))?.DISPLAY, '/tmp/own');
 });
@@ -824,7 +827,7 @@ test('displayEnv defaults XDG_RUNTIME_DIR so systemctl --user can reach the user
 test('displayEnv asks no user manager on macOS or Windows', async () => {
   const dir = join(sb.dir, 'other-os');
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'systemctl'), `#!${process.execPath}\nconsole.log('DISPLAY=:1');\n`, { mode: 0o755 });
+  writeExe(join(dir, 'systemctl'), `#!${process.execPath}\nconsole.log('DISPLAY=:1');\n`);
   for (const platform of ['darwin', 'win32'] as const) assert.equal(await displayEnv({ PATH: dir }, platform), undefined);
   assert.equal((await displayEnv({ PATH: dir }, 'linux'))?.DISPLAY, ':1');
 });

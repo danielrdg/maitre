@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { SYS, type Sys } from './platform.js';
 
 export const HOOK_EVENTS = [
   'SessionStart',
@@ -32,8 +33,12 @@ export function countsAsActivity(line: Pick<HookLine, 'event'>): boolean {
   return line.event !== 'Notification' && line.event !== UNSEEN_EVENT && line.event !== ANSWERED_EVENT && line.event !== START_EVENT;
 }
 
-// Empty where there is no /proc: boot ids are then not compared.
-export function bootId(): string {
+// Empty where it cannot be read (win32 has none): boot ids are then not compared.
+export function bootId(sys: Sys = SYS): string {
+  if (sys.platform === 'win32') return '';
+  // shortcut: macOS moves kern.boottime when the clock is stepped, and a run from before reads as another
+  // boot's; use kern.bootsessionuuid if that is ever seen.
+  if (sys.platform === 'darwin') return /\bsec = (\d+)/.exec(sys.output('/usr/sbin/sysctl', ['-n', 'kern.boottime']))?.[1] ?? '';
   try {
     return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
   } catch {

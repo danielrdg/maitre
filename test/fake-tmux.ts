@@ -1,4 +1,5 @@
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { writeExe } from './fake-exe.js';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,8 +32,7 @@ export function fakeTmux(): FakeTmux {
   const dir = mkdtempSync(join(tmpdir(), 'maitre-tmux-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'tmux'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "${dir}" "$@"\n`);
-  chmodSync(join(bin, 'tmux'), 0o755);
+  writeExe(join(bin, 'tmux'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "${dir}" "$@"\n`);
   const log = join(dir, 'tmux.log');
   const calls = (): { argv: string[]; stdin: string | null }[] =>
     existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => JSON.parse(l) as { argv: string[]; stdin: string | null }) : [];

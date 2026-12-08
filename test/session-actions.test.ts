@@ -1,5 +1,7 @@
-import { after, test } from 'node:test';
+import { after } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:net';
@@ -15,6 +17,8 @@ import {
 import { fakeBin } from './fake-bin.js';
 import { box, fakeTmux, suggestionBox, type FakeTmux } from './fake-tmux.js';
 import { herdrSandbox } from './herdr-sandbox.js';
+
+const test = testOn(import.meta.url);
 
 const UID = process.getuid?.() ?? 1000;
 const SESSION = '0a1b2c3d-0000-4000-8000-000000000001';
@@ -828,7 +832,7 @@ test('typeFollowUp on herdr: a leading - is refused, # and ? too, before any cal
 // A herdr first on PATH that runs the sandbox's fake, except for the subcommand named, which it kills with SIGKILL.
 function herdrKilledOn(sb: { bin: string }, sub: string): () => void {
   const dir = tmp();
-  writeFileSync(join(dir, 'herdr'), `#!/bin/sh\ncase "$4" in ${sub}) kill -9 $$ ;; esac\nexec "${join(sb.bin, 'herdr')}" "$@"\n`, { mode: 0o755 });
+  writeExe(join(dir, 'herdr'), `#!/bin/sh\ncase "$4" in ${sub}) kill -9 $$ ;; esac\nexec "${join(sb.bin, 'herdr')}" "$@"\n`);
   const saved = process.env.PATH;
   process.env.PATH = `${dir}${delimiter}${saved}`;
   return () => void (process.env.PATH = saved);

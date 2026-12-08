@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -115,12 +116,12 @@ test('config and index round-trip with 0600 files', () => {
     assert.deepEqual(loadConfig(env), { roots: [], projects: {} });
     saveConfig({ roots: ['/x'], projects: { a: { base: 'dev' } } }, env);
     assert.deepEqual(loadConfig(env), { roots: ['/x'], projects: { a: { base: 'dev' } } });
-    assert.equal(statSync(join(dir, 'home', 'config.json')).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dir, 'home', 'config.json')).mode & 0o777, mode(0o600));
     assert.deepEqual(readIndex(env), []);
     const projects = [{ name: 'a', path: '/x/a', base: 'main', branchPrefix: 'maitre/' }];
     writeIndex(projects, env);
     assert.deepEqual(readIndex(env), projects);
-    assert.equal(statSync(join(dir, 'home', 'state', 'projects.json')).mode & 0o777, 0o600);
+    assert.equal(statSync(join(dir, 'home', 'state', 'projects.json')).mode & 0o777, mode(0o600));
   });
 });
 

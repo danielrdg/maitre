@@ -1,5 +1,8 @@
-import { after, test } from 'node:test';
+import { CHILD_ENV, REAL_PLATFORM } from './as-linux.js';
+import { after } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -10,6 +13,8 @@ import { KEYBINDING_PATH, MARKER, parseSetupArgs, parseStrings, planSetup, type 
 import { runtimeContent } from '../src/runtime-pointer.js';
 import { fakeBin } from './fake-bin.js';
 import { assistant, at, user, writeTranscript } from './transcript-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
 const MAITRE = join(REPO, 'bin', 'maitre');
@@ -81,14 +86,13 @@ function sandbox(opts: { db?: Db; xdg?: boolean; claude?: boolean; herdr?: boole
   for (const d of [home, join(code, 'alpha', '.git'), fakes, logs]) mkdirSync(d, { recursive: true });
   writeFileSync(db, JSON.stringify(opts.db ?? SEED, null, 2) + '\n');
   const fake = (name: string, script: string, args: string[]) => {
-    writeFileSync(join(fakes, name), `#!/bin/sh\nexec '${process.execPath}' '${script}' ${args.map((a) => `'${a}'`).join(' ')} "$@"\n`);
-    chmodSync(join(fakes, name), 0o755);
+    writeExe(join(fakes, name), `#!/bin/sh\nexec '${process.execPath}' '${script}' ${args.map((a) => `'${a}'`).join(' ')} "$@"\n`);
   };
   fake('gsettings', FAKE_GSETTINGS, [db, join(logs, 'gsettings.log')]);
   fake('systemctl', FAKE_SYSTEMCTL, [join(logs, 'systemctl.log')]);
   for (const name of ['claude', 'herdr', 'git'] as const) if (opts[name] !== false) fake(name, FAKE_BIN, [logs, name]);
   const claudeConfig = join(root, 'claude-config');
-  const env: NodeJS.ProcessEnv = { HOME: home, MAITRE_HOME: mh, PATH: fakes, XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', LANG: 'C.UTF-8', CLAUDE_CONFIG_DIR: claudeConfig, DISABLE_AUTOUPDATER: '1' };
+  const env: NodeJS.ProcessEnv = { ...CHILD_ENV, HOME: home, MAITRE_HOME: mh, PATH: fakes, XDG_CURRENT_DESKTOP: 'ubuntu:GNOME', LANG: 'C.UTF-8', CLAUDE_CONFIG_DIR: claudeConfig, DISABLE_AUTOUPDATER: '1' };
   if (opts.xdg !== false) {
     env.XDG_CONFIG_HOME = config;
     env.XDG_DATA_HOME = data;
@@ -810,7 +814,7 @@ test('a failing plugin command does not fail setup', () => {
 
 test('a failing update does not fail setup either', () => {
   const b = sandbox();
-  writeFileSync(join(b.fakes, 'claude'), `#!/bin/sh\n[ "$2" = update ] && exit 1\nprintf '%s' '${PLUGIN_LIST}'\n`, { mode: 0o755 });
+  writeExe(join(b.fakes, 'claude'), `#!/bin/sh\n[ "$2" = update ] && exit 1\nprintf '%s' '${PLUGIN_LIST}'\n`);
   const r = b.run('--yes', '--roots', b.code);
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /maitre: claude plugin update maitre@maitre failed; update it later with: claude plugin update maitre@maitre/);
@@ -878,9 +882,11 @@ test('planSetup installs the plugin on --plugin or a yes to the question, and on
   assert.equal(installs(planFor(true, 'yes', undefined, false)).length, 0);
 });
 
-const SCRIPT = ['/usr/bin/script', '/bin/script'].find((f) => existsSync(f));
+// util-linux's script(1) gives these tests a terminal; macOS's takes other flags and refuses a piped stdin.
+const SCRIPT = REAL_PLATFORM === 'linux' ? ['/usr/bin/script', '/bin/script'].find((f) => existsSync(f)) : undefined;
+const NO_TERMINAL = SCRIPT === undefined && 'util-linux script(1) is not installed';
 
-test('the plugin question is asked on a terminal, in two lines, and only a yes installs', { skip: SCRIPT === undefined && 'script(1) is not installed' }, () => {
+test('the plugin question is asked on a terminal, in two lines, and only a yes installs', { skip: NO_TERMINAL }, () => {
   const asked = (reply: string, ...flags: string[]) => {
     const b = sandbox();
     const command = [process.execPath, MAITRE, 'setup', '--roots', b.code, '--no-service', '--no-shortcut', ...flags].map((a) => `'${a}'`).join(' ');
@@ -1106,7 +1112,7 @@ function withSessions(b: Box): string {
   // The sandbox is under /tmp, where a session counts as throwaway, and so would these without a TMPDIR of their own.
   b.env.TMPDIR = join(b.root, 'tmp');
   for (const name of ['gnome-extensions', 'notify-send', 'xdg-open', 'tmux']) {
-    writeFileSync(join(b.fakes, name), `#!/bin/sh\nexec '${process.execPath}' '${FAKE_BIN}' '${b.logs}' '${name}' "$@"\n`, { mode: 0o755 });
+    writeExe(join(b.fakes, name), `#!/bin/sh\nexec '${process.execPath}' '${FAKE_BIN}' '${b.logs}' '${name}' "$@"\n`);
   }
   writeFileSync(join(b.logs, 'claude.stdout'), JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify({ taskType: 'change' }) }));
   const when = Date.now() - 2 * DAY;
@@ -1149,7 +1155,7 @@ function onTerminal(b: Box, args: string[], answers: [RegExp, string][]): Promis
 const historyOf = (b: Box) => join(b.mh, 'state', 'history.jsonl');
 const classified = (b: Box) => b.calls('claude').filter((a) => a.includes('--no-session-persistence'));
 
-test('on a terminal, setup counts past sessions, suggests their folder, and imports them on a yes', PTY, async () => {
+test('on a terminal, setup counts past sessions, suggests their folder, and imports them on a yes', { ...PTY, skip: NO_TERMINAL }, async () => {
   const b = sandbox();
   const work = withSessions(b);
   const r = await onTerminal(b, [], [[ROOTS_ASK, ''], [/Install it\? \[y\/N\] /, ''], [/Import them\? \[y\/N\] /, 'y']]);
@@ -1166,7 +1172,7 @@ test('on a terminal, setup counts past sessions, suggests their folder, and impo
   assert.deepEqual(acted(b).filter((a) => a[0] === 'plugin'), []);
 });
 
-test('declining the import classifies and writes nothing', PTY, async () => {
+test('declining the import classifies and writes nothing', { ...PTY, skip: NO_TERMINAL }, async () => {
   const b = sandbox();
   withSessions(b);
   const r = await onTerminal(b, ['--no-plugin'], [[ROOTS_ASK, ''], [/Import them\? \[y\/N\] /, '']]);
@@ -1178,7 +1184,7 @@ test('declining the import classifies and writes nothing', PTY, async () => {
   assert.equal(existsSync(historyOf(b)), false);
 });
 
-test('an import that fails leaves setup done', PTY, async () => {
+test('an import that fails leaves setup done', { ...PTY, skip: NO_TERMINAL }, async () => {
   const b = sandbox();
   withSessions(b);
   mkdirSync(join(b.mh, 'state'), { recursive: true });
@@ -1189,7 +1195,7 @@ test('an import that fails leaves setup done', PTY, async () => {
   assert.match(r.out, /maitre: set up/);
 });
 
-test('--yes, --dry-run and no terminal say nothing about past sessions', PTY, async () => {
+test('--yes, --dry-run and no terminal say nothing about past sessions', { ...PTY, skip: NO_TERMINAL }, async () => {
   const said = /Claude Code sessions? from the last|You ran|to classify|Import them/;
   for (const run of [
     (b: Box) => onTerminal(b, ['--yes'], []),
@@ -1206,7 +1212,7 @@ test('--yes, --dry-run and no terminal say nothing about past sessions', PTY, as
   }
 });
 
-test('on a terminal with no past sessions, setup offers no import and counts nothing', PTY, async () => {
+test('on a terminal with no past sessions, setup offers no import and counts nothing', { ...PTY, skip: NO_TERMINAL }, async () => {
   const b = sandbox();
   const r = await onTerminal(b, [], [[ROOTS_ASK, ''], [/Install it\? \[y\/N\] /, '']]);
   assert.equal(r.status, 0, r.out);
@@ -1214,7 +1220,7 @@ test('on a terminal with no past sessions, setup offers no import and counts not
   assert.ok(r.out.includes('With the maître plugin, every new session shows in the lounge and can be answered there.\nWithout it, the lounge only lists the live ones, read-only. Install it? [y/N] '), r.out);
 });
 
-test('the roots typed at the prompt are saved in config.json; Enter saves the default ones', PTY, async () => {
+test('the roots typed at the prompt are saved in config.json; Enter saves the default ones', { ...PTY, skip: NO_TERMINAL }, async () => {
   const saved = async (answer: (typed: string[]) => string) => {
     const b = sandbox();
     const typed = [join(b.root, 'one'), join(b.root, 'two')];

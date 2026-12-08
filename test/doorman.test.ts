@@ -1,5 +1,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
+import { mode } from './win32.js';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -28,8 +30,7 @@ let children: ChildProcess[] = [];
 beforeEach(() => {
   sb = herdrSandbox();
   for (const [name, script] of [['claude', FAKE_CLAUDE], ['gh', FAKE_GH]]) {
-    writeFileSync(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
-    chmodSync(join(sb.bin, name), 0o755);
+    writeExe(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`);
   }
   const userHome = join(sb.dir, 'user');
   mkdirSync(userHome);
@@ -108,7 +109,7 @@ test('past capacity, a new room waits in the queue: the first at position 1, the
     { room: 'c', position: 1 },
     { room: 'd', position: 2, project: 'web' },
   ]);
-  assert.equal(statSync(queueFile()).mode & 0o777, 0o600);
+  assert.equal(statSync(queueFile()).mode & 0o777, mode(0o600));
   assert.equal(existsSync(queueLock()), false, 'the lock is gone once the change is written');
   assert.equal(herdrCreates(), 2, 'nothing was opened');
 });

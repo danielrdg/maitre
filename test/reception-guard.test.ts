@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -149,8 +150,8 @@ test('request hook stores each prompt as the next numbered file and tells the mo
     assert.equal(context(first.stdout), 'This message is request 1.');
     const dir = join(home, 'reception', 'requests');
     assert.equal(readFileSync(join(dir, '1.md'), 'utf8'), text);
-    assert.equal(statSync(join(dir, '1.md')).mode & 0o777, 0o600);
-    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.equal(statSync(join(dir, '1.md')).mode & 0o777, mode(0o600));
+    assert.equal(statSync(dir).mode & 0o777, mode(0o700));
 
     assert.equal(context(requestHook(home, submit('second')).stdout), 'This message is request 2.');
     assert.equal(readFileSync(join(dir, '2.md'), 'utf8'), 'second');
@@ -228,7 +229,7 @@ test('request hook: SessionStart only leaves the started marker, never a request
     assert.equal(r.status, 0);
     assert.equal(r.stdout, '');
     assert.equal(readFileSync(join(home, 'reception', 'session-started'), 'utf8'), 's9');
-    assert.equal(statSync(join(home, 'reception')).mode & 0o777, 0o700);
+    assert.equal(statSync(join(home, 'reception')).mode & 0o777, mode(0o700));
     assert.deepEqual(readdirSync(join(home, 'reception')), ['session-started']);
   } finally {
     rmSync(home, { recursive: true, force: true });

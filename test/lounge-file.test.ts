@@ -1,5 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mode } from './win32.js';
 import { spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -96,7 +97,7 @@ test('claimLounge makes one token in a 0600 file, and replaces a corrupt file', 
   const first = claimLounge(8737, env);
   assert.match(first, /^[0-9a-f]{64}$/);
   assert.deepEqual(readLoungeInfo(env), { port: 8737, token: first, pid: process.pid });
-  assert.equal(statSync(loungeFile(env)).mode & 0o777, 0o600);
+  assert.equal(statSync(loungeFile(env)).mode & 0o777, mode(0o600));
   assert.equal(loungeFile(env), join(env.MAITRE_HOME!, 'lounge.json'));
   writeFileSync(loungeFile(env), '{ not json');
   const second = claimLounge(8737, env);
@@ -111,7 +112,7 @@ test('claimLounge keeps the token on the same port; releaseLounge keeps the toke
   assert.deepEqual(readLoungeInfo(env), { port: 8740, token: TOKEN, pid: process.pid });
   releaseLounge(env);
   assert.deepEqual(readLoungeInfo(env), { port: 8740, token: TOKEN, pid: 0 });
-  assert.equal(statSync(loungeFile(env)).mode & 0o777, 0o600);
+  assert.equal(statSync(loungeFile(env)).mode & 0o777, mode(0o600));
   assert.equal(await liveLounge(env), undefined);
   releaseLounge(env);
   assert.deepEqual(readLoungeInfo(env), { port: 8740, token: TOKEN, pid: 0 });

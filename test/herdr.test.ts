@@ -1,5 +1,7 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -26,6 +28,8 @@ import {
   shellQuote,
 } from '../src/herdr.js';
 
+const test = testOn(import.meta.url);
+
 const FAKE = fileURLToPath(new URL('../../test/fixtures/fake-herdr.mjs', import.meta.url));
 const SAVED = { ...process.env };
 let dir: string;
@@ -35,8 +39,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'maitre-herdr-'));
   const bin = join(dir, 'bin');
   execFileSync('mkdir', [bin]);
-  writeFileSync(join(bin, 'herdr'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
-  chmodSync(join(bin, 'herdr'), 0o755);
+  writeExe(join(bin, 'herdr'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE}" "$@"\n`);
   log = join(dir, 'argv.log');
   process.env.PATH = `${bin}${delimiter}${SAVED.PATH}`;
   process.env.FAKE_HERDR_LOG = log;
@@ -236,11 +239,12 @@ test('ensureServer gives up with server_timeout when the server never becomes re
 });
 
 test('a herdr call that cannot start names the subcommand only, never its arguments', async () => {
-  const secret = `SECRET-${'x'.repeat(200_000)}`;
+  // Past Linux's 128 KiB per argument and macOS's 1 MiB for all of them.
+  const secret = `SECRET-${'x'.repeat(2_000_000)}`;
   await assert.rejects(prompt('w1:p1', secret, { wait: false }), (e: unknown) => {
     const err = e as { code?: string; message: string };
     assert.equal(err.code, 'exec_failed');
-    assert.equal(err.message, 'herdr agent prompt: E2BIG');
+    assert.equal(err.message, `herdr agent prompt: ${process.platform === 'win32' ? 'ENAMETOOLONG' : 'E2BIG'}`);
     return true;
   });
 });
@@ -273,8 +277,7 @@ test('focusPaneTab passes the given session, not MAITRE_HERDR_SESSION', async ()
 test('focusPaneTab hands herdr no inherited HERDR_* variable, and keeps the rest', async () => {
   const seen = join(dir, 'env.out');
   const bin = join(dir, 'bin', 'herdr');
-  writeFileSync(bin, `#!/bin/sh\nenv > "${seen}"\necho '{"result":{"pane":{"tab_id":"w1:t1"}}}'\n`);
-  chmodSync(bin, 0o755);
+  writeExe(bin, `#!/bin/sh\nenv > "${seen}"\necho '{"result":{"pane":{"tab_id":"w1:t1"}}}'\n`);
   process.env.HERDR_SOCKET_PATH = '/elsewhere/herdr.sock';
   process.env.HERDR_PANE_ID = 'w9:p9';
   process.env.HERDR_ENV = '1';
@@ -288,8 +291,7 @@ test('focusPaneTab hands herdr no inherited HERDR_* variable, and keeps the rest
 test('a herdr call hands herdr the cleaned injected env, not the process env', async () => {
   const seen = join(dir, 'env.out');
   const bin = join(dir, 'bin', 'herdr');
-  writeFileSync(bin, `#!/bin/sh\nenv > "${seen}"\necho "$@" >> "${log}.args"\necho '{"result":{"workspaces":[]}}'\n`);
-  chmodSync(bin, 0o755);
+  writeExe(bin, `#!/bin/sh\nenv > "${seen}"\necho "$@" >> "${log}.args"\necho '{"result":{"workspaces":[]}}'\n`);
   const env = { PATH: process.env.PATH, MAITRE_HERDR_SESSION: 'injected', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_EFFORT: 'high', CLAUDE_CONFIG_DIR: '/cfg' };
   for (const call of [() => listWorkspaces(env), () => focusWorkspace('w1', env)]) {
     await call();

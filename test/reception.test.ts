@@ -1,4 +1,6 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import './as-linux.js';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn, mode, slash } from './win32.js';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -6,7 +8,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELP, parseArgs } from '../src/cli.js';
 import { shellQuote } from '../src/herdr.js';
@@ -20,6 +22,8 @@ import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { trustScope } from '../src/trust.js';
 import { fakeBin } from './fake-bin.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const MAITRE = join(ROOT, 'bin', 'maitre');
@@ -43,13 +47,13 @@ interface Settings {
 
 test('receptionSettings: Bash(maitre:*), the request hook (also the started marker) and a fail-closed guard on every tool', () => {
   const s = receptionSettings({ requestHook: '/opt/m/hooks/reception-request.mjs', guardHook: '/opt/m/hooks/reception-guard.mjs', nodePath: '/opt/node' });
-  const request = { type: 'command', command: '"/opt/node" "/opt/m/hooks/reception-request.mjs"' };
+  const request = { type: 'command', command: `"/opt/node" "${slash(resolve('/opt/m/hooks/reception-request.mjs'))}"` };
   assert.deepEqual(s, {
     permissions: { allow: ['Bash(maitre:*)'] },
     env: { BASH_DEFAULT_TIMEOUT_MS: '300000' },
     hooks: {
       UserPromptSubmit: [{ hooks: [request] }],
-      PreToolUse: [{ hooks: [{ type: 'command', command: '"/opt/node" "/opt/m/hooks/reception-guard.mjs" || exit 2', timeout: 30, onFailure: 'block' }] }],
+      PreToolUse: [{ hooks: [{ type: 'command', command: `"/opt/node" "${slash(resolve('/opt/m/hooks/reception-guard.mjs'))}" || exit 2`, timeout: 30, onFailure: 'block' }] }],
       SessionStart: [{ hooks: [request] }],
     },
   });
@@ -63,7 +67,7 @@ test("the terminal reception's Bash timeout covers a dispatch's worst case (wake
 test('receptionSettings re-adds herdr\'s own state hook the way herdr registers it', () => {
   const s = receptionSettings({ requestHook: '/r.mjs', guardHook: '/g.mjs', nodePath: '/n', herdrHook: '/home/u/.claude/hooks/herdr-agent-state.sh' }) as Settings;
   assert.deepEqual(s.hooks.SessionStart, [
-    { hooks: [{ type: 'command', command: '"/n" "/r.mjs"' }] },
+    { hooks: [{ type: 'command', command: `"/n" "${slash(resolve('/r.mjs'))}"` }] },
     { matcher: '*', hooks: [{ type: 'command', command: 'bash "/home/u/.claude/hooks/herdr-agent-state.sh" session', timeout: 10 }] },
   ]);
   assert.throws(() => receptionSettings({ requestHook: '/r.mjs', guardHook: '/g.mjs', herdrHook: '/home/$x/h.sh' }), /unsafe path/);
@@ -146,7 +150,7 @@ test('buildReceptionCommand is exactly the reception call, with markers stripped
     assert.equal(out.MAITRE_RECEPTION, '1', "marks the reception's claude as maître's own");
     assert.ok(readFileSync(join(home, 'settings', 'reception.json'), 'utf8').includes(herdrHook), "the herdr hook comes from the given user home");
     const dir = join(home, 'reception');
-    assert.equal(statSync(dir).mode & 0o777, 0o700);
+    assert.equal(statSync(dir).mode & 0o777, mode(0o700));
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -275,7 +279,7 @@ test('maitre: creates the reception and the lounge once, quoted tokens only, and
     ['workspace', 'create', '--cwd', dir, '--label', 'reception', '--env', `MAITRE_HOME=${sb.home}`, '--env', 'MAITRE_HERDR_SESSION=maitre-test', '--no-focus'],
     ['workspace', 'create', '--cwd', sb.home, '--label', 'lounge', '--env', `MAITRE_HOME=${sb.home}`, '--env', 'MAITRE_HERDR_SESSION=maitre-test', '--no-focus'],
   ]);
-  assert.equal(statSync(dir).mode & 0o777, 0o700);
+  assert.equal(statSync(dir).mode & 0o777, mode(0o700));
   const runs = herdrCalls('pane', 'run').map((c) => c[3]);
   assert.deepEqual(runs, [
     [MAITRE, 'reception'].map(shellQuote).join(' '),

@@ -11,10 +11,10 @@ const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SED = "s/^  \"node\": \"\\(.*\\)\",$/\\1/p";
 
 test('runtimeFile honours XDG_CONFIG_HOME, falls back to HOME/.config, ignores a relative XDG_CONFIG_HOME', () => {
-  assert.equal(runtimeFile({ XDG_CONFIG_HOME: '/x/cfg', HOME: '/h' }), '/x/cfg/maitre/runtime.json');
-  assert.equal(runtimeFile({ HOME: '/h' }), '/h/.config/maitre/runtime.json');
-  assert.equal(runtimeFile({ XDG_CONFIG_HOME: '', HOME: '/h' }), '/h/.config/maitre/runtime.json');
-  assert.equal(runtimeFile({ XDG_CONFIG_HOME: 'rel/cfg', HOME: '/h' }), '/h/.config/maitre/runtime.json');
+  assert.equal(runtimeFile({ XDG_CONFIG_HOME: '/x/cfg', HOME: '/h' }), join('/x/cfg', 'maitre', 'runtime.json'));
+  assert.equal(runtimeFile({ HOME: '/h' }), join('/h', '.config', 'maitre', 'runtime.json'));
+  assert.equal(runtimeFile({ XDG_CONFIG_HOME: '', HOME: '/h' }), join('/h', '.config', 'maitre', 'runtime.json'));
+  assert.equal(runtimeFile({ XDG_CONFIG_HOME: 'rel/cfg', HOME: '/h' }), join('/h', '.config', 'maitre', 'runtime.json'));
   assert.equal(runtimeFile({}), join(homedir(), '.config', 'maitre', 'runtime.json'));
 });
 
@@ -27,7 +27,8 @@ test('runtimeContent is pretty JSON with v, node, maitreHome in that order', () 
 
 test('runtimeContent refuses a quote, a backslash, a newline, a control character and a relative path', () => {
   const bad = ['/a"b', '/a\\b', '/a\nb', '/a\rb', '/a\tb', '/a\x00b', '/a\x7fb', 'node', './node', ''];
-  for (const b of bad) {
+  // On Windows a backslash is a separator, written as a forward slash.
+  for (const b of bad.filter((p) => process.platform !== 'win32' || p !== '/a\\b')) {
     assert.throws(() => runtimeContent(b, '/h/.maitre'), /cannot write the runtime pointer: /, `node ${JSON.stringify(b)}`);
     assert.throws(() => runtimeContent('/usr/bin/node', b), /cannot write the runtime pointer: /, `home ${JSON.stringify(b)}`);
   }
@@ -58,4 +59,10 @@ test("the hook's POINTER_V equals RUNTIME_V", () => {
   const m = /const POINTER_V = (\d+);/.exec(hook);
   assert.ok(m, 'POINTER_V not found in the hook');
   assert.equal(Number(m[1]), RUNTIME_V);
+});
+
+test('on win32 the pointer holds a backslash path as forward slashes', () => {
+  const made = JSON.parse(runtimeContent('/n\\node.exe', '/h\\.maitre', 'win32')) as { node: string; maitreHome: string };
+  assert.deepEqual([made.node, made.maitreHome], ['/n/node.exe', '/h/.maitre']);
+  assert.throws(() => runtimeContent('/n\\node.exe', '/h', 'linux'), /cannot write the runtime pointer/);
 });

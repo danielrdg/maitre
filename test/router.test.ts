@@ -1,5 +1,7 @@
-import { test, beforeEach, afterEach } from 'node:test';
+import { beforeEach, afterEach } from 'node:test';
+import { testOn, mode } from './win32.js';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -19,6 +21,8 @@ import { queuedRooms, readFailed, readQueue } from '../src/doorman.js';
 import { openingFile, queueLock, writeQueue } from '../src/queue.js';
 import { QUEUE_HINT } from '../src/router.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
+
+const test = testOn(import.meta.url);
 
 const route = async (...args: Parameters<typeof routeDetailed>) => (await routeDetailed(...args)).route;
 
@@ -40,8 +44,7 @@ let claudeLog: string;
 beforeEach(() => {
   sb = herdrSandbox();
   claudeLog = join(sb.dir, 'claude.log');
-  writeFileSync(join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
-  chmodSync(join(sb.bin, 'claude'), 0o755);
+  writeExe(join(sb.bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
   Object.assign(process.env, { FAKE_CLAUDE_LOG: claudeLog });
   Object.assign(sb.env, { FAKE_CLAUDE_LOG: claudeLog });
 });
@@ -333,7 +336,7 @@ test('maitre route 7 8 joins both request files, stores routes/8.json (0600) and
   const stored = JSON.parse(readFileSync(routeFile(8), 'utf8')) as { route: unknown; requestIds: string[] };
   assert.deepEqual(stored.requestIds, ['7', '8']);
   assert.deepEqual(stored.route, { project: 'backend', room: { kind: 'new', name: 'nf-bug' }, taskType: 'build', model: 'opus', hasCode: true, confidence: 0.9 });
-  assert.equal(statSync(routeFile(8)).mode & 0o777, 0o600);
+  assert.equal(statSync(routeFile(8)).mode & 0o777, mode(0o600));
   assert.deepEqual(readdirSync(join(sb.home, 'reception', 'routes')), ['8.json']);
   const prompt = claudeCalls()[0].argv[1];
   assert.ok(prompt.includes(`first request\n---\n${HOSTILE}`));
@@ -664,8 +667,7 @@ test('maitre route warns on stderr and in --json when herdr cannot be checked, a
   writeRequest(6, 'more');
   const bin = join(sb.dir, 'claude-only');
   mkdirSync(bin);
-  writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
-  chmodSync(join(bin, 'claude'), 0o755);
+  writeExe(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
   const env = { ...reply(envelope(NEW_ROOM)), PATH: `${bin}:${join(sb.dir, 'empty')}` };
   const r = cli(['route', '--json', '6'], { ...env, PATH: bin });
   assert.equal(r.status, 0, r.stderr);

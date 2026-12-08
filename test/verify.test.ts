@@ -1,16 +1,20 @@
-import { test } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
+import { writeExe } from './fake-exe.js';
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { procInfo } from '../src/platform.js';
 import { parseArgs } from '../src/cli.js';
 import { writeIndex } from '../src/projects.js';
 import { roomDir } from '../src/paths.js';
 import { writeBrief } from '../src/room-open.js';
 import { doneCheckOf, parseVerdict, runVerify, verifyArgs, verifyBrief, type VerifyInput } from '../src/verify.js';
 import { fakeBin } from './fake-bin.js';
+
+const test = testOn(import.meta.url);
 
 const MAITRE = fileURLToPath(new URL('../../bin/maitre', import.meta.url));
 const SHA = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
@@ -131,7 +135,7 @@ test('parseVerdict turns every unusable verdict into BLOCKED with the reason', (
       ['wrong sha', envelope(pass({ sha: 'f'.repeat(40) })), /sha/],
       ['missing evidence', envelope(pass({ evidence: [{ path: 'nope.png', kind: 'screenshot', shows: 's' }] })), /does not exist/],
       ['evidence outside', envelope(pass({ evidence: [{ path: join(outside, 'secret.png'), kind: 'screenshot', shows: 's' }] })), /outside the run folder/],
-      ['evidence by ..', envelope(pass({ evidence: [{ path: `../${outside.split('/').pop()}/secret.png`, kind: 'screenshot', shows: 's' }] })), /outside the run folder/],
+      ['evidence by ..', envelope(pass({ evidence: [{ path: `../${basename(outside)}/secret.png`, kind: 'screenshot', shows: 's' }] })), /outside the run folder/],
       ['evidence by symlink', envelope(pass({ evidence: [{ path: 'link.png', kind: 'screenshot', shows: 's' }] })), /outside the run folder/],
       ['PASS without evidence', envelope(pass({ evidence: [] })), /PASS with no evidence/],
       ['PASS without check', envelope(pass({ checks: [] })), /PASS with no check/],
@@ -391,8 +395,7 @@ function inproc(opts: { claudeBefore?: string; gitAddExtra?: string; claudeOut?:
   writeIndex([{ name: 'app', path: repo, remote: 'git@github.com:acme/app.git', base: 'main', branchPrefix: 'maitre/' }], { MAITRE_HOME: home });
   const cleanupLog = join(home, 'cleanup.log');
   const cleanupScript = join(home, 'cleanup.sh');
-  writeFileSync(cleanupScript, `#!/bin/sh\necho "$PWD $1 $FOO" >> '${cleanupLog}'\n`);
-  chmodSync(cleanupScript, 0o755);
+  writeExe(cleanupScript, `#!/bin/sh\necho "$PWD $1 $FOO" >> '${cleanupLog}'\n`);
   writeFileSync(join(home, 'config.json'), JSON.stringify({ roots: [], projects: { app: { pass: { skill: 'SKILL.md', cleanup: `${cleanupScript}`, env: { FOO: 'bar' }, ...opts.pass } } } }));
   const pr = { url: 'https://github.com/acme/app/pull/7', number: 7, title: 't', body: '', baseRefName: 'main', headRefName: 'b', headRefOid: SHA, files: [] };
   fb.add('gh', { stdout: JSON.stringify(pr) });
@@ -510,9 +513,12 @@ test('runVerify gives the verifier and the cleanup MAITRE_VERIFY_RUN=<run folder
 
 test('runVerify stops a process the verifier left behind with its run marker, and only that one', async () => {
   const pidFile = join(tmpdir(), `maitre-left-${process.pid}-${Date.now()}`);
-  const w = inproc({ claudeBefore: `/bin/sleep 300 >/dev/null 2>&1 & echo $! > '${pidFile}'` });
-  const other = spawn('/bin/sleep', ['300'], { env: { MAITRE_VERIFY_RUN: `${w.runDir}-not` }, stdio: 'ignore' });
+  // Node, not /bin/sleep: macOS hides the environment of Apple's own binaries.
+  const idle = 'setTimeout(()=>{},300000)';
+  const w = inproc({ claudeBefore: `'${process.execPath}' -e '${idle}' >/dev/null 2>&1 & echo $! > '${pidFile}'` });
+  const other = spawn(process.execPath, ['-e', idle], { env: { MAITRE_VERIFY_RUN: `${w.runDir}-not` }, stdio: 'ignore' });
   const alive = (pid: number) => {
+    if (process.platform === 'darwin') return procInfo(pid)?.zombie === false;
     try {
       return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${pid}/stat`, 'latin1'));
     } catch {
@@ -538,7 +544,7 @@ test('runVerify stops a process the verifier left behind with its run marker, an
 
 test('runVerify refuses a worktree whose run is live, and recovers one whose run is dead, cleaning up first', async () => {
   const w = inproc();
-  const child = spawn('/bin/sleep', ['30']);
+  const child = spawn(process.execPath, ['-e', 'setTimeout(()=>{},30000)']);
   try {
     mkdirSync(w.wt, { recursive: true });
     mkdirSync(w.runDir, { recursive: true });

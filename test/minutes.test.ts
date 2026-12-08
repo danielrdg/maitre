@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { linkBinary, writeExe } from './fake-exe.js';
+import { mode } from './win32.js';
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { RoomActivity } from '../src/activity.js';
 import { continuedMinutes, hasMinutes, MINUTES_SYSTEM, recentMinutes, roomNotes, transcriptExcerpt, writeMinutes } from '../src/minutes.js';
@@ -32,9 +34,8 @@ async function withCtx(fn: (c: Ctx) => Promise<void> | void): Promise<void> {
   try {
     const bin = join(root, 'bin');
     mkdirSync(bin);
-    writeFileSync(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
-    chmodSync(join(bin, 'claude'), 0o755);
-    symlinkSync(execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim(), join(bin, 'git'));
+    writeExe(join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${FAKE_CLAUDE}" "$@"\n`);
+    linkBinary('git', bin);
     const home = join(root, 'home');
     const claudeLog = join(root, 'claude.log');
     const env: NodeJS.ProcessEnv = { PATH: bin, HOME: root, MAITRE_HOME: home, FAKE_CLAUDE_LOG: claudeLog, GIT_CONFIG_NOSYSTEM: '1' };
@@ -130,7 +131,7 @@ test('minutes: file name, front matter, links and the exact haiku call', async (
     c.env.FAKE_CLAUDE_STDOUT = envelope('## What was asked\nfix\n\n## What was done\nfixed\n\n## Links\nnone\n\n## Loose ends\nnone');
     const t = c.transcript([user('fix the bug'), assistant([{ type: 'text', text: 'fixed ``` it' }])]);
     const path = await writeMinutes({ rec: c.rec(), activity: { ...ACT, transcript: t, session: sessionOf(t) }, closedBy: 'janitor', looseEnds: ['unpushed commits'], ignoredGone: ['.env'] }, c.env);
-    assert.match(path, /\/memory\/minutes\/2026-12-31-alpha\.md$/);
+    assert.match(path, /[\\/]memory[\\/]minutes[\\/]2026-12-31-alpha\.md$/);
     const text = readFileSync(path, 'utf8');
     assert.match(text, /^---\nroom: "alpha"\nproject: "proj"\nbranch: "maitre\/alpha"\nmodel: "opus"\nopened: 2026-11-01T09:00:00.000Z\nclosed: \S+\nclosedBy: janitor\n---/);
     assert.ok(text.includes('[[proj]]') && text.includes('[[alpha]]'));
@@ -415,7 +416,7 @@ test('minutes tolerate a bad createdAt, a hostile room name and a corrupt index'
       { rec: c.rec({ room: '../../escaped', createdAt: undefined as unknown as number }), activity: ACT, closedBy: 'user', looseEnds: [], ignoredGone: [] },
       c.env,
     );
-    assert.ok(path.startsWith(join(c.vault, 'minutes') + '/'));
+    assert.ok(path.startsWith(join(c.vault, 'minutes') + sep));
     assert.match(path, /-escaped\.md$/);
     assert.ok(readFileSync(path, 'utf8').includes('opened: unknown'));
     const scratch = await writeMinutes({ rec: c.rec({ kind: 'scratch', project: undefined }), activity: ACT, closedBy: 'user', looseEnds: [], ignoredGone: [] }, c.env);
@@ -541,10 +542,10 @@ test('vault folders are created private (0700)', async () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'a.txt'), 'a');
     moveScratch(c.rec({ room: 'notes', kind: 'scratch', dir }), c.env);
-    for (const d of [c.vault, join(c.vault, 'rooms'), join(c.vault, 'rooms', 'notes')]) assert.equal(statSync(d).mode & 0o777, 0o700, d);
+    for (const d of [c.vault, join(c.vault, 'rooms'), join(c.vault, 'rooms', 'notes')]) assert.equal(statSync(d).mode & 0o777, mode(0o700), d);
     rmSync(c.vault, { recursive: true });
     await writeMinutes({ rec: c.rec({ kind: 'scratch', project: undefined }), activity: ACT, closedBy: 'user', looseEnds: [], ignoredGone: [] }, c.env);
-    for (const d of [c.vault, join(c.vault, 'minutes')]) assert.equal(statSync(d).mode & 0o777, 0o700, d);
+    for (const d of [c.vault, join(c.vault, 'minutes')]) assert.equal(statSync(d).mode & 0o777, mode(0o700), d);
   });
 });
 

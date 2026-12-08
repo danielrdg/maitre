@@ -1,4 +1,5 @@
-import { after, test } from 'node:test';
+import { after } from 'node:test';
+import { testOn } from './win32.js';
 import assert from 'node:assert/strict';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -26,6 +27,8 @@ import { box, fakeTmux, type FakeTmux } from './fake-tmux.js';
 import { herdrSandbox } from './herdr-sandbox.js';
 import { CLAUDE_EXE, fakeProc, writeEntry } from './outside-fixtures.js';
 import { writeTranscript } from './transcript-fixtures.js';
+
+const test = testOn(import.meta.url);
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const TOKEN = 'ab'.repeat(32);

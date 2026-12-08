@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { KEYBINDING_PATH, MARKER, parseSetupArgs, parseStrings, planSetup, type Probe } from '../src/setup.js';
 import { runtimeContent } from '../src/runtime-pointer.js';
 import { fakeBin } from './fake-bin.js';
+import { assistant, at, user, writeTranscript } from './transcript-fixtures.js';
 
 const REPO = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '');
 const MAITRE = join(REPO, 'bin', 'maitre');
@@ -695,7 +696,7 @@ test('without a terminal the plugin question is not asked and nothing is install
   const r = b.run('--roots', b.code);
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(acted(b), []);
-  assert.doesNotMatch(r.out, /Install maître's Claude Code plugin/);
+  assert.doesNotMatch(r.out, /maître plugin/);
 });
 
 test('--no-plugin never asks and never installs', () => {
@@ -836,14 +837,14 @@ test('planSetup installs the plugin on --plugin or a yes to the question, and on
 
 const SCRIPT = ['/usr/bin/script', '/bin/script'].find((f) => existsSync(f));
 
-test('the plugin question is asked on a terminal, with the commands it runs, and only a yes installs', { skip: SCRIPT === undefined && 'script(1) is not installed' }, () => {
+test('the plugin question is asked on a terminal, in two lines, and only a yes installs', { skip: SCRIPT === undefined && 'script(1) is not installed' }, () => {
   const asked = (reply: string, ...flags: string[]) => {
     const b = sandbox();
     const command = [process.execPath, MAITRE, 'setup', '--roots', b.code, '--no-service', '--no-shortcut', ...flags].map((a) => `'${a}'`).join(' ');
     const r = spawnSync(SCRIPT!, ['-qec', command, '/dev/null'], { env: b.env, encoding: 'utf8', input: reply });
     return { b, out: r.stdout.replace(/\r/g, '') };
   };
-  const q = "Install maître's Claude Code plugin? It shows every Claude Code session you start from now on in the lounge, and lets you answer its prompts there. It runs: claude plugin marketplace add danielrdg/maitre, claude plugin install maitre@maitre --scope user [y/N] ";
+  const q = 'With the maître plugin, every new session shows in the lounge and can be answered there.\nWithout it, the lounge only lists the live ones, read-only. Install it? [y/N] ';
   const yes = asked('y\n');
   assert.ok(yes.out.includes(q), yes.out);
   assert.deepEqual(acted(yes.b), [MARKETPLACE_ADD, INSTALL], yes.out);
@@ -851,7 +852,7 @@ test('the plugin question is asked on a terminal, with the commands it runs, and
   assert.ok(no.out.includes(q), no.out);
   assert.deepEqual(acted(no.b), [], no.out);
   const dry = asked('y\n', '--dry-run');
-  assert.ok(!dry.out.includes('Install maître'), dry.out);
+  assert.ok(!dry.out.includes('Install it?'), dry.out);
   assert.deepEqual(acted(dry.b), [], dry.out);
   assert.ok(dry.out.includes('write '), dry.out);
 });
@@ -1045,4 +1046,127 @@ test('setup ends with a Next: block: the PATH line only when needed, then maitre
   writeFileSync(paths(foreign).local, '#!/bin/sh\n');
   const f = foreign.run('--yes', '--roots', foreign.code);
   assert.ok(f.out.endsWith(`maitre: set up\n\nNext:\n  ${paths(foreign).wrapper}\n`), f.out);
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+const PLUGIN_ASK = /With the maître plugin/;
+const ROOTS_ASK = /Where do your repos live\?.*: /;
+const PTY = { skip: existsSync('/usr/bin/script') ? false : 'needs util-linux script for a terminal' };
+
+// Two sessions in ~/work/shop (from a subfolder and from a worktree) and one in ~/work/blog, plus ones that must not count.
+function withSessions(b: Box): string {
+  const work = join(b.home, 'work');
+  for (const d of [join(work, 'shop', '.git'), join(work, 'shop', 'web'), join(work, 'blog', '.git'), join(b.root, 'tmp')]) mkdirSync(d, { recursive: true });
+  const worktree = join(work, 'shop', '.claude', 'worktrees', 'fix');
+  mkdirSync(worktree, { recursive: true });
+  writeFileSync(join(worktree, '.git'), `gitdir: ${join(work, 'shop', '.git', 'worktrees', 'fix')}\n`);
+  // The sandbox is under /tmp, where a session counts as throwaway, and so would these without a TMPDIR of their own.
+  b.env.TMPDIR = join(b.root, 'tmp');
+  for (const name of ['gnome-extensions', 'notify-send', 'xdg-open', 'tmux']) {
+    writeFileSync(join(b.fakes, name), `#!/bin/sh\nexec '${process.execPath}' '${FAKE_BIN}' '${b.logs}' '${name}' "$@"\n`, { mode: 0o755 });
+  }
+  writeFileSync(join(b.logs, 'claude.stdout'), JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: JSON.stringify({ taskType: 'change' }) }));
+  const when = Date.now() - 2 * DAY;
+  const session = (id: string, cwd: string, entrypoint = 'cli', ms = when) =>
+    writeTranscript(join(b.claudeConfig, 'projects'), '-invented', id, [{ type: 'attachment', entrypoint, cwd, ...at(ms) }, user(`an invented request ${id}`, { ...at(ms), uuid: `u-${id}` }), assistant('claude-sonnet-4-5', at(ms))], ms);
+  session('one', join(work, 'shop', 'web'));
+  session('two', worktree);
+  session('three', join(work, 'blog'));
+  session('headless', join(work, 'blog'), 'sdk-cli');
+  session('old', join(work, 'blog'), 'cli', Date.now() - 100 * DAY);
+  return work;
+}
+
+// Setup on a terminal: each answer is typed once its question shows, as a person would.
+function onTerminal(b: Box, args: string[], answers: [RegExp, string][]): Promise<{ status: number | null; out: string }> {
+  const command = [process.execPath, MAITRE, 'setup', ...args].map((a) => `'${a}'`).join(' ');
+  const child = spawn('/usr/bin/script', ['-qefc', command, '/dev/null'], { env: { ...b.env, SHELL: '/bin/sh' } });
+  let out = '';
+  let seen = 0;
+  const left = [...answers];
+  child.stdout.on('data', (d: Buffer) => {
+    out += d.toString('utf8');
+    const next = left[0];
+    const m = next === undefined ? null : next[0].exec(out.slice(seen));
+    if (next !== undefined && m !== null) {
+      seen += m.index + m[0].length;
+      left.shift();
+      child.stdin.write(`${next[1]}\r`);
+    }
+  });
+  const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
+  return new Promise((done) =>
+    child.on('close', (status) => {
+      clearTimeout(timer);
+      done({ status, out: out.replace(/\r/g, '') });
+    }),
+  );
+}
+
+const historyOf = (b: Box) => join(b.mh, 'state', 'history.jsonl');
+const classified = (b: Box) => b.calls('claude').filter((a) => a.includes('--no-session-persistence'));
+
+test('on a terminal, setup counts past sessions, suggests their folder, and imports them on a yes', PTY, async () => {
+  const b = sandbox();
+  const work = withSessions(b);
+  const r = await onTerminal(b, [], [[ROOTS_ASK, ''], [/Install it\? \[y\/N\] /, ''], [/Import them\? \[y\/N\] /, 'y']]);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /found 3 Claude Code sessions from the last 90 days, in 2 projects/);
+  assert.ok(r.out.includes(`[${work}]`), r.out);
+  assert.match(r.out, /would index 2 project\(s\)/);
+  assert.match(r.out, /You ran 3 Claude Code sessions in the last 90 days\. With the maître plugin, every new session shows in the lounge and can be answered there\.\nWithout it, the lounge only lists the live ones, read-only\. Install it\? \[y\/N\] /);
+  assert.match(r.out, /3 sessions to classify \(one Haiku call each\)/);
+  assert.ok(r.out.indexOf('3 sessions to classify') < r.out.indexOf('Import them?'), r.out);
+  assert.equal(classified(b).length, 3);
+  const projects = read(historyOf(b)).trim().split('\n').map((l) => (JSON.parse(l) as { project: string }).project).sort();
+  assert.deepEqual(projects, ['blog', 'shop', 'shop']);
+  assert.deepEqual(acted(b).filter((a) => a[0] === 'plugin'), []);
+});
+
+test('declining the import classifies and writes nothing', PTY, async () => {
+  const b = sandbox();
+  withSessions(b);
+  const r = await onTerminal(b, ['--no-plugin'], [[ROOTS_ASK, ''], [/Import them\? \[y\/N\] /, '']]);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /Import them\?/);
+  assert.match(r.out, /maitre history import/);
+  assert.match(r.out, /maitre: set up/);
+  assert.equal(classified(b).length, 0);
+  assert.equal(existsSync(historyOf(b)), false);
+});
+
+test('an import that fails leaves setup done', PTY, async () => {
+  const b = sandbox();
+  withSessions(b);
+  mkdirSync(join(b.mh, 'state'), { recursive: true });
+  writeFileSync(join(b.mh, 'state', 'history.salt'), 'not a salt');
+  const r = await onTerminal(b, ['--no-plugin'], [[ROOTS_ASK, '']]);
+  assert.equal(r.status, 0, r.out);
+  assert.match(r.out, /history not imported: history\.salt/);
+  assert.match(r.out, /maitre: set up/);
+});
+
+test('--yes, --dry-run and no terminal say nothing about past sessions', PTY, async () => {
+  const said = /Claude Code sessions? from the last|You ran|to classify|Import them/;
+  for (const run of [
+    (b: Box) => onTerminal(b, ['--yes'], []),
+    (b: Box) => onTerminal(b, ['--dry-run'], [[ROOTS_ASK, '']]),
+    async (b: Box) => b.run(),
+  ]) {
+    const b = sandbox();
+    const work = withSessions(b);
+    const r = await run(b);
+    assert.equal(r.status, 0, r.out);
+    assert.doesNotMatch(r.out, said);
+    assert.ok(!r.out.includes(work), r.out);
+    assert.equal(classified(b).length, 0);
+  }
+});
+
+test('on a terminal with no past sessions, setup offers no import and counts nothing', PTY, async () => {
+  const b = sandbox();
+  const r = await onTerminal(b, [], [[ROOTS_ASK, ''], [/Install it\? \[y\/N\] /, '']]);
+  assert.equal(r.status, 0, r.out);
+  assert.doesNotMatch(r.out, /from the last 90 days|You ran|to classify|Import them/);
+  assert.ok(r.out.includes('With the maître plugin, every new session shows in the lounge and can be answered there.\nWithout it, the lounge only lists the live ones, read-only. Install it? [y/N] '), r.out);
 });

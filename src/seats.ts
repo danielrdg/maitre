@@ -31,9 +31,10 @@ export function whyPark(rec: RoomRecord, a: RoomActivity, pr: Pick<PrState, 'sta
 
 const withoutSeat = ({ seat: _s, ...r }: RoomRecord): RoomRecord => r;
 
-// What would make a park of this quiet room skip, checked by a dry run too: no session to resume it with,
-// or a draft in its input box (closeRoomTab checks it again right before /exit).
+// What would make a park of this quiet room skip, checked by a dry run too: a backend that cannot type, no
+// session to resume it with, or a draft in its input box (closeRoomTab checks it again right before /exit).
 export async function parkBlocker(rec: RoomRecord, activity: RoomActivity): Promise<string | undefined> {
+  if (!backendFor(rec).canType) return 'its backend cannot type /exit';
   if (activity.session === undefined) return 'no session id';
   return unsentInput(rec);
 }

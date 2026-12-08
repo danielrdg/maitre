@@ -55,10 +55,16 @@ export function isIdle(a: RoomActivity, now: number, idleMs: number): boolean {
   return (a.state === 'ready' || a.state === 'coffee') && a.othersBusy !== true && a.lastEventAt !== undefined && now - a.lastEventAt > idleMs;
 }
 
-// Quiet: parked-worthy silence (ready, coffee, whisky or couch with herdr idle and no countable event for `ms`).
-export function isQuiet(a: RoomActivity, herdr: RoomLiveness, now: number, ms: number): boolean {
+// The run the record names wrote its exit line: its Claude is over, whatever can or cannot be seen of its window.
+export function runExited(rec: Pick<RoomRecord, 'room' | 'run'>, env: NodeJS.ProcessEnv = process.env): boolean {
+  return typeof rec.run === 'string' && readEventsTail(rec.room, env).some((l) => l.event === 'MaitreExit' && l.run === rec.run);
+}
+
+// Quiet: parked-worthy silence (ready, coffee, whisky or couch with the backend's alive() idle and no countable
+// event for `ms`).
+export function isQuiet(a: RoomActivity, live: RoomLiveness, now: number, ms: number): boolean {
   const resting = a.state === 'ready' || a.state === 'coffee' || a.state === 'whisky' || a.state === 'couch';
-  return resting && a.othersBusy !== true && herdr === 'idle' && a.lastEventAt !== undefined && now - a.lastEventAt > ms;
+  return resting && a.othersBusy !== true && live === 'idle' && a.lastEventAt !== undefined && now - a.lastEventAt > ms;
 }
 
 // `running` is the caller's liveness probe; a present couch counts as couched (staleness is the janitor's call).

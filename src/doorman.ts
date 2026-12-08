@@ -45,7 +45,11 @@ export type Admitted = { kind: 'open'; release: () => void } | { kind: 'queued';
 interface Probe {
   names: Set<string>;
   at: number;
+  // There are active rooms and none can be parked (that types) or closed (that reads) by maître.
+  stuck: boolean;
 }
+
+export const WAITS_FOR_USER = 'waits for you to end a room';
 
 const firstLine = (s: string): string => s.split('\n').map((l) => l.trim()).find((l) => l !== '') ?? '';
 const message = (err: unknown): string => firstLine(err instanceof Error ? err.message : String(err)) || 'unknown error';
@@ -54,6 +58,7 @@ const message = (err: unknown): string => firstLine(err instanceof Error ? err.m
 async function probeActive(env: NodeJS.ProcessEnv): Promise<Probe> {
   const at = Date.now();
   const names = new Set<string>();
+  let stuck = true;
   const candidates = listRooms(env)
     .filter(isRecord)
     .map((rec) => ({ rec, activity: roomActivity(rec.room, env), pr: rec.kind === 'code' ? roomPr(rec, env) : undefined }))
@@ -67,10 +72,13 @@ async function probeActive(env: NodeJS.ProcessEnv): Promise<Probe> {
       },
     );
     for (const { rec, activity, pr } of candidates) {
-      if (isActive(rec, activity, (await probeRoom(rec, windows, env)) !== 'not running', pr)) names.add(rec.room);
+      if (!isActive(rec, activity, (await probeRoom(rec, windows, env)) !== 'not running', pr)) continue;
+      names.add(rec.room);
+      const { canRead, canType } = backendFor(rec);
+      if (canRead || canType) stuck = false;
     }
   }
-  return { names, at };
+  return { names, at, stuck: stuck && names.size > 0 };
 }
 
 // Disk only, so it runs under the lock: a room opened since the probe has its record but may have
@@ -83,6 +91,9 @@ function seatsTaken(probe: Probe, live: Reservation[], env: NodeJS.ProcessEnv): 
   for (const r of live) names.add(r.room);
   return names.size;
 }
+
+// What the sidewalk says of the queue; only `hold` keeps a free seat from being taken.
+const waitingReason = (hold: string | undefined, full: boolean, probe: Probe): string | undefined => hold ?? (full && probe.stuck ? WAITS_FOR_USER : undefined);
 
 export async function activeCount(env: NodeJS.ProcessEnv = process.env): Promise<number> {
   return seatsTaken(await probeActive(env), liveReservations(env), env);
@@ -134,7 +145,8 @@ export async function admit(
     const taken = seatsTaken(probe, live, env);
     const hold = seatHold(taken, env);
     if (queue.length === 0 && taken < capacity && hold === undefined) return { kind: 'open', release: reserveUnderLock(room, env) };
-    queue.push({ room, requestIds: [...requestIds], route, queuedAt: Date.now(), attempts: 0, ...(hold !== undefined ? { waiting: hold } : {}) });
+    const waiting = waitingReason(hold, taken >= capacity, probe);
+    queue.push({ room, requestIds: [...requestIds], route, queuedAt: Date.now(), attempts: 0, ...(waiting !== undefined ? { waiting } : {}) });
     writeQueue(queue, env);
     return { kind: 'queued', position: queue.length };
   });
@@ -282,7 +294,8 @@ async function tick(
       const taken = seatsTaken(probe, live, env);
       const hold = seatHold(taken, env);
       const queue = readQueue(env);
-      if (queue.some((e) => e.waiting !== hold)) writeQueue(queue.map(({ waiting: _w, ...e }) => ({ ...e, ...(hold !== undefined ? { waiting: hold } : {}) })), env);
+      const waiting = waitingReason(hold, taken >= capacity, probe);
+      if (queue.some((e) => e.waiting !== waiting)) writeQueue(queue.map(({ waiting: _w, ...e }) => ({ ...e, ...(waiting !== undefined ? { waiting } : {}) })), env);
       if (hold !== undefined || live.some((r) => r.room === head.room) || taken >= capacity) return undefined;
       return { entry: head, release: reserveUnderLock(head.room, env) };
     });

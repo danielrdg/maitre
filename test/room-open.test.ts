@@ -34,9 +34,10 @@ let sb: HerdrSandbox;
 beforeEach(() => {
   sb = herdrSandbox();
   // A close by hand may ask `gh` about a PR and `claude` for the minutes: never the machine's own.
-  for (const [name, body] of [['claude', 'exit 1'], ['gh', "echo '[]'"]] as const) {
-    writeFileSync(join(sb.bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  for (const [name, script] of [['claude', 'fake-claude-router.mjs'], ['gh', 'fake-gh.mjs']]) {
+    writeFileSync(join(sb.bin, name), `#!/bin/sh\nexec "${process.execPath}" "${join(ROOT, 'test', 'fixtures', script)}" "$@"\n`, { mode: 0o755 });
   }
+  Object.assign(process.env, { FAKE_CLAUDE_EXIT: '1', FAKE_CLAUDE_LOG: join(sb.dir, 'claude.log'), FAKE_GH_LOG: join(sb.dir, 'gh.log') });
 });
 
 afterEach(() => sb.restore());

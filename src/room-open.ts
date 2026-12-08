@@ -3,32 +3,27 @@ import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readSync, statSy
 import { join } from 'node:path';
 import { isClosing, ownsClosing } from './closing.js';
 import { countsAsActivity, type HookLine } from './events.js';
-import {
-  HerdrError,
-  RoomBlockedError,
-  agentInfo,
-  closeWorkspace,
-  createLabeledWorkspace,
-  ensureServer,
-  herdrSession,
-  holdsAgent,
-  paneCwd,
-  listPanes,
-  listWorkspaces,
-  type Workspaces,
-  prompt,
-  readPane,
-  runInPane,
-  sendKeys,
-  shellQuote,
-  type AgentInfo,
-} from './herdr.js';
+import { commandLine } from './backends/herdr.js';
 import { defaultScanDeps, openerSession } from './outside.js';
 import { maitreHome, roomDir, roomSlug, sleep, MAITRE_BIN } from './paths.js';
 import { shownText } from './pending.js';
 import { cells, plainOf } from './prompt-screen.js';
 import { dropPrState, readsNotice, roomPr } from './pr-state.js';
 import { readIndex, type Project } from './projects.js';
+import {
+  BackendError,
+  backendFor,
+  defaultBackend,
+  foreign,
+  handleField,
+  handleOf,
+  windowOf,
+  windowsFor,
+  type RoomBackend,
+  type RoomHandle,
+  type RoomLiveness,
+  type Windows,
+} from './room-backend.js';
 import { BRIEF_HEADER, RoomSessions } from './room-state.js';
 import { readFailed, readQueue } from './queue.js';
 import { scopePrefix } from './scope.js';
@@ -43,8 +38,7 @@ export const STARTING_TEXT = 'Room is still starting — check its tab';
 export const TRUST_BLOCKED_TEXT = "Trust this folder? Answer in the lounge or in the room's tab";
 export const TRUST_LINE = 'answer the folder-trust question in the lounge or its tab';
 
-// 'unknown': herdr detects the room's agent but cannot tell its state.
-export type RoomLiveness = 'working' | 'blocked' | 'idle' | 'unknown' | 'not running';
+export type { RoomLiveness };
 
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,63}$/;
 // Linux caps a single argv string at 128 KiB, and the brief reaches claude as one.
@@ -78,20 +72,21 @@ export function roomLabel(rec: Pick<RoomRecord, 'room' | 'project'>): string {
   return `${rec.project ?? 'scratch'} / ${rec.room}`;
 }
 
+// A running room's pane, in the backend its record names.
+interface Pane {
+  backend: RoomBackend;
+  handle: RoomHandle;
+}
+const paneOf = (rec: RoomRecord): Pane => ({ backend: backendFor(rec), handle: handleOf(rec)! });
+
 // herdr restores tabs after a restart as bare shells with new ids, and could in principle hand a stored
 // pane id to another tab: a room runs only if its own tab is still there and holds a live agent.
-export async function probeRoom(rec: RoomRecord, workspaces?: Workspaces, env: NodeJS.ProcessEnv = process.env): Promise<RoomLiveness> {
-  const h = rec.herdr;
-  if (h === undefined || h.session !== herdrSession(env)) return 'not running';
-  const list = workspaces ?? (await listWorkspaces());
-  if (!list.some((w) => w.id === h.workspaceId && w.label === roomLabel(rec))) return 'not running';
-  return liveness(await agentInfo(h.paneId));
-}
-
-// A bare shell has no detected agent; a detected agent counts even when its status is unknown.
-export function liveness(info: AgentInfo): RoomLiveness {
-  if (info.status === 'working' || info.status === 'blocked' || info.status === 'idle') return info.status;
-  return info.agent !== undefined && info.status === 'unknown' ? 'unknown' : 'not running';
+export async function probeRoom(rec: RoomRecord, windows?: Windows, env: NodeJS.ProcessEnv = process.env): Promise<RoomLiveness> {
+  const handle = handleOf(rec);
+  if (handle === undefined || foreign(rec, env)) return 'not running';
+  const backend = backendFor(rec);
+  const live = await backend.alive(handle, { label: roomLabel(rec), windows: windows ?? (await backend.list()) });
+  return live === 'gone' ? 'not running' : live;
 }
 
 // Only `closedAt`, on the record as it is on disk: the caller's copy may predate a close (closedBy, its
@@ -109,13 +104,13 @@ export function markRunning(rec: RoomRecord, env: NodeJS.ProcessEnv = process.en
 }
 
 // Every tab with this label except `keep`: herdr may have restored copies under new ids.
-export async function closeLabeledTabs(label: string, workspaces: Workspaces, keep?: string): Promise<void> {
-  for (const w of workspaces) {
+export async function closeLabeledTabs(backend: RoomBackend, label: string, windows: Windows, keep?: string): Promise<void> {
+  for (const w of windows) {
     if (w.label !== label || w.id === keep) continue;
     try {
-      await closeWorkspace(w.id);
+      await backend.close(w.id);
     } catch (e) {
-      if (!(e instanceof HerdrError && e.code === 'workspace_not_found')) throw e;
+      if (!(e instanceof BackendError && e.code === 'workspace_not_found')) throw e;
     }
   }
 }
@@ -123,18 +118,18 @@ export async function closeLabeledTabs(label: string, workspaces: Workspaces, ke
 // The room's label, and its record's own tab under another label. herdr numbers tabs from w1 again after a
 // restart with none, so the id alone proves nothing: every pane must also sit in the room's directory, and a
 // tab that holds an agent is never closed this way.
-export async function closeRoomTabs(rec: RoomRecord, workspaces: Workspaces, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+export async function closeRoomTabs(rec: RoomRecord, windows: Windows, env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const backend = backendFor(rec);
   const label = roomLabel(rec);
-  await closeLabeledTabs(label, workspaces);
-  const h = rec.herdr;
-  if (h === undefined || h.session !== herdrSession(env)) return;
-  const own = workspaces.find((w) => w.id === h.workspaceId);
+  await closeLabeledTabs(backend, label, windows);
+  if (handleOf(rec) === undefined || foreign(rec, env)) return;
+  const own = windows.find((w) => w.id === windowOf(rec));
   if (own === undefined || own.label === label) return;
   try {
-    for (const pane of await listPanes(own.id)) if ((await paneCwd(pane)) !== rec.dir) return;
-    if (!(await holdsAgent(own.id))) await closeWorkspace(own.id);
+    for (const pane of await backend.panes(own.id)) if ((await backend.cwd(pane)) !== rec.dir) return;
+    if (!(await backend.holdsAgent(own.id))) await backend.close(own.id);
   } catch (e) {
-    if (!(e instanceof HerdrError && (e.code === 'workspace_not_found' || e.code === 'pane_not_found'))) throw e;
+    if (!(e instanceof BackendError && (e.code === 'workspace_not_found' || e.code === 'pane_not_found'))) throw e;
   }
 }
 
@@ -155,17 +150,20 @@ export function writeBrief(room: string, brief: string, env: NodeJS.ProcessEnv):
 
 // What a room's tab runs, for an open and for a wake alike: a wake adds only `--resume <session>`.
 // `run`: an id `maitre room run` writes on its exit line, so a wake tells its own run's end from another's.
-export function roomPaneCommand(room: string, model: string, opts: { briefPath?: string; resume?: string; run?: string } = {}, env: NodeJS.ProcessEnv = process.env): string {
+export function roomArgv(room: string, model: string, opts: { briefPath?: string; resume?: string; run?: string } = {}, env: NodeJS.ProcessEnv = process.env): string[] {
   const run = opts.run !== undefined ? ['--run', opts.run] : [];
   const brief = opts.briefPath !== undefined ? ['--brief-file', opts.briefPath] : [];
   const resume = opts.resume !== undefined ? ['--resume', opts.resume] : [];
   // One scope per room: out of memory, the heaviest room dies alone (its builds included), not all of them.
   const scope = scopePrefix(`maitre-room-${room}-${opts.run ?? randomBytes(8).toString('hex')}`, ['OOMPolicy=continue'], env) ?? [];
-  const cmd = [...scope, MAITRE_BIN, 'room', 'run', room, ...run, ...brief, '--', '--model', model, ...resume].map(shellQuote).join(' ');
+  const argv = [...scope, MAITRE_BIN, 'room', 'run', room, ...run, ...brief, '--', '--model', model, ...resume];
   // herdr types the command into a shell: a control character would split or alter it.
-  if (/[\x00-\x1f\x7f]/.test(cmd)) throw new Error('the room command contains a control character');
-  return cmd;
+  if (argv.some((a) => /[\x00-\x1f\x7f]/.test(a))) throw new Error('the room command contains a control character');
+  return argv;
 }
+
+// roomArgv as the line herdr types.
+export const roomPaneCommand = (...args: Parameters<typeof roomArgv>): string => commandLine(roomArgv(...args));
 
 // needsTrust: the room waits on Claude Code's folder-trust question, which only the user may answer.
 export type OpenedRoom = RoomRecord & { warnings: string[]; needsTrust: boolean };
@@ -195,28 +193,33 @@ export async function openRoom(
   const project = opts.project === undefined ? undefined : findProject(opts.project, env);
 
   if (isClosing(room, env)) throw new Error(`${room} is closing`);
-  await ensureServer(env);
+  const backend = defaultBackend(env);
+  await backend.ready(env);
   const prev = readRoom(room, env);
-  const workspaces = await listWorkspaces();
+  const windows = await backend.list();
   if (prev !== undefined) {
-    if ((await probeRoom(prev, workspaces, env)) !== 'not running') throw new Error(`room ${room} is already open`);
-    if (stillStarting(prev, workspaces, env)) throw stillStartingError(room, 'room ');
+    // The room may have run in another backend than the one new rooms open in.
+    const was = backendFor(prev);
+    if (was !== backend) await was.ready(env);
+    const before = was === backend ? windows : await was.list();
+    if ((await probeRoom(prev, before, env)) !== 'not running') throw new Error(`room ${room} is already open`);
+    if (stillStarting(prev, before, env)) throw stillStartingError(room, 'room ');
     // A fresh open would drop the session the room parked with, and its pr.json.
     if (prev.seat !== undefined && prev.closedBy === undefined) {
       throw new Error(`room ${room} is parked — wake it with: maitre room wake ${room} (or close it first with: maitre room close ${room})`);
     }
-    const lost = await lostClaude(prev, env, workspaces);
+    const lost = await lostClaude(prev, env, before);
     if (lost !== undefined) throw new Error(`room ${room} was not opened: ${lost} — check that tab (or exit it there), then open it again`);
   }
   // A tab under the room's label that its record does not name: an open that died before writing the record
   // (herdr's restored copies are bare shells). One whose Claude runs got the brief already: never closed,
   // never doubled.
   const labels = new Set([roomLabel({ room, project: project?.name }), ...(prev !== undefined ? [roomLabel(prev)] : [])]);
-  for (const w of workspaces) {
-    if (!labels.has(w.label) || w.id === prev?.herdr?.workspaceId) continue;
-    if (await holdsAgent(w.id)) throw new Error(`an earlier open of ${room} left a tab with Claude running (its record was never written) — check that tab, close it in herdr, then open the room again`);
+  for (const w of windows) {
+    if (!labels.has(w.label) || (prev !== undefined && w.id === windowOf(prev))) continue;
+    if (await backend.holdsAgent(w.id)) throw new Error(`an earlier open of ${room} left a tab with Claude running (its record was never written) — check that tab, close it in herdr, then open the room again`);
   }
-  for (const label of labels) await closeLabeledTabs(label, workspaces);
+  for (const label of labels) await closeLabeledTabs(backend, label, windows);
 
   let dir: string;
   let branch: string | undefined;
@@ -224,12 +227,13 @@ export async function openRoom(
   if (project !== undefined) ({ dir, branch, warnings } = createWorktree(project, room, env));
   else dir = createScratch(room, env);
 
-  let ws: { workspaceId: string; paneId: string } | undefined;
+  let handle: RoomHandle | undefined;
   try {
     const briefPath = writeBrief(room, opts.brief, env);
-    ws = await createRoomTab({ room, project: project?.name, dir }, env);
     const run = randomBytes(8).toString('hex');
-    const trust = await startInTab(room, dir, ws.paneId, roomPaneCommand(room, opts.model, { briefPath, run }), env, timing);
+    const offset = fileSize(roomEventsFile(room, env));
+    handle = await openRoomTab(backend, { room, project: project?.name, dir }, roomArgv(room, opts.model, { briefPath, run }), env);
+    const trust = await awaitStart(room, dir, { backend, handle, offset }, env, timing);
     // The doorman's own ancestors never asked for the room.
     const opener = opts.fromQueue === undefined ? openerSession(defaultScanDeps(env)) : undefined;
     const rec: RoomRecord = {
@@ -240,7 +244,7 @@ export async function openRoom(
       ...(branch !== undefined ? { branch } : {}),
       model: opts.model,
       taskType: opts.taskType,
-      herdr: { session: herdrSession(env), workspaceId: ws.workspaceId, paneId: ws.paneId },
+      ...handleField(backend, handle),
       createdAt: Date.now(),
       ...(opener !== undefined ? { openedBy: { session: opener } } : {}),
       ...(opts.fromQueue !== undefined ? { fromQueue: opts.fromQueue } : {}),
@@ -255,29 +259,34 @@ export async function openRoom(
     writeRoom(rec, env);
     return { ...rec, warnings, needsTrust: trust === 'needs-you' };
   } catch (err) {
-    if (ws !== undefined) await closeWorkspace(ws.workspaceId).catch(() => {});
+    if (handle !== undefined) await backend.close(backend.windowOf(handle)).catch(() => {});
     throw err;
   }
 }
 
-export function createRoomTab(rec: { room: string; project?: string; dir: string }, env: NodeJS.ProcessEnv): Promise<{ workspaceId: string; paneId: string }> {
-  return createLabeledWorkspace({ cwd: rec.dir, label: roomLabel(rec), env: { MAITRE_ROOM: rec.room, MAITRE_HOME: maitreHome(env), MAITRE_HERDR_SESSION: herdrSession(env) } });
+export function openRoomTab(
+  backend: RoomBackend,
+  rec: { room: string; project?: string; dir: string },
+  argv: string[],
+  env: NodeJS.ProcessEnv,
+  drop?: (handle: RoomHandle, failure: unknown) => Promise<void>,
+): Promise<RoomHandle> {
+  return backend.open({ label: roomLabel(rec), cwd: rec.dir, argv, env: { MAITRE_ROOM: rec.room, MAITRE_HOME: maitreHome(env), ...backend.sessionVar(env) } }, drop);
 }
 
-// Runs a fresh Claude (one with a brief) in the room's new tab and waits for it like an open does.
-export async function startInTab(
+// Waits for the fresh Claude (one with a brief) of the room's new tab, like an open does. `offset`: the size
+// of the room's events before the tab was opened.
+export async function awaitStart(
   room: string,
   dir: string,
-  paneId: string,
-  command: string,
+  tab: { backend: RoomBackend; handle: RoomHandle; offset: number },
   env: NodeJS.ProcessEnv,
   timing: { trustTimeoutMs?: number; pollMs?: number; resumes?: string; run?: string },
 ): Promise<TrustResult> {
   const events = roomEventsFile(room, env);
-  const offset = fileSize(events);
-  await runInPane(paneId, command);
-  const started = () => sessionStarted(events, offset);
-  const trust = await handleTrust(paneId, dir, {
+  const started = () => sessionStarted(events, tab.offset);
+  const trust = await handleTrust(tab.handle, dir, {
+    backend: tab.backend,
     timeoutMs: timing.trustTimeoutMs,
     pollMs: timing.pollMs,
     env,
@@ -469,9 +478,11 @@ export function holdsTyped(screen: string, text: string): boolean {
   return held !== undefined && held !== '' && sameTyped(held, text);
 }
 
-async function boxText(paneId: string): Promise<string | undefined> {
+const readAnsi = ({ backend, handle }: Pane): Promise<string> => backend.read(handle, { ansi: true });
+
+async function boxText(pane: Pane): Promise<string | undefined> {
   try {
-    return inputText(await readPane(paneId, undefined, { ansi: true }));
+    return inputText(await readAnsi(pane));
   } catch {
     return undefined;
   }
@@ -535,18 +546,20 @@ async function deliverHeld(slug: string, text: string, env: NodeJS.ProcessEnv, o
   closing();
   if (text.trim() === '') throw new Error('nothing to send');
   if (Buffer.byteLength(text) > MAX_BRIEF_BYTES) throw new Error(`the message is too long (at most ${MAX_BRIEF_BYTES} bytes)`);
-  await ensureServer(env);
-  const workspaces = await listWorkspaces();
-  const live = await probeRoom(rec, workspaces, env);
+  const backend = backendFor(rec);
+  await backend.ready(env);
+  const windows = await backend.list();
+  const live = await probeRoom(rec, windows, env);
   if (live === 'not running') {
-    if (stillStarting(rec, workspaces, env)) throw stillStartingError(slug, 'room ');
+    if (stillStarting(rec, windows, env)) throw stillStartingError(slug, 'room ');
     markNotRunning(rec, env);
     throw notRunning(rec, env);
   }
   if (live === 'blocked') throw waitingOnYou(slug);
   closing();
   // The last look before typing: whatever the box holds would be sent along with the text.
-  const unsent = await boxEmpty(rec.herdr!.paneId, opts.boxWaitMs ?? BOX_WAIT_MS);
+  const pane = paneOf(rec);
+  const unsent = await boxEmpty(rec, opts.boxWaitMs ?? BOX_WAIT_MS);
   if (unsent !== undefined) throw new DraftInBox(slug, unsent);
   if (opts.beforeTyping !== undefined && !opts.beforeTyping()) throw new StaleDelivery(slug);
   // Again right before typing: a close that took the marker since would type /exit after the request.
@@ -554,9 +567,9 @@ async function deliverHeld(slug: string, text: string, env: NodeJS.ProcessEnv, o
   const file = join(roomDir(slug, env), 'events.jsonl');
   const offset = fileSize(file);
   try {
-    await prompt(rec.herdr!.paneId, text, { wait: false });
+    await backend.prompt(pane.handle, text);
   } catch (e) {
-    if (e instanceof RoomBlockedError) throw waitingOnYou(slug);
+    if (e instanceof BackendError && e.code === 'agent_blocked') throw waitingOnYou(slug);
     opts.typed?.();
     throw new MaybeTyped(slug, e);
   }
@@ -564,29 +577,28 @@ async function deliverHeld(slug: string, text: string, env: NodeJS.ProcessEnv, o
   const ms = opts.confirmMs ?? CONFIRM_MS;
   const busy = live === 'working';
   if (await confirmed(file, offset, text, ms)) return { result: 'delivered', busy };
-  const paneId = rec.herdr!.paneId;
   // A busy room takes the text into its running turn: only a box that no longer holds it says so.
   if (busy && opts.woken !== true) {
-    const held = await boxText(paneId);
+    const held = await boxText(pane);
     if (held !== undefined && !sameTyped(held, text)) return { result: 'unconfirmed', busy: true };
   }
-  const sent = await enterIfTyped(rec, paneId, text, () => confirmed(file, offset, text, 0), opts.watchMs ?? opts.confirmMs ?? WATCH_MS, env);
+  const sent = await enterIfTyped(rec, pane, text, () => confirmed(file, offset, text, 0), opts.watchMs ?? opts.confirmMs ?? WATCH_MS, env);
   if (sent && (await confirmed(file, offset, text, ms))) return { result: 'delivered', busy };
   // The box no longer holds the text after maître's Enter: the hook line may just be late.
-  if (sent && !holdsTyped(await readOr(paneId), text) && (await confirmed(file, offset, text, LATE_HOOK_MS))) return { result: 'delivered', busy };
+  if (sent && !holdsTyped(await readOr(pane), text) && (await confirmed(file, offset, text, LATE_HOOK_MS))) return { result: 'delivered', busy };
   if (confirmedNow(file, offset, text)) return { result: 'delivered', busy };
   // Under very high load the hook line came 16 s after maître's own Enter (a load of about 93): see whether
   // that Enter started a turn.
-  if (sent && (await startedTurn(rec, paneId, env))) return { result: 'delivered', busy };
+  if (sent && (await startedTurn(rec, pane, env))) return { result: 'delivered', busy };
   return { result: 'unsent', busy };
 }
 
 // undefined once the box shows empty. A draft is final at once; a box that is not there yet, or cannot be read,
 // is read again until waitMs is over.
-async function boxEmpty(paneId: string, waitMs: number): Promise<string | undefined> {
+async function boxEmpty(rec: RoomRecord, waitMs: number): Promise<string | undefined> {
   const until = Date.now() + waitMs;
   for (;;) {
-    const unsent = await unsentInput(paneId);
+    const unsent = await unsentInput(rec);
     if (unsent === undefined || unsent === UNSENT_TEXT || Date.now() >= until) return unsent;
     await sleep(Math.min(BOX_RETRY_MS, Math.max(1, until - Date.now())));
   }
@@ -595,10 +607,10 @@ async function boxEmpty(paneId: string, waitMs: number): Promise<string | undefi
 // Only after maître's own Enter, which it pressed over a box holding exactly its text: the box now empty,
 // and Claude at work (its "esc to interrupt" line right above the box, or herdr saying working). A pane that
 // cannot be read says nothing.
-async function startedTurn(rec: RoomRecord, paneId: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+async function startedTurn(rec: RoomRecord, pane: Pane, env: NodeJS.ProcessEnv): Promise<boolean> {
   let screen: string;
   try {
-    screen = await readPane(paneId, undefined, { ansi: true });
+    screen = await readAnsi(pane);
   } catch {
     return false;
   }
@@ -611,9 +623,9 @@ async function startedTurn(rec: RoomRecord, paneId: string, env: NodeJS.ProcessE
   }
 }
 
-async function readOr(paneId: string): Promise<string> {
+async function readOr(pane: Pane): Promise<string> {
   try {
-    return await readPane(paneId, undefined, { ansi: true });
+    return await readAnsi(pane);
   } catch {
     return '';
   }
@@ -625,12 +637,12 @@ const confirmedNow = (file: string, offset: number, text: string): boolean =>
 // Watches the input box of an unconfirmed delivery (Claude Code still finishing its start can show the typed
 // text late) and presses Enter once when it holds exactly maître's text, read twice and with the room
 // still there. Never over anything else. true: Enter was pressed; false: confirmed meanwhile, or not pressed.
-async function enterIfTyped(rec: RoomRecord, paneId: string, text: string, done: () => Promise<boolean>, watchMs: number, env: NodeJS.ProcessEnv): Promise<boolean> {
+async function enterIfTyped(rec: RoomRecord, pane: Pane, text: string, done: () => Promise<boolean>, watchMs: number, env: NodeJS.ProcessEnv): Promise<boolean> {
   const until = Date.now() + watchMs;
   const every = Math.min(BOX_POLL_MS, Math.max(20, Math.floor(watchMs / 5)));
   for (;;) {
     if (await done()) return false;
-    const held = await boxText(paneId);
+    const held = await boxText(pane);
     if (held !== undefined && held !== '') {
       if (!sameTyped(held, text)) return false;
       await sleep(RETYPE_MS);
@@ -642,13 +654,13 @@ async function enterIfTyped(rec: RoomRecord, paneId: string, text: string, done:
         return false;
       }
       if (live !== 'idle' && live !== 'unknown') return false;
-      const still = await boxText(paneId);
+      const still = await boxText(pane);
       if (still === undefined || still === '') {
         if (await done()) return false;
       } else {
         if (!sameTyped(still, text)) return false;
         try {
-          await sendKeys(paneId, 'enter');
+          await pane.backend.keys(pane.handle, 'enter');
         } catch {
           return false;
         }
@@ -746,13 +758,15 @@ export async function listRoomRows(env: NodeJS.ProcessEnv = process.env, opts: {
   const rows: RoomRow[] = [];
   if (recs.length > 0) {
     // Listing never starts herdr: with no server there are no tabs.
-    const workspaces = await listWorkspaces(env).catch((e: unknown) => {
-      if (e instanceof HerdrError && e.code === 'server_not_running') return [];
-      throw e;
-    });
+    const windows = await windowsFor(recs, (backend) =>
+      backend.list(env).catch((e: unknown) => {
+        if (e instanceof BackendError && e.code === 'server_not_running') return [];
+        throw e;
+      }),
+    );
     for (const rec of recs) {
-      const herdr = await probeRoom(rec, workspaces, env);
-      const starting = herdr === 'not running' && stillStarting(rec, workspaces, env);
+      const herdr = await probeRoom(rec, windows, env);
+      const starting = herdr === 'not running' && stillStarting(rec, windows, env);
       if (herdr === 'not running' && !starting) markNotRunning(rec, env);
       rows.push({
         room: rec.room,
@@ -790,10 +804,11 @@ export async function listRoomRows(env: NodeJS.ProcessEnv = process.env, opts: {
   return rows;
 }
 
-async function waitForExit(paneId: string, ms: number): Promise<void> {
+async function waitForExit({ backend, handle }: Pane, ms: number): Promise<void> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
-    if (liveness(await agentInfo(paneId)) === 'not running') return;
+    const live = await backend.alive(handle);
+    if (live === 'not running' || live === 'gone') return;
     await sleep(POLL_MS);
   }
 }
@@ -858,10 +873,10 @@ export function workingShown(screen: string): boolean {
 }
 
 // A reason not to /exit the room: what its input box holds, or that it could not be read (the safe side).
-export async function unsentInput(paneId: string): Promise<string | undefined> {
+export async function unsentInput(rec: RoomRecord): Promise<string | undefined> {
   let screen: string;
   try {
-    screen = await readPane(paneId, undefined, { ansi: true });
+    screen = await readAnsi(paneOf(rec));
   } catch (err) {
     return `could not read its input: ${(err as Error).message.split('\n')[0]}`;
   }
@@ -873,15 +888,14 @@ export async function unsentInput(paneId: string): Promise<string | undefined> {
 // herdr not detecting a room's Claude does not prove it gone. In the room's own tab, without the exit line of
 // the run its record names, Claude's input box on screen says it may still be there (with a draft): a reason
 // not to close that tab. undefined: the tab is gone, its run ended, or it shows no input box.
-export async function lostClaude(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env, workspaces?: Workspaces): Promise<string | undefined> {
-  const h = rec.herdr;
-  if (h === undefined || h.session !== herdrSession(env)) return undefined;
-  const list = workspaces ?? (await listWorkspaces());
-  if (!list.some((w) => w.id === h.workspaceId && w.label === roomLabel(rec))) return undefined;
+export async function lostClaude(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env, windows?: Windows): Promise<string | undefined> {
+  if (handleOf(rec) === undefined || foreign(rec, env)) return undefined;
+  const list = windows ?? (await backendFor(rec).list());
+  if (!list.some((w) => w.id === windowOf(rec) && w.label === roomLabel(rec))) return undefined;
   if (typeof rec.run === 'string' && readEventsTail(rec.room, env).some((l) => l.event === 'MaitreExit' && l.run === rec.run)) return undefined;
   let screen: string;
   try {
-    screen = await readPane(h.paneId, undefined, { ansi: true });
+    screen = await readAnsi(paneOf(rec));
   } catch (err) {
     return `could not read its tab: ${(err as Error).message.split('\n')[0]}`;
   }
@@ -897,37 +911,39 @@ export async function closeRoomTab(
   env: NodeJS.ProcessEnv = process.env,
   opts: { exitTimeoutMs?: number; by?: 'janitor' | 'user' } = {},
 ): Promise<RoomLiveness> {
-  await ensureServer(env);
-  const workspaces = await listWorkspaces();
-  const live = await probeRoom(rec, workspaces, env);
+  const backend = backendFor(rec);
+  await backend.ready(env);
+  const windows = await backend.list();
+  const live = await probeRoom(rec, windows, env);
   if (opts.by === 'janitor' && live !== 'idle' && live !== 'not running') throw new CloseStopped(rec.room, 'active', 'room became active');
   if (live === 'not running') {
-    const lost = await lostClaude(rec, env, workspaces);
+    const lost = await lostClaude(rec, env, windows);
     if (lost !== undefined) throw new CloseStopped(rec.room, 'input', lost);
   }
   if (live === 'idle') {
-    const unsent = await unsentInput(rec.herdr!.paneId);
+    const unsent = await unsentInput(rec);
     if (unsent !== undefined) throw new CloseStopped(rec.room, 'input', unsent);
     try {
-      await prompt(rec.herdr!.paneId, '/exit', { wait: false });
-      await waitForExit(rec.herdr!.paneId, opts.exitTimeoutMs ?? EXIT_MS);
+      const pane = paneOf(rec);
+      await pane.backend.prompt(pane.handle, '/exit');
+      await waitForExit(pane, opts.exitTimeoutMs ?? EXIT_MS);
     } catch {
       // Closing the tab ends the session anyway.
     }
   }
-  await closeRoomTabs(rec, workspaces, env);
+  await closeRoomTabs(rec, windows, env);
   return live;
 }
 
 // For a close by hand, before its minutes are written: the same input check closeRoomTab makes again.
 export async function checkInput(rec: RoomRecord, env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  await ensureServer(env);
+  await backendFor(rec).ready(env);
   const live = await probeRoom(rec, undefined, env);
   if (live === 'not running') {
     const lost = await lostClaude(rec, env);
     if (lost !== undefined) throw new CloseStopped(rec.room, 'input', lost);
   }
   if (live !== 'idle') return;
-  const unsent = await unsentInput(rec.herdr!.paneId);
+  const unsent = await unsentInput(rec);
   if (unsent !== undefined) throw new CloseStopped(rec.room, 'input', unsent);
 }

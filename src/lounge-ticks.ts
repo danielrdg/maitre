@@ -1,7 +1,7 @@
 import { releaseClosing, retryClosings, takeClosing } from './closing.js';
 import { DEFAULTS, settings } from './config.js';
 import { doormanTick, type DoormanResult } from './doorman.js';
-import { ensureServer } from './herdr.js';
+import { backendFor } from './room-backend.js';
 import { janitorTick, type JanitorDecision } from './janitor.js';
 import { notifyDesktop } from './open-app.js';
 import { passTicker } from './pass.js';
@@ -91,7 +91,7 @@ export function noticeLine(kind: 'ci' | 'review', url: string, login?: string): 
 }
 
 async function liveness(rec: RoomRecord, env: NodeJS.ProcessEnv): Promise<RoomLiveness> {
-  await ensureServer(env);
+  await backendFor(rec).ready(env);
   return probeRoom(rec, undefined, env);
 }
 

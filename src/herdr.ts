@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { BackendError, HERDR_INSTALL } from './backends/error.js';
 import { cleanEnv } from './env.js';
 import { maitreHome } from './paths.js';
 import { scopePrefix } from './scope.js';
@@ -9,15 +10,11 @@ import { unsafeLine } from './text.js';
 
 export type PaneStatus = 'working' | 'blocked' | 'idle' | 'unknown' | 'gone';
 
-export class HerdrError extends Error {
-  constructor(
-    readonly code: string,
-    message: string,
-    readonly argv: string[],
-    // Killed at maître's own timeout: the call may have done its work before it was killed.
-    readonly timedOut = false,
-  ) {
-    super(message);
+export { HERDR_INSTALL };
+
+export class HerdrError extends BackendError {
+  constructor(code: string, message: string, argv: string[], timedOut = false) {
+    super(code, message, argv, timedOut);
     this.name = 'HerdrError';
   }
 }
@@ -28,8 +25,6 @@ export class RoomBlockedError extends HerdrError {
     this.name = 'RoomBlockedError';
   }
 }
-
-export const HERDR_INSTALL = 'herdr was not found on PATH; install it from https://herdr.dev (maître is tested with 0.8.2)';
 
 const SERVER_START_TIMEOUT_MS = 10_000;
 // Every call answers within this; a hung herdr is killed so its caller (the lounge's ticks) moves on.

@@ -1,9 +1,9 @@
 import { isClosing } from './closing.js';
 import { ANSWERED_EVENT } from './events.js';
-import { agentInfo, readPane, sendKeys } from './herdr.js';
+import { backendFor, handleOf, type RoomBackend, type RoomHandle } from './room-backend.js';
 import { roomSlug, sleep } from './paths.js';
 import { cells, plainOf, promptShown } from './prompt-screen.js';
-import { fileSize, isRecord, liveness, linesSince, probeRoom, readEventsTail, roomEventsFile } from './room-open.js';
+import { fileSize, isRecord, linesSince, probeRoom, readEventsTail, roomEventsFile } from './room-open.js';
 import { ownState, startingOnly } from './room-state.js';
 import { readRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
@@ -53,9 +53,14 @@ function noteNow(room: string, since: number, env: NodeJS.ProcessEnv): boolean {
   return b !== undefined && startingOnly(s!) && b.trust === true && b.since === since && b.answered !== true;
 }
 
-async function screenNow(paneId: string): Promise<{ ansi: string; plain: string } | undefined> {
+interface Pane {
+  backend: RoomBackend;
+  handle: RoomHandle;
+}
+
+async function screenNow({ backend, handle }: Pane): Promise<{ ansi: string; plain: string } | undefined> {
   try {
-    const ansi = await readPane(paneId, undefined, { ansi: true });
+    const ansi = await backend.read(handle, { ansi: true });
     return { ansi, plain: ansi.split('\n').map((l) => plainOf(cells(l))).join('\n') };
   } catch {
     return undefined;
@@ -86,13 +91,13 @@ export async function answerTrust(room: string, choice: TrustChoice, since: numb
 
 async function answerLocked(room: string, choice: TrustChoice, since: number, env: NodeJS.ProcessEnv, deps: { confirmMs?: number; pollMs?: number }): Promise<TrustAnswerResult> {
   const raw: unknown = readRoom(room, env);
-  if (typeof raw !== 'object' || raw === null || !isRecord(raw as RoomRecord) || (raw as RoomRecord).herdr === undefined) return refuse(`no running room named ${room}`);
+  if (typeof raw !== 'object' || raw === null || !isRecord(raw as RoomRecord) || handleOf(raw as RoomRecord) === undefined) return refuse(`no running room named ${room}`);
   const rec = raw as RoomRecord;
-  const paneId = rec.herdr!.paneId;
+  const pane: Pane = { backend: backendFor(rec), handle: handleOf(rec)! };
   if (isClosing(room, env)) return refuse(`${room} is closing`);
   if (!noteNow(room, since, env)) return moved();
   if ((await probeRoom(rec, undefined, env)) !== 'blocked') return moved();
-  const shown = await screenNow(paneId);
+  const shown = await screenNow(pane);
   if (shown === undefined) return refuse(TRUST_NO_MATCH);
   if (!trustDialogShown(shown.plain)) return moved();
   // A prompt box on screen means the dialog's phrase is only quoted somewhere.
@@ -102,17 +107,17 @@ async function answerLocked(room: string, choice: TrustChoice, since: number, en
   if (sentFor.get(room) === since) return refuse(`${room}: ${TRUST_SENT_ONCE}`);
   // Again right before the key: a hook line, a close or herdr leaving blocked since the reads above wins.
   if (!noteNow(room, since, env) || isClosing(room, env)) return moved();
-  if ((await agentInfo(paneId)).status !== 'blocked') return moved();
+  if ((await pane.backend.alive(pane.handle)) !== 'blocked') return moved();
 
   const file = roomEventsFile(room, env);
   const offset = fileSize(file);
   sentFor.set(room, since);
   try {
-    await sendKeys(paneId, ...keys);
+    await pane.backend.keys(pane.handle, ...keys);
   } catch {
     return refuse(TRUST_MAYBE_NOT);
   }
-  if (!(await confirmed(paneId, file, offset, choice, deps.confirmMs ?? CONFIRM_MS, deps.pollMs ?? POLL_MS))) return refuse(`${room}: ${TRUST_MAYBE_NOT}`);
+  if (!(await confirmed(pane, file, offset, choice, deps.confirmMs ?? CONFIRM_MS, deps.pollMs ?? POLL_MS))) return refuse(`${room}: ${TRUST_MAYBE_NOT}`);
   const lines = [choice === 'yes' ? `${room}: trusted its folder` : `${room}: did not trust its folder, so its Claude exits`];
   try {
     appendRoomLine(room, ANSWERED_EVENT, { declared_since: since, kind: 'trust', choice }, env);
@@ -124,27 +129,26 @@ async function answerLocked(room: string, choice: TrustChoice, since: number, en
 
 // Yes: the dialog gone and this launch's session started, or herdr sees an idle or working Claude. No: the
 // dialog gone and the room's command ended, or no Claude left in the tab.
-async function confirmed(paneId: string, file: string, offset: number, choice: TrustChoice, ms: number, every: number): Promise<boolean> {
+async function confirmed(pane: Pane, file: string, offset: number, choice: TrustChoice, ms: number, every: number): Promise<boolean> {
   const deadline = Date.now() + ms;
   for (;;) {
-    if (await settled(paneId, file, offset, choice)) return true;
+    if (await settled(pane, file, offset, choice)) return true;
     if (Date.now() >= deadline) return false;
     await sleep(Math.max(1, Math.min(every, deadline - Date.now())));
   }
 }
 
-async function settled(paneId: string, file: string, offset: number, choice: TrustChoice): Promise<boolean> {
+async function settled(pane: Pane, file: string, offset: number, choice: TrustChoice): Promise<boolean> {
   const since = linesSince(file, offset);
   const main = (event: string) => since.some((l) => l.event === event && l.agent_id === undefined && l.outside !== true);
   let live: string;
   try {
-    const info = await agentInfo(paneId);
-    live = info.status === 'gone' ? 'gone' : liveness(info);
+    live = await pane.backend.alive(pane.handle);
   } catch {
     return false;
   }
   if (choice === 'no' && (live === 'gone' || main('MaitreExit'))) return true;
-  const s = await screenNow(paneId);
+  const s = await screenNow(pane);
   if (s === undefined || trustDialogShown(s.plain)) return false;
   if (choice === 'yes') return main('SessionStart') || live === 'idle' || live === 'working';
   return live === 'not running';

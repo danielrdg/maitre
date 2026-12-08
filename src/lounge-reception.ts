@@ -4,7 +4,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { cleanEnv } from './env.js';
 import { FloorError, setTheme } from './floors.js';
-import { HerdrError, focusWorkspace, herdrSession, listWorkspaces } from './herdr.js';
+import { attachArgv, herdrBackend } from './backends/herdr.js';
+import { BackendError, backendFor, handleOf, windowOf, type RoomBackend, type Windows } from './room-backend.js';
 import type { LoungeAuth } from './lounge-server.js';
 import { roomSlug } from './paths.js';
 import { HIDDEN_QUESTION, NO_MATCH, answerRoom, type Answer, type AnswerResult } from './answer.js';
@@ -193,8 +194,12 @@ export function terminalFor(env: NodeJS.ProcessEnv, attach: string[]): TerminalC
   return undefined;
 }
 
-export function terminalCommand(env: NodeJS.ProcessEnv, session = herdrSession(env)): TerminalCommand | undefined {
-  return terminalFor(env, [which('herdr', env) ?? 'herdr', '--session', session]);
+// The terminal that runs a backend's attach command, with its program found on PATH.
+const attachTerminal = (env: NodeJS.ProcessEnv, [cmd, ...args]: string[]): TerminalCommand | undefined => terminalFor(env, [which(cmd!, env) ?? cmd!, ...args]);
+
+// herdr's, for the user's own sessions too (session-actions.ts).
+export function terminalCommand(env: NodeJS.ProcessEnv, session = herdrBackend.instance(env)): TerminalCommand | undefined {
+  return attachTerminal(env, attachArgv(session));
 }
 
 const hasDisplay = (env: NodeJS.ProcessEnv) => Boolean(env.DISPLAY) || Boolean(env.WAYLAND_DISPLAY);
@@ -338,24 +343,25 @@ function registered(room: string, env: NodeJS.ProcessEnv): RoomRecord | undefine
 async function terminal(res: ServerResponse, room: string, env: NodeJS.ProcessEnv, spawnTerminal: SpawnTerminal): Promise<void> {
   const notRunning = () => fail(res, 409, `${room} is not running`);
   const rec = registered(room, env);
-  if (rec?.herdr === undefined) return notRunning();
-  let workspaces: { id: string; label: string }[];
+  if (rec === undefined || handleOf(rec) === undefined) return notRunning();
+  let backend: RoomBackend;
+  let windows: Windows;
   try {
-    workspaces = await listWorkspaces(env);
-    if ((await probeRoom(rec, workspaces, env)) === 'not running') return notRunning();
+    backend = backendFor(rec);
+    windows = await backend.list(env);
+    if ((await probeRoom(rec, windows, env)) === 'not running') return notRunning();
   } catch (err) {
     // No herdr server (after a reboot, say) means no room runs.
-    if (err instanceof HerdrError) return notRunning();
+    if (err instanceof BackendError) return notRunning();
     throw err;
   }
-  const ws = workspaces.find((w) => w.id === rec.herdr!.workspaceId && w.label === roomLabel(rec));
-  if (ws === undefined) return notRunning();
+  if (!windows.some((w) => w.id === windowOf(rec) && w.label === roomLabel(rec))) return notRunning();
   const denv = await displayEnv(env);
   if (denv === undefined) return fail(res, 503, NO_DISPLAY);
-  const cmd = terminalCommand(denv);
-  if (cmd === undefined) return fail(res, 503, NO_TERMINAL);
-  await focusWorkspace(ws.id, env);
-  await spawnTerminal(cmd, cleanEnv(denv));
+  // Before focusing: with no terminal to show it, nothing moves.
+  if (terminalFor(denv, []) === undefined) return fail(res, 503, NO_TERMINAL);
+  const { attach } = await backend.focus(handleOf(rec)!, env);
+  if (attach !== undefined) await spawnTerminal(attachTerminal(denv, attach)!, cleanEnv(denv));
   send(res, 200, { kind: 'ok' });
 }
 
@@ -564,7 +570,7 @@ async function answer(req: IncomingMessage, res: ServerResponse, room: string, e
 function told(res: ServerResponse, room: string, env: NodeJS.ProcessEnv, out: { ok: boolean; lines: string[]; needsYou?: true }): void {
   // The room's tab is worth opening while it has one and is not closing.
   const now = registered(room, env);
-  const hint = now?.herdr !== undefined && !isClosing(room, env) ? { open: true as const } : {};
+  const hint = now !== undefined && handleOf(now) !== undefined && !isClosing(room, env) ? { open: true as const } : {};
   if (!out.ok) return send(res, 200, { kind: 'notSent', lines: out.lines, needsYou: true, ...hint });
   send(res, 200, { kind: 'ok', lines: out.lines, ...(out.needsYou ? { needsYou: true, ...hint } : {}) });
 }
@@ -596,7 +602,7 @@ async function declaredAnswer(
     }
   };
   try {
-    if (rec.herdr === undefined) return { ok: false, lines: [`${room} is not running`] };
+    if (handleOf(rec) === undefined) return { ok: false, lines: [`${room} is not running`] };
     // The room may have posted another block, or been answered elsewhere, while deliverToRoom looked.
     const still = () => declaredNow(room, since, env) && answeredDeclared.get(key) !== since;
     let sent: Delivered;
@@ -639,7 +645,7 @@ async function message(req: IncomingMessage, res: ServerResponse, room: string, 
   if (typeof m === 'string') return fail(res, 400, m);
   const rec = registered(room, env);
   if (rec === undefined) return fail(res, 404, `no room named ${room}`);
-  if (rec.herdr === undefined) return told(res, room, env, { ok: false, lines: [`${room} is not running`] });
+  if (handleOf(rec) === undefined) return told(res, room, env, { ok: false, lines: [`${room} is not running`] });
   const s = roomState(room, env);
   // Answers go through /answer; a declared block (only a message the room asked for) can take one.
   if (s?.state === 'blocked' && s.block?.tool !== DECLARED_TOOL) return told(res, room, env, { ok: false, lines: [`${room} ${ON_A_PROMPT}`] });

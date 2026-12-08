@@ -1,6 +1,6 @@
 import { isActive, roomActivity } from './activity.js';
 import { settings } from './config.js';
-import { ensureServer, listWorkspaces } from './herdr.js';
+import { backendFor, windowsFor } from './room-backend.js';
 import { logDecision } from './janitor.js';
 import { memoryHold } from './memory.js';
 import { roomSlug } from './paths.js';
@@ -59,10 +59,15 @@ async function probeActive(env: NodeJS.ProcessEnv): Promise<Probe> {
     .map((rec) => ({ rec, activity: roomActivity(rec.room, env), pr: rec.kind === 'code' ? roomPr(rec, env) : undefined }))
     .filter(({ rec, activity, pr }) => isActive(rec, activity, true, pr));
   if (candidates.length > 0) {
-    await ensureServer(env);
-    const workspaces = await listWorkspaces();
+    const windows = await windowsFor(
+      candidates.map((c) => c.rec),
+      async (backend) => {
+        await backend.ready(env);
+        return backend.list();
+      },
+    );
     for (const { rec, activity, pr } of candidates) {
-      if (isActive(rec, activity, (await probeRoom(rec, workspaces, env)) !== 'not running', pr)) names.add(rec.room);
+      if (isActive(rec, activity, (await probeRoom(rec, windows, env)) !== 'not running', pr)) names.add(rec.room);
     }
   }
   return { names, at };
@@ -171,7 +176,7 @@ export function queuedEntry(room: string, env: NodeJS.ProcessEnv): QueueEntry | 
 export async function runningHead(entry: QueueEntry, env: NodeJS.ProcessEnv): Promise<'ours' | 'other' | undefined> {
   const rec = readRoom(entry.room, env);
   if (!isObject(rec) || !isRecord(rec) || rec.closedBy !== undefined) return undefined;
-  await ensureServer(env);
+  await backendFor(rec).ready(env);
   if ((await probeRoom(rec, undefined, env)) === 'not running') return undefined;
   return rec.fromQueue === entry.queuedAt ? 'ours' : 'other';
 }
@@ -321,10 +326,12 @@ export async function wakeAllDead(env: NodeJS.ProcessEnv = process.env, say: (li
   const dead: string[] = [];
   const candidates = listRooms(env).filter((rec) => isRecord(rec) && died(rec, env));
   if (candidates.length > 0) {
-    await ensureServer(env);
-    const workspaces = await listWorkspaces(env);
+    const windows = await windowsFor(candidates, async (backend) => {
+      await backend.ready(env);
+      return backend.list(env);
+    });
     for (const rec of candidates) {
-      if ((await probeRoom(rec, workspaces, env)) === 'not running' && !stillStarting(rec, workspaces, env)) dead.push(rec.room);
+      if ((await probeRoom(rec, windows, env)) === 'not running' && !stillStarting(rec, windows, env)) dead.push(rec.room);
     }
   }
   if (dead.length === 0) {

@@ -1,6 +1,7 @@
 import { countsAsActivity } from './events.js';
 import type { PrState } from './pr-state.js';
-import { readEventsTail, type RoomLiveness } from './room-open.js';
+import type { RoomLiveness } from './room-backend.js';
+import { readEventsTail } from './room-open.js';
 import { RoomSessions, atWork, othersBusy, startingOnly, waitingAtPrompt, type LiveState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
 

@@ -10,7 +10,7 @@ Everything the [README](../README.md) leaves out: how to install and run maître
 - **For real rooms:** [Claude Code](https://docs.anthropic.com/en/docs/claude-code), with `claude` on your `PATH`.
 - **For the reception and rooms:** [herdr](https://herdr.dev) (tested with 0.8.2), Claude Code (tested with 2.1), and `git`. Your projects are local clones with an `origin` remote.
 - **For the plugin (optional):** Claude Code 2.1.333 or newer (tested with 2.1.334). It shows and answers sessions you start yourself, in the Claude desktop app or in a terminal. "Open" for a session in tmux needs tmux (tested with 3.4); your rooms stay in herdr. See [Every Claude Code session](#every-claude-code-session-the-plugin).
-- **Claude Code auth:** whatever already works for `claude` works in maître. API keys, gateways (`ANTHROPIC_BASE_URL`), Bedrock, Vertex and `CLAUDE_CONFIG_DIR` pass through to herdr, the reception and the rooms; only the session markers of a Claude Code you launch `maitre` from are dropped. The login service is different: see [The service](#one-step-setup-works-today).
+- **Claude Code auth:** whatever already works for `claude` works in maître. API keys, gateways (`ANTHROPIC_BASE_URL`), Bedrock, Vertex, Foundry and `CLAUDE_CONFIG_DIR` pass through to herdr, the reception and the rooms; only the session markers of a Claude Code you launch `maitre` from are dropped. The login service is different: see [The service](#one-step-setup-works-today).
 
 ## Run the demo lounge (works today)
 

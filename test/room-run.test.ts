@@ -89,7 +89,7 @@ async function waitFor(cond: () => boolean, ms = 5000): Promise<void> {
 test('ROOM_PROMPT is the exact room instruction', () => {
   assert.equal(
     ROOM_PROMPT,
-    'You are running inside a maître room. When you start waiting on something outside your control (CI, a build, a review bot), run `maitre status waiting "<what>"`. When you resume, run `maitre status working "<what>"`.',
+    'You are running inside a maître room. When you start waiting on something outside your control (CI, a build, a review bot), run `maitre status waiting "<what>"`. When you resume, run `maitre status working "<what>"`. When you open a pull request, assign it to yourself (`gh pr create --assignee @me`) and add the labels from the repository\'s own list (`gh label list`) that fit the change.',
   );
 });
 

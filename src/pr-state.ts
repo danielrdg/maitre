@@ -18,6 +18,8 @@ export interface PrState {
   number: number;
   state: 'OPEN' | 'MERGED' | 'CLOSED';
   headRefName: string;
+  // The room's branch, when the PR's head has another name (a push to `HEAD:refactor/x`).
+  branch?: string;
   seenAt: number;
   failing: string[];
   lastFeedbackAt?: string;
@@ -90,6 +92,7 @@ export function readPr(room: string, env: NodeJS.ProcessEnv = process.env): PrSt
     seenAt: p.seenAt,
     failing: p.failing.filter((f): f is string => typeof f === 'string'),
   };
+  if (typeof p.branch === 'string') pr.branch = p.branch;
   if (typeof p.lastFeedbackAt === 'string') pr.lastFeedbackAt = p.lastFeedbackAt;
   if (Array.isArray(p.lastFeedbackKeys)) pr.lastFeedbackKeys = p.lastFeedbackKeys.filter((k): k is string => typeof k === 'string');
   if (typeof p.reviewDecision === 'string') pr.reviewDecision = p.reviewDecision;
@@ -116,8 +119,8 @@ export function patchPr(room: string, fn: (pr: PrState) => PrState | undefined, 
 
 // A pr.json of this opening of the room: one an earlier room of the same name left (on another branch,
 // or last seen before this one opened) says nothing about it.
-export function ownsPr(rec: Pick<RoomRecord, 'branch' | 'createdAt'>, pr: Pick<PrState, 'headRefName' | 'seenAt'>): boolean {
-  return pr.headRefName === rec.branch && pr.seenAt >= rec.createdAt;
+export function ownsPr(rec: Pick<RoomRecord, 'branch' | 'createdAt'>, pr: Pick<PrState, 'headRefName' | 'branch' | 'seenAt'>): boolean {
+  return (pr.branch ?? pr.headRefName) === rec.branch && pr.seenAt >= rec.createdAt;
 }
 
 export function roomPr(rec: Pick<RoomRecord, 'room' | 'branch' | 'createdAt'>, env: NodeJS.ProcessEnv = process.env): PrState | undefined {

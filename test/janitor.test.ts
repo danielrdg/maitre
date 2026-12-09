@@ -1069,6 +1069,22 @@ test('a merged PR whose head contains HEAD has landed: nothing to push, the room
   assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] }]);
 });
 
+// remove-satismeter (aegro/client-web#8528): pushed as `HEAD:refactor/…`, squash-merged, its remote branch deleted.
+test('a merged PR on a head of another name closes the room: its PR is the room\'s, its commits landed', async () => {
+  const p = project();
+  const rec = await open('a', 'proj');
+  unpushed(rec);
+  git(rec.dir, 'push', '-q', 'origin', 'HEAD:refactor/a');
+  git(p.path, 'push', '-q', 'origin', '--delete', 'refactor/a');
+  const head = git(rec.dir, 'rev-parse', 'HEAD');
+  git(p.path, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  const pulls = join(sb.dir, 'pulls.json');
+  writeFileSync(pulls, JSON.stringify([{ html_url: PR_URL, state: 'closed', merged_at: '2026-12-08T16:05:42Z', head: { ref: 'refactor/a', sha: head, repo: { owner: { login: 'o' } } } }]));
+  Object.assign(process.env, { FAKE_GH_PULLS: pulls, GIT_ALLOW_PROTOCOL: 'file' });
+  pr(rec, { state: 'MERGED', headRefName: 'refactor/a', branch: rec.branch!, dance: { until: Date.now() - 1 } });
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] }]);
+});
+
 test('a commit made after the merge has not landed: the room goes to the couch', async () => {
   const p = project();
   const rec = await open('a', 'proj');
@@ -1922,3 +1938,4 @@ test('canType off: a quiet room with an open PR is never parked, by the tick or 
   assert.equal(readRoom('a')!.seat, undefined);
   assert.equal(exitSent(), false);
 });
+

@@ -11,6 +11,7 @@ import { appendOutcomeLine, buildCloseLine, OUTCOMES, outcomesFile } from '../sr
 import { roomDir } from '../src/paths.js';
 import { prSeekFile, readPr, roomPr, writePr, type PrState } from '../src/pr-state.js';
 import { prTick, type Gh, type PrEvent } from '../src/pr-watch.js';
+import { writeIndex } from '../src/projects.js';
 import { followOf, readRoom, writeRoom, type Follow, type RoomRecord } from '../src/rooms.js';
 
 const test = testOn(import.meta.url);
@@ -20,11 +21,12 @@ const T0 = Date.parse('2026-11-27T10:00:00Z');
 const MIN = 60_000;
 const URL_A = 'https://github.com/example/repo/pull/7';
 const URL_B = 'https://github.com/example/repo/pull/8';
-const FIELDS = 'state,headRefName,headRepositoryOwner,mergedAt,closedAt,author,statusCheckRollup,latestReviews,comments,reviewDecision,assignees';
+const FIELDS = 'state,headRefName,headRefOid,headRepositoryOwner,mergedAt,closedAt,author,statusCheckRollup,latestReviews,comments,reviewDecision,assignees';
 
 interface GhView {
   state?: string;
   headRefName?: string;
+  headRefOid?: string;
   mergedAt?: string | null;
   closedAt?: string | null;
   author?: { login: string } | null;
@@ -41,7 +43,9 @@ interface World {
   // A closed room in its worktree, its close line seeded; with `prState`, a pr.json of URL_A of that opening.
   // closedFinalAt: null leaves it out. `baseline`: the follow-up's baseline a close writes (done on MERGED); left out, a room closed before it did.
   closed(name: string, opts?: { prState?: PrState['state']; closedFinalAt?: number | null; closedAt?: number; kind?: RoomRecord['kind']; dir?: string; baseline?: PrState['state'] | null }): RoomRecord;
-  data(d: { view?: Record<string, GhView>; list?: Record<string, unknown[]> }): void;
+  data(d: { view?: Record<string, GhView>; list?: Record<string, unknown[]>; pulls?: Record<string, unknown[]> }): void;
+  // Commits on the room's branch past origin/main (the project's base): their oids, oldest first.
+  commits(rec: RoomRecord, n: number): string[];
   fail(...keys: string[]): void;
   calls(): string[][];
   prPrinted(room: string, url: string): void;
@@ -98,6 +102,19 @@ async function withWorld(fn: (w: World) => Promise<void>): Promise<void> {
         return rec;
       },
       data: (d) => writeFileSync(dataFile, JSON.stringify(d)),
+      commits(rec, n) {
+        const g = (...args: string[]) => execFileSync('git', ['-C', rec.dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { env: { ...process.env, HOME: root, GIT_CONFIG_NOSYSTEM: '1' }, encoding: 'utf8' }).trim();
+        g('commit', '-q', '--allow-empty', '-m', 'base');
+        g('update-ref', 'refs/remotes/origin/main', 'HEAD');
+        g('checkout', '-q', '-b', rec.branch!);
+        writeIndex([{ name: 'proj', path: rec.dir, base: 'main', branchPrefix: 'maitre/' }], env);
+        const oids: string[] = [];
+        for (let i = 0; i < n; i++) {
+          g('commit', '-q', '--allow-empty', '-m', `c${i}`);
+          oids.push(g('rev-parse', 'HEAD'));
+        }
+        return oids;
+      },
       fail: (...keys) => writeFileSync(failFile, keys.join('\n')),
       calls: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter((l) => l !== '').map((l) => (JSON.parse(l) as { argv: string[] }).argv) : []),
       prPrinted(room, url) {
@@ -214,6 +231,56 @@ test('a prUrl of another branch is ignored and not viewed again; discovery still
     w.data({ view: { [URL_B]: view('someone/else'), [URL_A]: view('maitre/alpha') }, list: { 'maitre/alpha': [listed(URL_A, 'maitre/alpha')] } });
     assert.deepEqual(kinds(await w.tick(T0 + 16 * MIN)), ['alpha:adopted']);
     assert.equal(readPr('alpha', w.env)?.url, URL_A);
+  });
+});
+
+// remove-satismeter (aegro/client-web#8528): the room pushed `HEAD:refactor/…`, so the PR's head is not its branch.
+const pullOf = (url: string, sha: string, ref: string, owner = 'example') => ({ html_url: url, state: 'closed', merged_at: '2026-11-27T09:30:00Z', head: { ref, sha, repo: { owner: { login: owner } } } });
+
+test('a PR whose head has another name but is a commit of the room is adopted from the reducer, and stays the room\'s', async () => {
+  await withWorld(async (w) => {
+    const rec = w.room('alpha');
+    const [, head] = w.commits(rec, 2);
+    w.prPrinted('alpha', URL_A);
+    w.data({ view: { [URL_A]: view('refactor/alpha', { headRefOid: head, state: 'MERGED', mergedAt: '2026-11-27T09:30:00Z' }) } });
+    assert.deepEqual(kinds(await w.tick(T0)), ['alpha:adopted', 'alpha:merged']);
+    assert.equal(roomPr(rec, w.env)?.url, URL_A);
+    assert.equal(readPr('alpha', w.env)?.headRefName, 'refactor/alpha');
+  });
+});
+
+test('a PR on a renamed head is found by the room\'s HEAD when the reducer saw another URL', async () => {
+  await withWorld(async (w) => {
+    const rec = w.room('alpha');
+    const [head] = w.commits(rec, 1);
+    w.prPrinted('alpha', URL_B);
+    w.data({
+      view: { [URL_B]: view('someone/else', { headRefOid: 'f'.repeat(40) }), [URL_A]: view('refactor/alpha', { headRefOid: head }) },
+      pulls: { [head!]: [pullOf(URL_A, head!, 'refactor/alpha')] },
+    });
+    assert.deepEqual(kinds(await w.tick(T0)), ['alpha:adopted']);
+    assert.equal(roomPr(rec, w.env)?.url, URL_A);
+    assert.deepEqual(w.calls().find((a) => a[0] === 'api'), ['api', `repos/example/repo/commits/${head}/pulls`]);
+  });
+});
+
+test('a renamed head is not the room\'s when its commit is not one of the room\'s, or the room has none', async () => {
+  await withWorld(async (w) => {
+    const rec = w.room('alpha');
+    w.commits(rec, 1);
+    w.prPrinted('alpha', URL_A);
+    // The base commit: on the branch, but not made in the room.
+    const base = execFileSync('git', ['-C', rec.dir, 'rev-parse', 'origin/main'], { encoding: 'utf8' }).trim();
+    w.data({ view: { [URL_A]: view('refactor/alpha', { headRefOid: base }) } });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.equal(readPr('alpha', w.env), undefined);
+  });
+  await withWorld(async (w) => {
+    w.room('beta');
+    w.prPrinted('beta', URL_A);
+    w.data({ view: { [URL_A]: view('refactor/beta', { headRefOid: 'a'.repeat(40) }) } });
+    assert.deepEqual(await w.tick(T0), []);
+    assert.deepEqual(w.calls().filter((a) => a[0] === 'api'), []);
   });
 });
 

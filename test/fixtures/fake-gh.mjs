@@ -10,6 +10,8 @@
 //   or repository to stderr and exits 1.
 //   Without it, FAKE_GH_PRS (a JSON file, `[]` when absent) is printed as the answer, or, with
 //   FAKE_GH_PRS_BY_REPO (a JSON file { <repo>: [pr] }) and `--repo <r>`, that repo's list.
+// `api repos/<o>/<r>/commits/<sha>/pulls` prints FAKE_GH_DATA's `pulls[<sha>]` (default []), or without it the
+//   FAKE_GH_PULLS file (`[]` when absent): the REST shape, head.ref, head.sha, head.repo.owner.login.
 // FAKE_GH_THEN='["from","to"]': after the call, renames from to to (once: from is gone).
 import { appendFileSync, existsSync, readFileSync, renameSync } from 'node:fs';
 
@@ -54,6 +56,9 @@ if (dataFile) {
     const all = lists?.[flag('--head')] ?? [];
     const limit = flag('--limit');
     process.stdout.write(JSON.stringify(limit === undefined ? all : all.slice(0, Number(limit))));
+  } else if (argv[0] === 'api' && /\/commits\/[^/]+\/pulls$/.test(argv[argv.length - 1])) {
+    const sha = argv[argv.length - 1].split('/').slice(-2)[0];
+    process.stdout.write(JSON.stringify(data.pulls?.[sha] ?? []));
   } else {
     fail(`fake gh: unknown command ${argv.join(' ')}`);
   }
@@ -64,6 +69,11 @@ const then = process.env.FAKE_GH_THEN;
 if (then) {
   const [from, to] = JSON.parse(then);
   if (existsSync(from)) renameSync(from, to);
+}
+if (argv[0] === 'api' && /\/commits\/[^/]+\/pulls$/.test(argv[argv.length - 1])) {
+  const pulls = process.env.FAKE_GH_PULLS;
+  process.stdout.write(pulls && existsSync(pulls) ? readFileSync(pulls, 'utf8') : '[]');
+  process.exit(0);
 }
 const byRepo = process.env.FAKE_GH_PRS_BY_REPO;
 const repoFlag = argv.indexOf('--repo') === -1 ? undefined : argv[argv.indexOf('--repo') + 1];

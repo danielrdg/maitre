@@ -714,7 +714,8 @@ test('terminal: a running room gets its workspace focused and a terminal attache
   fakeBin(term, 'x-terminal-emulator');
   const rec = await openRoom({ name: 'work', model: 'sonnet', taskType: 'simple', brief: 'x' }, process.env, FAST);
   const spawned: Spawned[] = [];
-  const env = { ...process.env, DISPLAY: ':0', PATH: `${term}${delimiter}${process.env.PATH}`, CLAUDECODE: '1' };
+  // A lounge in a tmux window carries TMUX, and `tmux attach` refuses to run with it set.
+  const env = { ...process.env, DISPLAY: ':0', PATH: `${term}${delimiter}${process.env.PATH}`, CLAUDECODE: '1', TMUX: '/tmp/x,1,0', TMUX_PANE: '%0' };
   const port = await start({ env, spawned });
   const res = await call(port, '/api/rooms/work/terminal');
   assert.equal(res.status, 200, res.body);
@@ -725,6 +726,8 @@ test('terminal: a running room gets its workspace focused and a terminal attache
   assert.deepEqual(spawned[0].c.args, ['-e', join(sb.bin, 'herdr'), '--session', 'maitre-test']);
   assert.equal(spawned[0].env.DISPLAY, ':0');
   assert.equal(spawned[0].env.CLAUDECODE, undefined);
+  assert.equal(spawned[0].env.TMUX, undefined);
+  assert.equal(spawned[0].env.TMUX_PANE, undefined);
 });
 
 test('terminal: a room blocked on the trust question can be opened', async () => {

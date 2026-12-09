@@ -389,8 +389,12 @@ export function unwrapPasted(text: string): string {
   return out === text ? text : out.replace(/^(?:[ \t]*\n)+/, '').replace(/(?:\n[ \t]*)+$/, '');
 }
 
+// The tmux backend types a tab as four spaces: both sides are compared that way.
+const spaced = (s: string): string => s.replace(/\t/g, '    ');
+
 export function promptMatches(stored: string, sent: string): boolean {
-  stored = unwrapPasted(stored);
+  stored = spaced(unwrapPasted(stored));
+  sent = spaced(sent);
   const cut = stored.endsWith(ELLIPSIS) && !sent.trimEnd().endsWith(ELLIPSIS);
   const core = (cut ? stored.slice(0, -ELLIPSIS.length) : stored).trimStart();
   const want = sent.trimStart().slice(0, PREFIX);

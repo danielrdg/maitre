@@ -368,7 +368,9 @@ async function terminal(res: ServerResponse, room: string, env: NodeJS.ProcessEn
     if (denv === undefined) return fail(res, 503, NO_DISPLAY);
     const command = attachTerminal(denv, attach);
     if (command === undefined) return fail(res, 503, NO_TERMINAL);
-    await spawnTerminal(command, cleanEnv(denv));
+    // The new window is inside no tmux, and `tmux attach` refuses to run while TMUX says it is.
+    const { TMUX: _t, TMUX_PANE: _p, ...outside } = cleanEnv(denv);
+    await spawnTerminal(command, outside);
   }
   send(res, 200, { kind: 'ok', ...(note !== undefined ? { note } : {}) });
 }

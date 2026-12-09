@@ -64,7 +64,7 @@ The gate does not look at review approvals. If your branch protection requires o
 
 | Key under `projects.<name>` | Default | What it changes |
 |---|---|---|
-| `pass.enabled` | `false` | The pass takes the PRs of this project's rooms. |
+| `pass.enabled` | `false` | The pass takes the PRs of this project's rooms and your own open PRs. |
 | `pass.autoMerge` | `false` | `false` is shadow mode: everything up to the merge, then the job goes to `ready` and you get a "would merge" notification. `true` squash-merges. |
 | `pass.skill` | none | The verify skill, relative to the repository root. Verification does not run without it. |
 | `pass.verifyMinutes` | `30` | Time limit of one verification. Past it the verdict is BLOCKED. |
@@ -248,7 +248,7 @@ It prints the verdict, the checks, the denied tool calls and the evidence folder
 
 ## 4. The life of a job
 
-The pass makes a job for the open PR of each code room of an enabled project, when the PR comes from the room's branch. A PR from a branch that no open room owns, from a scratch room or from `maitre room run` gets no job; check those with `maitre pass verify`.
+The pass makes a job for the open PR of each code room of an enabled project, when the PR comes from the room's branch. It also makes one for each open PR that the `gh` user opened against the project's base in the last 7 days, on any branch (`gh pr list --author @me` on each poll). Such a PR belongs to the open room on its branch, if there is one, and otherwise has no room: ISSUES then hold the job and ring instead of going back to a room. A PR of another author, or one of yours older than 7 days, gets no job; check those with `maitre pass verify`.
 
 | State | Meaning | What moves it |
 |---|---|---|

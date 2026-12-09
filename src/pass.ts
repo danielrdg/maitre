@@ -91,6 +91,7 @@ const LOG_ROTATE_BYTES = 1024 * 1024;
 const TELL_MAX = 1500;
 const RUNG_MAX = 50;
 const GATE_ERRORS_MAX = 3;
+const LIST_DAYS_MS = 7 * 24 * 3_600_000;
 export const CORRECT_HOLD = "a correct PR is the owner's to merge";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -428,14 +429,21 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       else once(`maitre: pass: could not tell ${job.room} yet: ${failed.why}`);
     }
 
-    // 2. Intake: the open PR of each room of an enabled project.
+    // 2. Intake: the open PR of each room of an enabled project, then the user's own open PRs on any branch.
     if (enabled.size > 0) {
-      for (const rec of listRooms(env)) {
-        if (typeof rec.project !== 'string' || !enabled.has(rec.project) || rec.closedBy !== undefined || rec.kind !== 'code') continue;
+      const rooms = listRooms(env).filter((r) => typeof r.project === 'string' && enabled.has(r.project) && r.closedBy === undefined && r.kind === 'code');
+      const correctOf = (rec: (typeof rooms)[number] | undefined) => (rec?.origin === 'correct' ? { origin: 'correct' as const, onHold: true, holdReason: CORRECT_HOLD } : { onHold: false });
+      for (const rec of rooms) {
         const pr = readPr(rec.room, env);
         if (pr === undefined || pr.state !== 'OPEN' || !PR_URL.test(pr.url) || typeof rec.branch !== 'string' || !ownsPr({ branch: rec.branch, createdAt: rec.createdAt }, pr)) continue;
         const repo = repoOf(pr.url);
-        if (repo === undefined || readJob(rec.project, pr.number, env) !== undefined) continue;
+        if (repo === undefined) continue;
+        const known = readJob(rec.project!, pr.number, env);
+        // A job adopted from the PR list before the room's pr.json was written: the room owns it now.
+        if (known !== undefined) {
+          if (known.room === undefined && !ENDED.includes(known.state)) patch(known, (j) => (j.room !== undefined ? undefined : { ...j, room: rec.room, ...(rec.origin === 'correct' ? correctOf(rec) : {}) }));
+          continue;
+        }
         let head: { state: string; headRefOid: string };
         try {
           head = await view(pr.url);
@@ -444,9 +452,35 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
           continue;
         }
         if (head.state !== 'OPEN') continue;
-        const project = rec.project;
-        const correct = rec.origin === 'correct' ? { origin: 'correct' as const, onHold: true, holdReason: CORRECT_HOLD } : { onHold: false };
-        patchJob(project, pr.number, (j) => j ?? { url: pr.url, project, repo, number: pr.number, room: rec.room, headSha: head.headRefOid, state: 'queued', round: 0, ...correct, verdicts: [], updatedAt: now }, env, now);
+        const project = rec.project!;
+        patchJob(project, pr.number, (j) => j ?? { url: pr.url, project, repo, number: pr.number, room: rec.room, headSha: head.headRefOid, state: 'queued', round: 0, ...correctOf(rec), verdicts: [], updatedAt: now }, env, now);
+      }
+
+      // Only PRs the gh user opened against the project's base, in the last week: the pass never merges
+      // someone else's PR, nor one left open since before it adopted PRs on any branch.
+      const index = readIndex(env);
+      for (const project of enabled.keys()) {
+        const p = index.find((x) => x.name === project);
+        const repo = p?.remote === undefined ? undefined : repoOf(p.remote);
+        if (p === undefined || repo === undefined) continue;
+        let listed: unknown;
+        try {
+          listed = JSON.parse(await gh(['pr', 'list', '-R', repo, '--author', '@me', '--state', 'open', '--limit', '100', '--json', 'url,number,headRefName,headRefOid,baseRefName,createdAt'], home));
+        } catch (err) {
+          once(`maitre: pass: could not list the PRs of ${repo}: ${message(err)}`);
+          continue;
+        }
+        for (const pr of Array.isArray(listed) ? listed : []) {
+          if (!isObject(pr) || typeof pr.url !== 'string' || !PR_URL.test(pr.url) || repoOf(pr.url) !== repo || !Number.isInteger(pr.number)) continue;
+          if (typeof pr.headRefOid !== 'string' || pr.baseRefName !== p.base || !(Date.parse(String(pr.createdAt)) >= now - LIST_DAYS_MS)) continue;
+          const number = pr.number as number;
+          if (readJob(project, number, env) !== undefined) continue;
+          // A room on that branch owns it, even before its pr.json is written; a correct room's PR stays held.
+          const rec = rooms.find((r) => r.project === project && r.branch === pr.headRefName);
+          const url = pr.url;
+          const headSha = pr.headRefOid;
+          patchJob(project, number, (j) => j ?? { url, project, repo, number, ...(rec !== undefined ? { room: rec.room } : {}), headSha, state: 'queued', round: 0, ...correctOf(rec), verdicts: [], updatedAt: now }, env, now);
+        }
       }
     }
 

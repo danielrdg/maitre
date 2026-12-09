@@ -55,6 +55,8 @@ function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms
     [URL2, { state: 'OPEN', headRefOid: SHA1 }],
   ]);
   const ghCalls: string[][] = [];
+  // What `gh pr list --author @me` returns for the project's repo.
+  let listed: Record<string, unknown>[] = [];
   const gh: Gh = async (args) => {
     ghCalls.push(args);
     if (args[0] === 'pr' && args[1] === 'view') {
@@ -62,6 +64,7 @@ function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms
       if (pr === undefined) throw new Error('no such PR');
       return JSON.stringify(pr);
     }
+    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(listed);
     throw new Error(`unexpected gh ${args.join(' ')}`);
   };
   const runs: Run[] = [];
@@ -124,6 +127,8 @@ function world(opts: { pass?: Record<string, unknown>; verifiers?: number; rooms
     advance: (ms: number) => (clock += ms),
     setFree: (gb: number) => (free = gb),
     setMerge: (r: { merged: boolean; error?: string }) => (mergeResult = r),
+    setListed: (l: Record<string, unknown>[]) => (listed = l),
+    now: () => clock,
     job: (n = 7) => readJob('app', n, env)!,
     cleanup: () => rmSync(home, { recursive: true, force: true }),
   };
@@ -158,6 +163,91 @@ test('intake: a room of a project without the pass gets no job, and no enabled p
     await t.tick(w.env);
     assert.equal(listJobs(w.env).length, 0);
     assert.equal(w.ghCalls.length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+const listedPr = (number: number, more: Record<string, unknown> = {}) => ({
+  url: `https://github.com/acme/app/pull/${number}`,
+  number,
+  headRefName: `fix/thing-${number}`,
+  headRefOid: SHA2,
+  baseRefName: 'main',
+  createdAt: new Date(1_000_000).toISOString(),
+  ...more,
+});
+
+test('intake: the user\'s own open PR on a branch no room has is adopted with no room, and verified', async () => {
+  const w = world({ rooms: [] });
+  try {
+    w.setListed([listedPr(8)]);
+    w.prs.set('https://github.com/acme/app/pull/8', { state: 'OPEN', headRefOid: SHA2 });
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    const list = w.ghCalls.find((a) => a[1] === 'list')!;
+    assert.deepEqual(list.slice(0, 7), ['pr', 'list', '-R', 'acme/app', '--author', '@me', '--state']);
+    const j = w.job(8);
+    assert.equal(j.room, undefined);
+    assert.equal(j.headSha, SHA2);
+    assert.equal(j.state, 'verifying');
+    assert.equal(w.runs.length, 1);
+    // ISSUES with no room to tell: held, and the bell is how the verdict reaches the owner.
+    w.runs[0]!.resolve('ISSUES', [{ what: 'w', where: 'x', repro: 'y' }]);
+    await t.settled();
+    await t.tick(w.env);
+    assert.equal(w.job(8).state, 'held');
+    assert.equal(w.job(8).holdReason, 'ISSUES, and no room to tell');
+    assert.equal(w.rung.length, 1);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('intake: a listed PR against another base, or opened more than a week ago, is not adopted', async () => {
+  const w = world({ rooms: [] });
+  try {
+    w.advance(8 * 24 * 3_600_000);
+    w.setListed([listedPr(8, { baseRefName: 'production', createdAt: new Date(w.now()).toISOString() }), listedPr(9), listedPr(10, { url: 'https://github.com/evil/app/pull/10' })]);
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    assert.equal(listJobs(w.env).length, 0);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('intake: a listed PR on a correct room\'s branch belongs to that room and stays held, even before its pr.json', async () => {
+  const w = world({ rooms: [] });
+  try {
+    writeRoom({ room: 'rule-room', project: 'app', kind: 'code', dir: join(w.home, 'wt', 'rule-room'), branch: 'maitre/rule-room', model: 'opus', taskType: 'build', createdAt: 1, origin: 'correct' }, w.env);
+    w.setListed([listedPr(8, { headRefName: 'maitre/rule-room' })]);
+    w.prs.set('https://github.com/acme/app/pull/8', { state: 'OPEN', headRefOid: SHA2 });
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    assert.equal(w.job(8).room, 'rule-room');
+    assert.equal(w.job(8).origin, 'correct');
+    assert.equal(w.job(8).onHold, true);
+    await t.stop();
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('intake: a job adopted from the list goes to the room once the room\'s pr.json names it', async () => {
+  const w = world({ rooms: [] });
+  try {
+    writeRoom({ room: 'pushed-elsewhere', project: 'app', kind: 'code', dir: join(w.home, 'wt', 'p'), branch: 'maitre/pushed-elsewhere', model: 'opus', taskType: 'build', createdAt: 1 }, w.env);
+    w.setListed([listedPr(8)]);
+    w.prs.set('https://github.com/acme/app/pull/8', { state: 'OPEN', headRefOid: SHA2 });
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    assert.equal(w.job(8).room, undefined);
+    writePr('pushed-elsewhere', { url: 'https://github.com/acme/app/pull/8', number: 8, state: 'OPEN', headRefName: 'fix/thing-8', branch: 'maitre/pushed-elsewhere', seenAt: 2, failing: [] }, w.env);
+    await t.tick(w.env);
+    assert.equal(w.job(8).room, 'pushed-elsewhere');
+    assert.equal(w.job(8).onHold, false);
+    await t.stop();
   } finally {
     w.cleanup();
   }
@@ -462,9 +552,10 @@ test('a PR merged or closed by someone else ends its job and cancels its verifie
     assert.equal(w.job(7).state, 'merged');
     assert.equal(w.job(8).state, 'closed');
     assert.ok(w.runs.every((r) => r.signal.aborted));
-    const calls = w.ghCalls.length;
+    const views = () => w.ghCalls.filter((a) => a[1] === 'view').length;
+    const calls = views();
     await t.tick(w.env);
-    assert.equal(w.ghCalls.length, calls, 'an ended job is not polled');
+    assert.equal(views(), calls, 'an ended job is not polled');
   } finally {
     w.cleanup();
   }

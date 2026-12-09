@@ -202,7 +202,7 @@ The lounge listens on `127.0.0.1` only, behind a random token. A request that op
 
 ## The pass
 
-In a project with `pass.enabled`, the lounge sends every PR a room opens through three steps:
+In a project with `pass.enabled`, the lounge sends every PR a room opens through three steps. It also takes your own open PRs on any branch: those the `gh` user opened against the project's base in the last 7 days, listed with `gh pr list --author @me` on each poll. A PR on the branch of an open room belongs to that room; any other has no room, so ISSUES hold it and ring the bell instead of going back to a room. The pass never adopts someone else's PR.
 
 1. **A fresh verifier.** A headless Opus session that has never seen the room checks out the PR's head in its own worktree and proves the change on the running product, following the project's verify skill. It returns PASS, ISSUES or BLOCKED, with evidence files. Code checks the verdict: a PASS for another SHA, or one with no evidence, counts as BLOCKED. ISSUES go back to the room, which fixes them and pushes; the next head is verified again.
 2. **A gate written in code.** A PASS for the head SHA, every check green, no open review thread, and no file under the hold paths. The hold paths always include what Claude Code loads from a checkout (`.claude/`, `CLAUDE.md`, `AGENTS.md`, `.mcp.json`), so a PR that changes how PRs are judged waits for you.

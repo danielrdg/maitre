@@ -2,7 +2,7 @@ import { countsAsActivity } from './events.js';
 import type { PrState } from './pr-state.js';
 import type { RoomLiveness } from './room-backend.js';
 import { readEventsTail } from './room-open.js';
-import { RoomSessions, atWork, othersBusy, startingOnly, waitingAtPrompt, type LiveState } from './room-state.js';
+import { RoomSessions, atWork, othersBusy, startingOnly, waitingAtPrompt, type LiveState, type RoomState } from './room-state.js';
 import type { RoomRecord } from './rooms.js';
 
 export interface RoomActivity {
@@ -18,6 +18,16 @@ export interface RoomActivity {
   starting?: true;
   // Smoking on a declared wait with its turn over: at rest once what it waited for has ended.
   waitingAtPrompt?: true;
+  // `maitre status holding` the room declared and never took back (RoomState.hold).
+  hold?: NonNullable<RoomState['hold']>;
+}
+
+// A hold keeps its room from the janitor until its time, and for this long after, so the lounge can tell the room
+// it came due first. Past that, the room's other rules apply again.
+export const HOLD_GRACE_MS = 60 * 60_000;
+
+export function holds(a: Pick<RoomActivity, 'hold'>, now: number): boolean {
+  return a.hold !== undefined && now < a.hold.until + HOLD_GRACE_MS;
 }
 
 // Disk only, so the CLI and the lounge decide alike: the same bounded tail the lounge listing reads.
@@ -48,6 +58,7 @@ export function roomActivity(room: string, env: NodeJS.ProcessEnv = process.env)
     ...(state !== undefined && startingOnly(state) ? { starting: true as const } : {}),
     ...(state !== undefined && waitingAtPrompt(state) ? { waitingAtPrompt: true as const } : {}),
     ...(othersBusy(sessions) ? { othersBusy: true as const } : {}),
+    ...(state?.hold !== undefined ? { hold: state.hold } : {}),
   };
 }
 

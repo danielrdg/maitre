@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { ANSWERED_EVENT, START_EVENT, UNSEEN_EVENT, type HookLine } from './events.js';
+import { ANSWERED_EVENT, HOLD_DUE_EVENT, START_EVENT, UNSEEN_EVENT, type HookLine } from './events.js';
 import { safeBody, safeLine, unsafeBody, unsafeLine } from './text.js';
 
 export const BRIEF_HEADER = '# Brief from the maître reception';
@@ -114,6 +114,11 @@ export interface RoomState {
   subagents: { id: string; type: string; model: ModelKey }[];
   prUrl?: string;
   waitingOn?: string;
+  // `maitre status holding`: a named pending item the room stays for, until a time. The reason is the room's own
+  // text, cleaned here: it reaches the lounge, the janitor's log and the room's own input (the due line).
+  // `due`: the lounge told it the
+  // time came. Any other `maitre status` ends it; Stop, prompts and the room's exit do not.
+  hold?: { reason: string; until: number; due?: true };
   // Filled from the room registry by LiveRooms, never by the reducer.
   project?: string;
   branch?: string;
@@ -339,6 +344,7 @@ function fresh(ev: HookLine, prev: RoomState | undefined, keep = false): Tracked
     tools: kept?.tools ?? 0,
     ...(kept?.reply !== undefined ? { reply: kept.reply } : {}),
     ...(kept?.prUrl !== undefined ? { prUrl: kept.prUrl } : {}),
+    ...(kept?.hold !== undefined ? { hold: kept.hold } : {}),
     subagents: [],
     [TRACK]: { pending: [], finished: [] },
   };
@@ -384,6 +390,8 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
   if (event === UNSEEN_EVENT && prev !== undefined) return prev;
   // Only RoomSessions reads a run's start: it says nothing of a Claude yet.
   if (event === START_EVENT) return prev;
+  // Marks the hold it names as told, whatever the room does; nothing else.
+  if (event === HOLD_DUE_EVENT) return prev?.hold !== undefined && prev.hold.until === ev.until ? { ...prev, hold: { ...prev.hold, due: true } } : prev;
   // An answer maître delivered: it clears only the hook block it names, and is nothing else.
   if (event === ANSWERED_EVENT) {
     if (prev === undefined) return undefined;
@@ -621,11 +629,15 @@ export function reduce(prev: RoomState | undefined, ev: HookLine): RoomState | u
       break;
 
     case 'MaitreStatus': {
-      if (ev.status !== 'blocked' && ev.status !== 'waiting' && ev.status !== 'working') break;
+      if (ev.status !== 'blocked' && ev.status !== 'waiting' && ev.status !== 'working' && ev.status !== 'holding') break;
       const text = str(ev.text) ?? '';
       dropDeclared();
       delete track.startingBlock;
-      if (ev.status === 'blocked') {
+      // maître's own starting note is no declaration of the room's: a woken room keeps its hold.
+      if (ev.starting !== true) delete s.hold;
+      if (ev.status === 'holding') {
+        if (typeof ev.until === 'number' && Number.isFinite(ev.until) && text.trim() !== '') s.hold = { reason: safeLine(clip(text, DETAIL_MAX)), until: ev.until };
+      } else if (ev.status === 'blocked') {
         if (ev.starting === true) track.startingBlock = true;
         const raw: unknown[] = Array.isArray(ev.options) ? ev.options : [];
         const options = raw.filter((o): o is string => typeof o === 'string').map((label) => ({ label }));

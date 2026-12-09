@@ -881,6 +881,17 @@ test('LiveRooms: the snapshot carries waitingOn, on one cleaned line, and prUrl'
   assert.deepEqual([shown.waitingOn, shown.prUrl], ['CI ?on main', PR]);
 });
 
+test('LiveRooms: the snapshot carries a hold, its reason on one cleaned line', () => {
+  const env = { MAITRE_HOME: tmp('maitre-live-hold-') };
+  writeRoomRecord({ ...REC }, env);
+  const rooms = new LiveRooms(env);
+  rooms.apply(at('r1', 'SessionStart', 10));
+  rooms.apply(at('r1', 'MaitreStatus', 20, { session: '', status: 'holding', text: 'merge\n\u202eafter 18:00', until: 5_000 }));
+  rooms.apply(at('r1', 'Stop', 30));
+  const shown = JSON.parse(JSON.stringify(rooms.snapshot()[0])) as RoomState;
+  assert.deepEqual(shown.hold, { reason: 'merge ?after 18:00', until: 5_000 });
+});
+
 test('LiveRooms: a merged room dances until dance.until, parked or not, then sits where it was; closing walks it out', () => {
   const env = { MAITRE_HOME: tmp('maitre-live-dance-') };
   let now = 500;

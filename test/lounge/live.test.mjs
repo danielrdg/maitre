@@ -1354,3 +1354,24 @@ test('Open in terminal shows the focus note, not as a failure', () => {
 test('the panel matches the server\'s own CannotType line', () => {
   assert.ok(readFileSync(new URL('../../src/room-open.ts', import.meta.url), 'utf8').includes(`export const CANNOT_TYPE = '${CANNOT_TYPE}';`));
 });
+
+test('a room at rest on its hold sits on the couch, not at the bar and without a bell; the panel gives the item and its end', () => {
+  const until = new Date(2026, 11, 9, 18, 0).getTime();
+  const now = new Date(2026, 11, 9, 15, 0).getTime();
+  for (const state of ['ready', 'whisky']) {
+    const a = roomToAgents(room({ state, hold: { reason: 'merge after 18:00', until } })).main;
+    assert.equal(a.state, 'sleep', state);
+    assert.deepEqual(a.info.hold, { reason: 'merge after 18:00', until });
+  }
+  for (const state of ['work', 'blocked', 'smoke']) assert.equal(roomToAgents(room({ state, hold: { reason: 'x', until } })).main.state, state, 'a hold never hides work or a bell');
+  assert.equal('hold' in roomToAgents(room({ hold: { reason: 'x' } })).main.info, false, 'a hold without its end is dropped');
+  const held = roomToAgents(room({ state: 'ready', hold: { reason: 'merge after 18:00', until } })).main;
+  const agent = { ...held, look: { model: 'opus' } };
+  assert.equal(stateText(agent, 'en'), 'On hold: a named item is still due');
+  assert.equal(stateText(agent, 'pt-BR'), 'Em espera: um item nomeado ainda está pendente');
+  assert.equal(panelModel(agent, 'en', now).wait, 'On hold until 18:00: merge after 18:00');
+  assert.equal(panelModel(agent, 'pt-BR', now).wait, 'Em espera até 18:00: merge after 18:00');
+  const due = { ...agent, info: { ...agent.info, hold: { ...agent.info.hold, due: true } } };
+  assert.equal(panelModel(due, 'en', until + 60_000).wait, 'Due since 18:00: merge after 18:00');
+  assert.equal(panelModel(agent, 'en', new Date(2026, 11, 8, 15, 0).getTime()).wait, `On hold until ${new Date(until).toLocaleDateString('en', { day: '2-digit', month: '2-digit' })} 18:00: merge after 18:00`);
+});

@@ -4,7 +4,7 @@ import { DEFAULTS, readJson, settings, writeJsonAtomic } from './config.js';
 import { warnOnce } from './floors.js';
 import { appendOutcomeLine, buildUpdateLine, OUTCOMES } from './outcomes.js';
 import { roomDir } from './paths.js';
-import { CheckError, githubRepo, message, must, NET_TIMEOUT_MS, run, shownText, toolEnv } from './pending.js';
+import { baseBranch, CheckError, githubRepo, message, must, NET_TIMEOUT_MS, parseCommitPulls, run, shownText, toolEnv, type Git } from './pending.js';
 import { ownsPr, patchPr, prSeekFile, readPr, writePr, type PrNotice, type PrState } from './pr-state.js';
 import { followOf, listRooms, patchRoom, type Follow, type RoomRecord } from './rooms.js';
 
@@ -28,7 +28,7 @@ export interface PrTickDeps {
 }
 
 const DISCOVERY_MS = 15 * 60_000;
-const VIEW_FIELDS = 'state,headRefName,headRepositoryOwner,mergedAt,closedAt,author,statusCheckRollup,latestReviews,comments,reviewDecision,assignees';
+const VIEW_FIELDS = 'state,headRefName,headRefOid,headRepositoryOwner,mergedAt,closedAt,author,statusCheckRollup,latestReviews,comments,reviewDecision,assignees';
 const LIST_FIELDS = 'url,number,state,headRefName,headRepositoryOwner';
 // gh lists a branch's PRs newest first: a few, so a fork's PR on a branch of the same name cannot hide ours.
 const LIST_LIMIT = 20;
@@ -54,6 +54,7 @@ type Repo = { owner: string; repo: string };
 interface View {
   state: PrState['state'];
   headRefName: string;
+  headRefOid?: string;
   // The owner of the head's repository, when gh gave it: a fork's PR has another.
   headOwner?: string;
   endedAt?: number;
@@ -168,6 +169,7 @@ function parseView(out: string): View {
   return {
     state: v.state,
     headRefName: v.headRefName,
+    ...(typeof v.headRefOid === 'string' ? { headRefOid: v.headRefOid } : {}),
     ...(login(v.headRepositoryOwner) !== '' ? { headOwner: login(v.headRepositoryOwner) } : {}),
     ...(endedAt !== undefined ? { endedAt } : {}),
     author: login(v.author),
@@ -220,11 +222,30 @@ const intoRepos = (url: string, repos: Repos): boolean => inRepo(url, repos.orig
 
 // A PR that was already over before the room was opened belongs to an older room on a reused branch, and a
 // fork's PR on a branch of the same name is someone else's. Into upstream, the head must be shown to be ours.
-function belongs(view: View, rec: RoomRecord, url: string, repos: Repos): boolean {
+// A head of another name (a push to `HEAD:refactor/x`) is the room's when it is one of the room's own commits.
+function belongs(view: View, rec: RoomRecord, url: string, repos: Repos, own: string[]): boolean {
   const origin = repos.origin;
   if (view.headOwner !== undefined ? !same(view.headOwner, origin.owner) : !inRepo(url, origin)) return false;
-  return view.headRefName === rec.branch && (view.state === 'OPEN' || (view.endedAt !== undefined && view.endedAt >= rec.createdAt));
+  const ours = view.headRefName === rec.branch || (view.headRefOid !== undefined && own.includes(view.headRefOid));
+  return ours && (view.state === 'OPEN' || (view.endedAt !== undefined && view.endedAt >= rec.createdAt));
 }
+
+const OWN_MAX = 500;
+
+// The commits on the room's branch past its base, newest first; none when that cannot be told.
+async function ownCommits(rec: RoomRecord, env: NodeJS.ProcessEnv): Promise<string[]> {
+  const git: Git = (args) => run('git', args, rec.dir, toolEnv(env), NET_TIMEOUT_MS);
+  try {
+    const base = await baseBranch(rec, env, git);
+    const r = await git(['rev-list', `--max-count=${OWN_MAX}`, `refs/remotes/origin/${base}..refs/heads/${rec.branch}`]);
+    return r.code === 0 ? r.stdout.split('\n').filter((l) => /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(l)) : [];
+  } catch {
+    return [];
+  }
+}
+
+// The PR's head is not the room's branch: the room's branch keeps it its own.
+const branchOf = (view: View, rec: RoomRecord): Partial<PrState> => (view.headRefName !== rec.branch ? { branch: rec.branch! } : {});
 
 function isDir(path: string): boolean {
   try {
@@ -325,7 +346,7 @@ class Watch {
           seek.viewFailed = { url: candidate, at: this.now };
           changed = true;
         }
-        if (view !== undefined && belongs(view, rec, candidate, repos)) {
+        if (view !== undefined && belongs(view, rec, candidate, repos, view.headRefName === branch ? [] : await ownCommits(rec, this.env))) {
           await this.assignAuthor(candidate, view, rec.dir);
           return this.baseline(rec, candidate, view);
         }
@@ -388,6 +409,15 @@ class Watch {
       );
       if (hit !== undefined) break;
     }
+    // A branch pushed under another name: its PR is found by the branch's newest commit, if the room made one.
+    const own = hit === undefined ? await ownCommits(rec, this.env) : [];
+    if (hit === undefined && own.length > 0) {
+      for (const repo of [origin, ...(repos.upstream !== undefined ? [repos.upstream] : [])]) {
+        const out = await this.gh(['api', `repos/${repo.owner}/${repo.repo}/commits/${own[0]}/pulls`], rec.dir);
+        hit = parseCommitPulls(out, origin.owner).find((p) => inRepo(p.url, repo) && !seek.rejected.includes(p.url));
+        if (hit !== undefined) break;
+      }
+    }
     if (hit === undefined) {
       seek.discoveredAt = this.now;
       return undefined;
@@ -395,7 +425,7 @@ class Watch {
     // Found but not viewed yet: a failed view is retried on the next tick, not in 15 minutes.
     const view = await this.view(hit.url, rec.dir);
     seek.discoveredAt = this.now;
-    if (belongs(view, rec, hit.url, repos)) return { url: hit.url, view };
+    if (belongs(view, rec, hit.url, repos, own)) return { url: hit.url, view };
     reject(hit.url);
     return undefined;
   }
@@ -452,7 +482,7 @@ class Watch {
     }
     if (found === undefined) return 'same';
     const { url, view } = found;
-    const next: PrState = { url, number: Number(PR_URL.exec(url)![3]), state: view.state, headRefName: view.headRefName, seenAt: this.now, failing: view.failing };
+    const next: PrState = { url, number: Number(PR_URL.exec(url)![3]), state: view.state, headRefName: view.headRefName, ...branchOf(view, rec), seenAt: this.now, failing: view.failing };
     return {
       state: view.state,
       write: () => {
@@ -514,6 +544,7 @@ class Watch {
       number,
       state: view.state,
       headRefName: view.headRefName,
+      ...branchOf(view, rec),
       seenAt: this.now,
       failing: view.failing,
       ...(newest !== undefined ? { lastFeedbackAt: newest.iso, lastFeedbackKeys: keysAt(view, newest.at) } : {}),

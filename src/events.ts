@@ -25,12 +25,14 @@ export const UNSEEN_EVENT = 'MaitreUnseen';
 export const START_EVENT = 'MaitreStart';
 // Written once maître delivered an answer from the lounge to the block whose tool_use_id it names.
 export const ANSWERED_EVENT = 'MaitreAnswered';
+// The lounge told a room that its hold (`until`) came due: not activity, and it ends no hold.
+export const HOLD_DUE_EVENT = 'MaitreHoldDue';
 
 // Claude Code's own reminders (the idle one comes about a minute after Stop) are not the room doing
 // anything: they never reset the idle clock, make a couch stale or abort a close. Nor are maître's unseen
 // mark and answered line.
 export function countsAsActivity(line: Pick<HookLine, 'event'>): boolean {
-  return line.event !== 'Notification' && line.event !== UNSEEN_EVENT && line.event !== ANSWERED_EVENT && line.event !== START_EVENT;
+  return line.event !== 'Notification' && line.event !== UNSEEN_EVENT && line.event !== ANSWERED_EVENT && line.event !== START_EVENT && line.event !== HOLD_DUE_EVENT;
 }
 
 // Empty where it cannot be read (win32 has none): boot ids are then not compared.
@@ -85,7 +87,9 @@ export interface HookLine {
   // Written by a Claude that does not descend from the room's `maitre room run` (MAITRE_RUN_PID): a session the
   // room's env leaked into, such as one of Claude Code's background sessions.
   outside?: true;
-  status?: 'working' | 'waiting' | 'blocked';
+  status?: 'working' | 'waiting' | 'blocked' | 'holding';
+  // On MaitreStatus holding: when the hold ends (epoch ms). On MaitreHoldDue: the hold that came due.
+  until?: number;
   // MaitreStatus written by maître while a room starts: the room's SessionStart clears it.
   starting?: boolean;
   // On a starting note: the room waits on Claude Code's folder-trust dialog, for this folder.

@@ -21,6 +21,12 @@ function noticeOf(n) {
   return { kind: n.kind, text: n.text, ...(typeof n.url === 'string' && PR_LINK.test(n.url) ? { url: n.url } : {}) };
 }
 
+// `maitre status holding`: the item the room stays for, and when it ends.
+function holdOf(h) {
+  if (!h || typeof h !== 'object' || typeof h.reason !== 'string' || !Number.isFinite(h.until)) return undefined;
+  return { reason: h.reason, until: h.until, ...(h.due === true ? { due: true } : {}) };
+}
+
 const PASS_STATES = ['queued', 'verifying', 'issues', 'ready', 'merging', 'merged', 'held'];
 
 function passOf(p) {
@@ -88,9 +94,13 @@ export function roomToAgents(room) {
   if (notice) info.notice = notice;
   const pass = passOf(room.pass);
   if (pass) info.pass = pass;
+  const hold = holdOf(room.hold);
+  if (hold) info.hold = hold;
   // A working room with live subagents is their orchestrator; every other state stays, so a bell is never hidden.
   const count = new Set((room.subagents || []).map(s => s.id)).size;
   let state = liveState(room.state);
+  // At rest on its hold, a room waits on the couch: it is not done (the bar), and it asks nothing of you (the bell).
+  if (hold && ['ready', 'whisky', 'coffee'].includes(state)) state = 'sleep';
   if (state === 'work' && count) { state = 'boss'; info.orchestrating = count; }
   return {
     main: { id, label: outside?.label || id, model: colorKey(room.model), state, info, tools: Number.isInteger(room.tools) ? room.tools : undefined },

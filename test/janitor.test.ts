@@ -1069,6 +1069,22 @@ test('a merged PR whose head contains HEAD has landed: nothing to push, the room
   assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] }]);
 });
 
+// remove-satismeter (aegro/client-web#8528): pushed as `HEAD:refactor/…`, squash-merged, its remote branch deleted.
+test('a merged PR on a head of another name closes the room: its PR is the room\'s, its commits landed', async () => {
+  const p = project();
+  const rec = await open('a', 'proj');
+  unpushed(rec);
+  git(rec.dir, 'push', '-q', 'origin', 'HEAD:refactor/a');
+  git(p.path, 'push', '-q', 'origin', '--delete', 'refactor/a');
+  const head = git(rec.dir, 'rev-parse', 'HEAD');
+  git(p.path, 'remote', 'set-url', 'origin', 'https://github.com/o/r.git');
+  const pulls = join(sb.dir, 'pulls.json');
+  writeFileSync(pulls, JSON.stringify([{ html_url: PR_URL, state: 'closed', merged_at: '2026-12-08T16:05:42Z', head: { ref: 'refactor/a', sha: head, repo: { owner: { login: 'o' } } } }]));
+  Object.assign(process.env, { FAKE_GH_PULLS: pulls, GIT_ALLOW_PROTOCOL: 'file' });
+  pr(rec, { state: 'MERGED', headRefName: 'refactor/a', branch: rec.branch!, dance: { until: Date.now() - 1 } });
+  assert.deepEqual(await janitorTick(), [{ room: 'a', decision: 'close', reasons: [`PR merged: ${PR_URL}`] }]);
+});
+
 test('a commit made after the merge has not landed: the room goes to the couch', async () => {
   const p = project();
   const rec = await open('a', 'proj');
@@ -1921,4 +1937,36 @@ test('canType off: a quiet room with an open PR is never parked, by the tick or 
   assert.equal((await park(readRoom('a')!, process.env)).reason, 'its backend cannot type /exit');
   assert.equal(readRoom('a')!.seat, undefined);
   assert.equal(exitSent(), false);
+});
+
+// `maitre status holding` as the room writes it, then its turn ends.
+function holding(room: string, until: number, ts = Date.now()): void {
+  event(room, 'MaitreStatus', { session: '', status: 'holding', text: 'check that it reached production', options: [], until }, ts);
+  event(room, 'Stop', {}, ts);
+}
+
+test('a hold keeps an idle clean room and a merged one from any close until its time and the grace after it', async () => {
+  project();
+  await open('a', 'proj');
+  const b = await open('b', 'proj');
+  const until = Date.now() + HOURS;
+  age('a', 5 * HOURS);
+  holding('a', until, Date.now() - 5 * HOURS);
+  holding('b', until);
+  pr(b, { state: 'MERGED', dance: { until: Date.now() - 1 } });
+  const why = `on hold until ${new Date(until).toISOString()}: check that it reached production`;
+  assert.deepEqual(await janitorTick(), [
+    { room: 'a', decision: 'skip', reasons: [why] },
+    { room: 'b', decision: 'skip', reasons: [why] },
+  ]);
+  assert.equal(readRoom('a')!.closedBy, undefined);
+  // Due, within the grace: still kept, and said so.
+  for (const room of ['a', 'b']) holding(room, Date.now() - 1_000, Date.now() - 5 * HOURS);
+  assert.deepEqual((await janitorTick()).map((d) => d.reasons[0]!.replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/, 'T')), ['hold due since T: check that it reached production', 'hold due since T: check that it reached production']);
+  // Past the grace: the room's other rules again.
+  for (const room of ['a', 'b']) holding(room, Date.now() - 2 * HOURS, Date.now() - 5 * HOURS);
+  assert.deepEqual(await janitorTick(), [
+    { room: 'a', decision: 'close', reasons: ['idle, nothing pending'] },
+    { room: 'b', decision: 'close', reasons: [`PR merged: ${PR_URL}`] },
+  ]);
 });

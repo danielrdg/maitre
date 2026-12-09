@@ -351,6 +351,44 @@ test('squash-merged PR whose head is the local HEAD, remote branch deleted: land
   });
 });
 
+// remove-satismeter (aegro/client-web#8528): pushed as `HEAD:refactor/…`, squash-merged, the remote branch deleted.
+const pull = (sha: string, ref: string, extra: Record<string, unknown> = {}) => ({
+  html_url: 'https://github.com/example/repo/pull/7',
+  state: 'closed',
+  merged_at: '2026-12-08T16:05:42Z',
+  head: { ref, sha, repo: { owner: { login: 'example' } } },
+  ...extra,
+});
+
+test('pushed under another name and squash-merged, remote branch deleted: landed, found by its head commit', async () => {
+  await withRoom(async ({ root, rec, env, dir, clone, commit, github, prs, ghCalls }) => {
+    const head = commit('a.txt');
+    git(dir, 'push', '-q', 'origin', 'HEAD:refactor/alpha');
+    git(clone, 'push', '-q', 'origin', '--delete', 'refactor/alpha');
+    git(clone, 'fetch', '-q', '--prune', 'origin');
+    github();
+    prs([]);
+    writeFileSync(join(root, 'pulls.json'), JSON.stringify([pull(head, 'refactor/alpha')]));
+    env.FAKE_GH_PULLS = join(root, 'pulls.json');
+    assert.deepEqual((await checkPending(rec, READY, env)).reasons, []);
+    assert.deepEqual(ghCalls().map((c) => c.argv).at(-1), ['api', `repos/example/repo/commits/${head}/pulls`]);
+  });
+});
+
+test('found by its head commit: an open PR is pending, a stranger\'s merged PR is not landed', async () => {
+  await withRoom(async ({ root, rec, env, dir, commit, github, prs }) => {
+    const head = commit('a.txt');
+    git(dir, 'push', '-q', 'origin', 'HEAD:refactor/alpha');
+    github();
+    prs([]);
+    env.FAKE_GH_PULLS = join(root, 'pulls.json');
+    writeFileSync(env.FAKE_GH_PULLS, JSON.stringify([pull(head, 'refactor/alpha', { state: 'open', merged_at: null })]));
+    assert.deepEqual((await checkPending(rec, READY, env)).reasons, ['1 commit(s) not pushed', 'PR open: https://github.com/example/repo/pull/7']);
+    writeFileSync(env.FAKE_GH_PULLS, JSON.stringify([pull(head, 'refactor/alpha', { head: { ref: 'refactor/alpha', sha: head, repo: { owner: { login: 'someone' } } } })]));
+    assert.deepEqual((await checkPending(rec, READY, env)).reasons, ['1 commit(s) not pushed']);
+  });
+});
+
 test('merged PR whose head contains the local HEAD: landed', async () => {
   await withRoom(async ({ rec, env, dir, commit, github, prs }) => {
     commit('a.txt');

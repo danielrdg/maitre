@@ -10,6 +10,9 @@ import { prTick, type PrEvent } from './pr-watch.js';
 import { liveReservations } from './queue.js';
 import { CANNOT_TYPE, CannotType, DeliveryBusy, DraftInBox, UNSENT_TEXT, deliverToRoom, isRecord, probeRoom, type Delivered, type RoomLiveness } from './room-open.js';
 import { listRooms, readRoom, type RoomRecord } from './rooms.js';
+import { roomActivity } from './activity.js';
+import { HOLD_DUE_EVENT } from './events.js';
+import { appendRoomLine } from './status.js';
 import type { RoomState } from './room-state.js';
 import { offersWake, wakeRoom, type WakeDeps, type Woken } from './wake.js';
 
@@ -201,7 +204,10 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
       } catch (err) {
         warn(`maitre: janitor: ${message(err)}`);
       }
-      if (kind === 'full') await janitorPass();
+      if (kind === 'full') {
+        await janitorPass();
+        await holdsDue();
+      }
       // Once stop has begun, no room is opened.
       if (!stopped) await doormanPass();
       try {
@@ -287,6 +293,32 @@ export function startTicks(env: NodeJS.ProcessEnv = process.env, deps: TickDeps 
       releaseClosing(room, held.token, env);
     }
     return { result: 'told' };
+  };
+
+  // A room whose hold came due is told once, woken if need be: the room asked for that time. The janitor keeps it
+  // for HOLD_GRACE_MS past it meanwhile. A room that could not be told is tried again on the next tick; the lounge shows the hold as due.
+  const notTold = new Set<string>();
+  const holdsDue = async () => {
+    for (const rec of listRooms(env)) {
+      if (stopped) return;
+      if (!isRecord(rec) || rec.closedBy !== undefined) continue;
+      const hold = roomActivity(rec.room, env).hold;
+      if (hold === undefined || hold.due === true || Date.now() < hold.until) continue;
+      const line = `maître hold due (${new Date(hold.until).toISOString()}): ${hold.reason}. Do it now, then run \`maitre status working "<what>"\` or finish your work.`;
+      try {
+        const told = await wakeThenDeliver(rec.room, [line], 'hold');
+        if (told.result === 'not told') {
+          const key = `${rec.room}:${hold.until}`;
+          if (!notTold.has(key)) log(`maitre: hold: did not tell ${rec.room} its hold came due${told.why !== undefined ? `: ${told.why}` : ''}`);
+          notTold.add(key);
+          continue;
+        }
+        appendRoomLine(rec.room, HOLD_DUE_EVENT, { until: hold.until }, env);
+        log(`maitre: hold: told ${rec.room} its hold came due`);
+      } catch (err) {
+        warn(`maitre: hold: could not tell ${rec.room} its hold came due: ${message(err)}`);
+      }
+    }
   };
 
   // One room, its notices of this poll.

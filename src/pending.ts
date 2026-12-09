@@ -33,7 +33,7 @@ export interface Result {
   stderr: string;
 }
 
-type Git = (args: string[], timeout?: number) => Promise<Result>;
+export type Git = (args: string[], timeout?: number) => Promise<Result>;
 
 interface Pr {
   state: string;
@@ -218,6 +218,47 @@ async function listPrs(branch: string, repo: Repo, cwd: string, env: NodeJS.Proc
   return parsed.filter((p) => owner(p).toLowerCase() === headOwner.toLowerCase());
 }
 
+// A PR the commit is in, from `gh api repos/<o>/<r>/commits/<sha>/pulls`, whose head is in `headOwner`. It finds
+// the PR of a branch pushed under another name (`git push origin HEAD:refactor/x`), which `--head` cannot.
+export interface CommitPr extends Pr {
+  headRefName: string;
+}
+
+export function parseCommitPulls(out: string, headOwner: string): CommitPr[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(out);
+  } catch {
+    throw new CheckError('gh api: output is not JSON');
+  }
+  if (!Array.isArray(parsed)) throw new CheckError('gh api: unexpected output');
+  const at = (v: unknown, ...keys: string[]): unknown => keys.reduce<unknown>((o, k) => (typeof o === 'object' && o !== null ? (o as Record<string, unknown>)[k] : undefined), v);
+  const prs: CommitPr[] = [];
+  for (const p of parsed) {
+    const [url, sha, ref, owner] = [at(p, 'html_url'), at(p, 'head', 'sha'), at(p, 'head', 'ref'), at(p, 'head', 'repo', 'owner', 'login')];
+    if (typeof url !== 'string' || typeof sha !== 'string' || typeof ref !== 'string' || typeof owner !== 'string') continue;
+    if (owner.toLowerCase() !== headOwner.toLowerCase()) continue;
+    const state = typeof at(p, 'merged_at') === 'string' ? 'MERGED' : at(p, 'state') === 'open' ? 'OPEN' : 'CLOSED';
+    prs.push({ state, headRefOid: sha, url, headRefName: ref });
+  }
+  return prs;
+}
+
+async function commitPrs(sha: string, repo: Repo, headOwner: string, cwd: string, env: NodeJS.ProcessEnv): Promise<CommitPr[]> {
+  const args = ['api', `repos/${repo.owner}/${repo.repo}/commits/${sha}/pulls`];
+  return parseCommitPulls(must('gh', args, await run('gh', args, cwd, env, NET_TIMEOUT_MS)), headOwner);
+}
+
+// The branch a room's work goes into: the project index's, else origin/HEAD.
+export async function baseBranch(rec: Pick<RoomRecord, 'project' | 'room'>, env: NodeJS.ProcessEnv, git: Git): Promise<string> {
+  const project = readIndex(env).find((p) => p.name === rec.project);
+  if (project !== undefined && typeof project.base === 'string' && project.base !== '') return project.base;
+  const args = ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'];
+  const r = await git(args);
+  if (r.code === 1) throw new CheckError(`no base branch for ${rec.project ?? rec.room}: not in the project index and no origin/HEAD`);
+  return must('git', args, r).trim().replace(/^origin\//, '');
+}
+
 // Landed: a merged PR whose head is HEAD or contains it (a squash merge leaves HEAD off the base).
 async function isLanded(prs: Pr[], head: string, git: Git): Promise<boolean> {
   const hasCommit = async (oid: string): Promise<boolean> => (await git(['cat-file', '-e', `${oid}^{commit}`])).code === 0;
@@ -369,15 +410,6 @@ async function checkCode(rec: RoomRecord, env: NodeJS.ProcessEnv, reasons: strin
     return true;
   };
 
-  const baseBranch = async (): Promise<string> => {
-    const project = readIndex(env).find((p) => p.name === rec.project);
-    if (project !== undefined && typeof project.base === 'string' && project.base !== '') return project.base;
-    const args = ['symbolic-ref', '--quiet', '--short', 'refs/remotes/origin/HEAD'];
-    const r = await git(args);
-    if (r.code === 1) throw new CheckError(`no base branch for ${rec.project ?? rec.room}: not in the project index and no origin/HEAD`);
-    return must('git', args, r).trim().replace(/^origin\//, '');
-  };
-
   let head = '';
   let unpushed = 0;
   const count = async (): Promise<void> => {
@@ -394,7 +426,7 @@ async function checkCode(rec: RoomRecord, env: NodeJS.ProcessEnv, reasons: strin
       }
     }
     if (against === undefined) {
-      const base = await baseBranch();
+      const base = await baseBranch(rec, env, git);
       against = `refs/remotes/origin/${base}`;
       if (!(await refExists(against))) throw new CheckError(`origin/${base} not found`);
     }
@@ -442,6 +474,25 @@ async function checkCode(rec: RoomRecord, env: NodeJS.ProcessEnv, reasons: strin
     await attempt(async () => {
       landed = await isLanded(prs, head, git);
     });
+  }
+  if (unpushed > 0 && !landed && ghFailure === undefined && github !== undefined) {
+    const origin: Repo = github;
+    try {
+      const seen = new Set(prs.map((p) => p.url));
+      const more: Pr[] = [];
+      const fork = upstream !== undefined && !(upstream.owner.toLowerCase() === origin.owner.toLowerCase() && upstream.repo.toLowerCase() === origin.repo.toLowerCase());
+      for (const repo of [origin, ...(fork ? [upstream!] : [])]) {
+        for (const p of await commitPrs(head, repo, origin.owner, cwd, tenv)) if (!seen.has(p.url)) (seen.add(p.url), more.push(p));
+      }
+      prs.push(...more);
+      if (more.length > 0) {
+        await attempt(async () => {
+          landed = await isLanded(more, head, git);
+        });
+      }
+    } catch (err) {
+      ghFailure = `could not check: ${message(err)}`;
+    }
   }
   if (unpushed > 0 && !landed) reasons.push(`${unpushed} commit(s) not pushed`);
   for (const pr of prs) if (pr.state === 'OPEN') reasons.push(`PR open: ${pr.url}`);

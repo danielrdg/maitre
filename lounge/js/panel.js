@@ -207,6 +207,7 @@ function usageFor(info, lang, now) {
 export function stateText(agent, lang) {
   const rooms = agent.state === 'boss' && agent.info?.openedRooms;
   if (rooms) return t(rooms === 1 ? 'state.orchestratingRooms.one' : 'state.orchestratingRooms.many', lang, { n: rooms });
+  if (agent.state === 'sleep' && agent.info?.hold) return t('state.hold', lang);
   const n = (agent.state === 'boss' || agent.state === 'bossSide') && agent.info?.orchestrating;
   if (n) return t(n === 1 ? 'state.orchestrating.one' : 'state.orchestrating.many', lang, { n });
   return t(`state.${agent.state}`, lang);
@@ -262,7 +263,7 @@ export function panelModel(agent, lang = 'en', now = Date.now()) {
       ...(appNote ? { appNote } : {}), ...(appTitle ? { appTitle } : {}),
       ...(outsideNote ? { outsideNote } : {}),
     } : {}),
-    ...waitLine(agent, info, lang),
+    ...waitLine(agent, info, lang, now),
     ...(info.live && info.waitingOn ? { waitingOn: info.waitingOn } : {}),
     ...(info.live && info.prUrl ? { prUrl: info.prUrl } : {}),
     ...noticeFor(info, lang),
@@ -285,9 +286,16 @@ function passLine(p, lang) {
   return { pass: `${t(`pass.${p.state}`, lang, vars)} · ${p.sha}` };
 }
 
-// Why a live room is on the sidewalk or the couch.
-function waitLine(agent, info, lang) {
+// When a hold ends: the time, with the day when it is not today.
+function holdTime(until, lang, now) {
+  const time = new Date(until).toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit', hour12: false });
+  return new Date(until).toDateString() === new Date(now).toDateString() ? time : `${new Date(until).toLocaleDateString(lang, { day: '2-digit', month: '2-digit' })} ${time}`;
+}
+
+// Why a live room is on the sidewalk or the couch, or what it holds for.
+function waitLine(agent, info, lang, now) {
   if (!info.live) return {};
+  if (info.hold) return { wait: t(now >= info.hold.until ? 'panel.holdDue' : 'panel.hold', lang, { time: holdTime(info.hold.until, lang, now), reason: info.hold.reason }) };
   if (info.parked === true) return { wait: t('panel.parked', lang) };
   if (agent.state === 'queue' && Number.isInteger(info.queuePosition)) return { wait: [t('panel.queued', lang, { n: info.queuePosition }), info.queueReason].filter(Boolean).join(' · ') };
   if (agent.state === 'sleep' && Array.isArray(info.couchReasons)) return { wait: t('panel.couch', lang, { reasons: info.couchReasons.join('; ') }) };

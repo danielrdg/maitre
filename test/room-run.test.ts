@@ -89,7 +89,7 @@ async function waitFor(cond: () => boolean, ms = 5000): Promise<void> {
 test('ROOM_PROMPT is the exact room instruction', () => {
   assert.equal(
     ROOM_PROMPT,
-    'You are running inside a maître room. When you start waiting on something outside your control (CI, a build, a review bot), run `maitre status waiting "<what>"`. When you resume, run `maitre status working "<what>"`. When you open a pull request, assign it to yourself (`gh pr create --assignee @me`) and add the labels from the repository\'s own list (`gh label list`) that fit the change.',
+    'You are running inside a maître room. When you start waiting on something outside your control (CI, a build, a review bot), run `maitre status waiting "<what>"`. When you resume, run `maitre status working "<what>"`. When your work is done, just stop: maître closes the room by itself once nothing is pending, a merged PR included. Only when a real, named item is still due after that (merge only after 18:00, check that it reached production, wait for the release PR), run `maitre status holding "<the item>" --until <HH:MM> (or --for <2h>)`: maître keeps the room and tells you when the time comes; then do it and run `maitre status working "<what>"`, or finish. Never hold just in case. When you open a pull request, assign it to yourself (`gh pr create --assignee @me`) and add the labels from the repository\'s own list (`gh label list`) that fit the change.',
   );
 });
 

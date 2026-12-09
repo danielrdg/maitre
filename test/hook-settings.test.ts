@@ -66,7 +66,7 @@ test('writeHookSettings writes room-hooks.json under MAITRE_HOME pointing at the
     const path = writeHookSettings({ MAITRE_HOME: home });
     assert.equal(path, join(home, 'settings', 'room-hooks.json'));
     const s = JSON.parse(readFileSync(path, 'utf8')) as Settings;
-    assert.deepEqual(s, { ...hookSettings(join(ROOT, 'hooks', 'maitre-hook.mjs')), permissions: { allow: ['Bash(maitre status:*)'] } });
+    assert.deepEqual(s, { ...hookSettings(join(ROOT, 'hooks', 'maitre-hook.mjs')), permissions: { allow: ['Bash(maitre status:*)'] }, attribution: { commit: '', pr: '' } });
     assert.ok(existsSync(join(ROOT, 'hooks', 'maitre-hook.mjs')));
     assert.equal(writeHookSettings({ MAITRE_HOME: home }), path, 'rewriting is fine');
   } finally {

@@ -366,7 +366,7 @@ function passStatsLines(days: number, now: number, env: NodeJS.ProcessEnv = proc
 export const HELP = `maitre ${VERSION}
 
 Start here:
-  maitre                 Open the maître herdr session (reception and lounge)
+  maitre                 Open maître (reception and lounge)
   ./setup                Install maître (run it in the maître folder)
   maitre lounge --demo   Try the lounge with simulated agents
   maitre doctor          Check what is missing and how to fix it
@@ -405,21 +405,21 @@ Usage:
   maitre --version
 
 Commands:
-  (none)        Open the maître herdr session (reception and lounge) and attach to it
+  (none)        Open the reception and the lounge in the room backend (herdr, tmux or a terminal)
   lounge        Watch your rooms live in the lounge (--demo: simulated agents)
   serve         Run the live lounge without opening a window (for the login service)
   open          Open the lounge window, starting the lounge first if needed
   prompt        Open the small prompt window, starting the lounge first if needed
-  setup         Install the command, the login service, the app icon and the GNOME shortcut, and offer the Claude Code plugin (--uninstall undoes it)
-  room open     Open a room in its own herdr tab (a git worktree with --project, else a scratch dir)
+  setup         Install the command, the login service, the app icon and the GNOME shortcut, choose the room backend and offer the Claude Code plugin (--uninstall undoes it)
+  room open     Open a room in its own tab or window (a git worktree with --project, else a scratch dir)
   room send     Send a message to a running room without waiting for its turn (exit 3 not confirmed, may sit typed in its input; 4 busy room took it, not confirmed)
-  room list     List rooms with their herdr status and lounge state
+  room list     List rooms with their backend status and lounge state
   room close    Write a room's minutes, exit it and close its tab (its directory is kept)
   room wake     Bring back a parked room (or one whose Claude died) by resuming its session in a new tab (--all-dead: every room that died without being closed, one at a time while memory allows)
   room run      Start Claude Code in a named room the lounge can see
   index         Scan roots for git repos and write the project index
   projects      List indexed projects
-  doctor        Check the tools, service, project index, plugin and lounge (exit 1 if any fails)
+  doctor        Check the room backend, tools, service, project index, plugin and lounge (exit 1 if any fails)
   route         Classify captured reception requests and store the route
   dispatch      Open or feed the room a stored route points to
   janitor       Close rooms idle with nothing pending, with minutes (--dry-run: only print the decisions)

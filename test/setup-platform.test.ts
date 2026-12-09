@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { findBinary } from '../src/open-app.js';
-import { LAUNCH_LABEL, MARKER, parseSetupArgs, planSetup, planUninstall, serviceFile, type Action, type Manifest, type Probe, type SetupOptions } from '../src/setup.js';
+import { LAUNCH_LABEL, MARKER, describe, parseSetupArgs, planSetup, planUninstall, roomBackends, serviceFile, type Action, type Manifest, type Probe, type SetupOptions } from '../src/setup.js';
 
 const HOME_WITH_QUOTE = resolve("/h/it's 100%");
 const ENV = { HOME: '/h', MAITRE_HOME: '/h/.maitre', PATH: '/usr/bin', XDG_CURRENT_DESKTOP: 'GNOME' };
@@ -111,4 +111,52 @@ test('win32: a command is found by one of the PATHEXT extensions', () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+const only = (...names: string[]): Probe['which'] => (n) => (names.includes(n) ? `/fake/${n}` : undefined);
+const CONFIG = join(resolve('/h/.maitre'), 'config.json');
+const chosen = (actions: Action[]): string[] => actions.flatMap((a) => (a.kind === 'backend' ? [a.backend] : []));
+
+test('room backends: what each machine can run, in the order that picks the default', () => {
+  const cases: [NodeJS.Platform, string[], string[]][] = [
+    ['linux', ['herdr', 'tmux', 'gnome-terminal'], ['herdr', 'tmux', 'terminal']],
+    ['linux', ['tmux', 'x-terminal-emulator'], ['tmux', 'terminal']],
+    ['linux', ['x-terminal-emulator'], ['terminal']],
+    ['linux', ['herdr'], ['herdr']],
+    ['linux', ['osascript', 'wt'], []],
+    ['darwin', ['tmux', 'osascript'], ['tmux', 'terminal']],
+    ['darwin', ['herdr'], ['herdr']],
+    ['darwin', ['gnome-terminal'], []],
+    ['win32', ['herdr', 'tmux', 'wt'], ['herdr', 'terminal']],
+    ['win32', ['tmux', 'conhost'], ['terminal']],
+    ['win32', ['tmux'], []],
+  ];
+  for (const [platform, found, want] of cases) {
+    assert.deepEqual(roomBackends(ENV, probe(platform, {}, only(...found))).runnable, want, `${platform} ${found}`);
+  }
+});
+
+test('room backends: the default is written only on a yes, and --yes is one', () => {
+  const p = probe('linux', {}, only('tmux', 'gnome-terminal'));
+  const ask = { ...OPTS, yes: false };
+  assert.deepEqual(chosen(planSetup(OPTS, ENV, p)), ['tmux']);
+  assert.deepEqual(chosen(planSetup(ask, ENV, p, undefined, true)), ['tmux']);
+  for (const answer of [false, undefined]) {
+    const actions = planSetup(ask, ENV, p, undefined, answer);
+    assert.deepEqual(chosen(actions), [], String(answer));
+    assert.match(notes(actions), /rooms\.backend/);
+  }
+  const action = planSetup(OPTS, ENV, p).find((a) => a.kind === 'backend')!;
+  assert.equal(describe(action), `set rooms.backend to "tmux" in ${CONFIG}`);
+  assert.deepEqual(chosen(planSetup(OPTS, ENV, probe('linux', {}, only()))), []);
+});
+
+test('room backends: a configured one that can run is kept; one that cannot is offered the default', () => {
+  const config = (backend: string) => ({ [CONFIG]: JSON.stringify({ rooms: { backend } }) });
+  const p = probe('linux', config('terminal'), only('herdr', 'gnome-terminal'));
+  assert.equal(roomBackends(ENV, p).configured, 'terminal');
+  assert.deepEqual(chosen(planSetup(OPTS, ENV, p)), []);
+  assert.match(notes(planSetup(OPTS, ENV, p)), /rooms\.backend stays "terminal"/);
+  assert.deepEqual(chosen(planSetup(OPTS, ENV, probe('linux', config('herdr'), only('tmux')))), ['tmux']);
+  assert.equal(roomBackends(ENV, probe('linux', config('screen'), only('tmux'))).configured, undefined);
 });

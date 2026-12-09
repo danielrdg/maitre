@@ -91,7 +91,8 @@ const LOG_ROTATE_BYTES = 1024 * 1024;
 const TELL_MAX = 1500;
 const RUNG_MAX = 50;
 const GATE_ERRORS_MAX = 3;
-const LIST_DAYS_MS = 7 * 24 * 3_600_000;
+// The day the pass began to adopt PRs on any branch: older ones left open are never adopted.
+const LIST_SINCE = Date.parse('2026-12-09T00:00:00Z');
 export const CORRECT_HOLD = "a correct PR is the owner's to merge";
 
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -456,8 +457,8 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
         patchJob(project, pr.number, (j) => j ?? { url: pr.url, project, repo, number: pr.number, room: rec.room, headSha: head.headRefOid, state: 'queued', round: 0, ...correctOf(rec), verdicts: [], updatedAt: now }, env, now);
       }
 
-      // Only PRs the gh user opened against the project's base, in the last week: the pass never merges
-      // someone else's PR, nor one left open since before it adopted PRs on any branch.
+      // Only PRs the gh user opened against the project's base since LIST_SINCE: the pass never merges
+      // someone else's PR, nor one left open from before it adopted PRs on any branch.
       const index = readIndex(env);
       for (const project of enabled.keys()) {
         const p = index.find((x) => x.name === project);
@@ -472,7 +473,7 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
         }
         for (const pr of Array.isArray(listed) ? listed : []) {
           if (!isObject(pr) || typeof pr.url !== 'string' || !PR_URL.test(pr.url) || repoOf(pr.url) !== repo || !Number.isInteger(pr.number)) continue;
-          if (typeof pr.headRefOid !== 'string' || pr.baseRefName !== p.base || !(Date.parse(String(pr.createdAt)) >= now - LIST_DAYS_MS)) continue;
+          if (typeof pr.headRefOid !== 'string' || pr.baseRefName !== p.base || !(Date.parse(String(pr.createdAt)) >= LIST_SINCE)) continue;
           const number = pr.number as number;
           if (readJob(project, number, env) !== undefined) continue;
           // A room on that branch owns it, even before its pr.json is written; a correct room's PR stays held.
@@ -612,6 +613,8 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
         return merged.merged ? { ...j, state: 'merged', ...(mergeCommit !== undefined ? { mergeCommit } : {}) } : { ...j, state: 'held', holdReason: `the merge failed: ${merged.error ?? 'unknown error'}` };
       });
       if (after?.state === 'held') ringFor(after, after.holdReason!);
+      // A room hears of its merge from the PR watch; with no room, the bell is the only word of it.
+      else if (after?.state === 'merged' && after.room === undefined) ringFor(after, 'merged');
     }
 
     // 5. Verifiers for queued jobs of enabled projects, oldest first, while a slot and the disk allow.

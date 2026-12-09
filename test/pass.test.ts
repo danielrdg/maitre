@@ -174,7 +174,7 @@ const listedPr = (number: number, more: Record<string, unknown> = {}) => ({
   headRefName: `fix/thing-${number}`,
   headRefOid: SHA2,
   baseRefName: 'main',
-  createdAt: new Date(1_000_000).toISOString(),
+  createdAt: '2026-12-09T15:54:17Z',
   ...more,
 });
 
@@ -199,16 +199,33 @@ test('intake: the user\'s own open PR on a branch no room has is adopted with no
     assert.equal(w.job(8).state, 'held');
     assert.equal(w.job(8).holdReason, 'ISSUES, and no room to tell');
     assert.equal(w.rung.length, 1);
+    await t.stop();
   } finally {
     w.cleanup();
   }
 });
 
-test('intake: a listed PR against another base, or opened more than a week ago, is not adopted', async () => {
+test('a PR with no room merged by the pass rings, since no room hears of it', async () => {
+  const w = world({ rooms: [], pass: { autoMerge: true } });
+  try {
+    w.setListed([listedPr(8)]);
+    w.prs.set('https://github.com/acme/app/pull/8', { state: 'OPEN', headRefOid: SHA2 });
+    const t = passTicker(w.deps);
+    await t.tick(w.env);
+    w.runs[0]!.resolve('PASS');
+    await t.settled();
+    await t.tick(w.env);
+    assert.equal(w.job(8).state, 'merged');
+    assert.deepEqual(w.rung, ['pass: app #8: merged']);
+  } finally {
+    w.cleanup();
+  }
+});
+
+test('intake: a listed PR against another base, opened before 2026-12-09, or of another repo is not adopted', async () => {
   const w = world({ rooms: [] });
   try {
-    w.advance(8 * 24 * 3_600_000);
-    w.setListed([listedPr(8, { baseRefName: 'production', createdAt: new Date(w.now()).toISOString() }), listedPr(9), listedPr(10, { url: 'https://github.com/evil/app/pull/10' })]);
+    w.setListed([listedPr(8, { baseRefName: 'production' }), listedPr(9, { createdAt: '2026-12-08T18:38:32Z' }), listedPr(10, { url: 'https://github.com/evil/app/pull/10' })]);
     const t = passTicker(w.deps);
     await t.tick(w.env);
     assert.equal(listJobs(w.env).length, 0);

@@ -248,7 +248,7 @@ It prints the verdict, the checks, the denied tool calls and the evidence folder
 
 ## 4. The life of a job
 
-The pass makes a job for the open PR of each code room of an enabled project, when the PR comes from the room's branch. It also makes one for each open PR that the `gh` user opened against the project's base in the last 7 days, on any branch (`gh pr list --author @me` on each poll). Such a PR belongs to the open room on its branch, if there is one, and otherwise has no room: ISSUES then hold the job and ring instead of going back to a room. A PR of another author, or one of yours older than 7 days, gets no job; check those with `maitre pass verify`.
+The pass makes a job for the open PR of each code room of an enabled project, when the PR comes from the room's branch. It also makes one for each open PR that the `gh` user opened against the project's base since 2026-12-09, on any branch (`gh pr list --author @me` on each poll). Such a PR belongs to the open room on its branch, if there is one, and otherwise has no room: ISSUES then hold the job and ring instead of going back to a room, and a merge by the pass rings too. A PR of another author, or one of yours opened before 2026-12-09, gets no job; check those with `maitre pass verify`.
 
 | State | Meaning | What moves it |
 |---|---|---|

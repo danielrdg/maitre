@@ -21,7 +21,7 @@
 </p>
 
 > [!NOTE]
-> **maître is early.** It works with Claude Code, and its rooms live in [herdr](https://herdr.dev), the terminal multiplexer maître runs on. It is developed on Linux. Support for macOS (Apple silicon) and Windows (x86_64) is new and partial, checked in CI and by unit tests, not yet on a real Mac or Windows desktop. See [Status](#status).
+> **maître is early.** It works with Claude Code, and its rooms run in [herdr](https://herdr.dev), in tmux or in plain terminal windows. It is developed on Linux. Support for macOS (Apple silicon) and Windows (x86_64) is new and partial, checked in CI and by unit tests, not yet on a real Mac or Windows desktop. See [Status](#status).
 
 ## Try the demo
 
@@ -63,12 +63,15 @@ maître runs the place for you, like the maître d' of a busy lounge. You tell h
 - [ ] Linux, macOS (Apple silicon) or Windows (x86_64); see [Status](#status) for what is checked on each
 - [ ] [Node.js](https://nodejs.org) 20 or newer
 - [ ] [git](https://git-scm.com), and your projects as local clones with an `origin` remote
-- [ ] [herdr](https://herdr.dev), the terminal multiplexer maître runs on: each room is one of its tabs (tested with 0.8.2)
+- [ ] Somewhere for the rooms to run, one of three [backends](docs/guide.md#room-backends-works-today):
+  - [herdr](https://herdr.dev), a terminal multiplexer, on Linux and macOS: each room is a tab (tested with 0.8.2)
+  - tmux, on Linux and macOS: each room is a window of maître's own tmux server (measured with 3.4)
+  - a plain terminal window per room, on Linux, macOS and Windows. maître cannot read it or type into it, so [several things are left to you](docs/guide.md#room-backends-works-today)
 - [ ] [Claude Code](https://docs.anthropic.com/en/docs/claude-code), logged in (tested with 2.1.337). On Linux and macOS: `curl -fsSL https://claude.ai/install.sh | bash`
 - [ ] [GitHub CLI](https://cli.github.com) (`gh`), for PR watching and [the pass](#the-pass)
 - [ ] Optional: [Google Chrome](https://www.google.com/chrome/), so the lounge opens as an app window
 
-maître reads Claude Code's screen, so a new Claude Code version can break it: 2.1.337 changed the input box and broke that reading once, fixed in [#72](https://github.com/danielrdg/maitre/pull/72).
+With herdr and tmux, maître reads Claude Code's screen, so a new Claude Code version can break it: 2.1.337 changed the input box and broke that reading once, fixed in [#72](https://github.com/danielrdg/maitre/pull/72).
 
 ## What setup asks and changes
 
@@ -81,19 +84,20 @@ In the clone:
 
 On Windows, run `setup.cmd` (in PowerShell, `.\setup.cmd`) with the same arguments.
 
-Both first build maître inside the clone when needed. If `herdr`, `claude` or `git` is missing, `./setup` says how to install it and stops (`--dry-run` only warns; `--yes` goes on without it).
+Both first build maître inside the clone when needed. If `claude` or `git` is missing, or no room backend can run, `./setup` says what to install and stops (`--dry-run` only warns; `--yes` goes on without it).
 
 On a terminal it asks the following (`--yes` asks nothing):
 
 1. **Where do your repos live?** Enter takes the suggestion: the roots you already configured, or else whichever of `~/code`, `~/src`, `~/projects`, `~/dev` and `~/git` exist, plus the folders your past Claude Code projects are in. `--dry-run` asks this too, but does not read your sessions, so its suggestion leaves those out.
-2. **Install the Claude Code plugin?** The default is no. With it, new sessions you start yourself show in the lounge and can be answered there; without it, the lounge only lists the live ones, read-only. `--plugin` and `--no-plugin` answer up front.
-3. **Import your past sessions?** Asked at the end, when there are some to import. See [the first five minutes](#the-first-five-minutes).
+2. **Open rooms with this backend?** Setup lists the backends this machine can run and offers the first of herdr, tmux and terminal. A yes saves it as `rooms.backend`. It does not ask when `config.json` already names one that can run.
+3. **Install the Claude Code plugin?** The default is no. With it, new sessions you start yourself show in the lounge and can be answered there; without it, the lounge only lists the live ones, read-only. `--plugin` and `--no-plugin` answer up front.
+4. **Import your past sessions?** Asked at the end, when there are some to import. See [the first five minutes](#the-first-five-minutes).
 
 It then writes the following on Linux. macOS and Windows get another login service, and no app icon or shortcut; [the guide](docs/guide.md#one-step-setup-works-today) lists what differs.
 
 | What | Where |
 |---|---|
-| Your repo roots and the project index | `~/.maitre/` |
+| Your repo roots, the room backend you said yes to and the project index | `~/.maitre/` |
 | The `maitre` command | `~/.maitre/bin/maitre` and `~/.local/bin/maitre` |
 | A login service that runs the lounge, enabled and started (`--no-service` skips it) | `~/.config/systemd/user/maitre.service` |
 | The app icon and entry | `~/.local/share/icons/`, `~/.local/share/applications/maitre.desktop` |
@@ -104,7 +108,7 @@ It then writes the following on Linux. macOS and Windows get another login servi
 
 ## The first five minutes
 
-**1. Open maître.** Setup ends by printing what to run next: `maitre`, preceded by a `PATH` line if `~/.local/bin` is not on yours. `maitre` opens a herdr session with the reception and attaches you to it. Detach with `Ctrl+B` then `Q` (herdr's default); everything keeps running.
+**1. Open maître.** Setup ends by printing what to run next: `maitre`, preceded by a `PATH` line if `~/.local/bin` is not on yours. With herdr or tmux, `maitre` opens a session with the reception and attaches you to it. Detach with `Ctrl+B` then `Q` in herdr, or `Ctrl+B` then `D` in tmux (their defaults); everything keeps running. With terminal windows, the reception runs in the terminal you typed `maitre` in.
 
 **2. Look at the lounge.** Open it with `maitre open` or the maître app icon: the login service runs it with no window. A live lounge has no simulated agents, only your rooms and Claude Code sessions. With none, it says to click the maître at the desk or run `maitre`.
 
@@ -126,7 +130,7 @@ reception   $ maitre route 42
 
 The reception tells you the outcome in a line of its own. Super+M and a click on the maître in the lounge run the same two steps for you.
 
-**4. Answer the trust question.** The first room in a project stops on Claude Code's question about trusting the repository. maître never answers it for you: answer it once, with the buttons in the room's lounge panel or in its tab, and later rooms of that project start without asking.
+**4. Answer the trust question.** The first room in a project stops on Claude Code's question about trusting the repository. maître never answers it for you: answer it once, in the room's tab or window, or, with herdr and tmux, with the buttons in its lounge panel, and later rooms of that project start without asking.
 
 `fix-login` walks into the lounge with a coffee, plays cards while it works, and rings the bell if it needs you. When its PR is merged, it dances, then the janitor writes its minutes and closes it. A request on a new topic while six rooms are busy gets `queued: <room> waits for a seat (position 1)`, and it walks in when a seat frees.
 
@@ -163,7 +167,7 @@ Every command, the janitor's rules and what you can answer from the lounge are i
 | <img src="docs/assets/sprites/doorman.png" width="48" alt="The doorman in sunglasses" /> | **The doorman.** At most 6 rooms work at once. The rest wait on the sidewalk and walk in, first come, first served. A room that waits on its PR gives up its seat and wakes with its conversation intact. |
 | <img src="docs/assets/sprites/janitor.png" width="48" alt="The waiter with a tray" /> | **The janitor.** Closes idle rooms with nothing pending and writes their minutes to a markdown vault you can open in Obsidian. Watches PRs too: CI and review notices, and a dance on merge. |
 | <img src="docs/assets/sprites/building.png" width="48" alt="The bartender" /> | **The building.** A themed floor per project, a lobby with the reception and the bell, a smoking terrace on the roof, and an elevator between them. |
-| <img src="docs/assets/sprites/answer.png" width="48" alt="An agent with a coffee" /> | **Answer from anywhere.** Answer a stuck room from its panel or a desktop notification, only after maître checks its screen still shows the prompt you saw. Read its conversation and write to it from the same panel. Forms with several questions, and the options that widen permissions, stay in the terminal. With the optional plugin, the same answers work for every Claude Code session you start yourself, in the Claude desktop app or a terminal. |
+| <img src="docs/assets/sprites/answer.png" width="48" alt="An agent with a coffee" /> | **Answer from anywhere.** Answer a stuck room from its panel or a desktop notification. In herdr and tmux, maître first checks that the room's screen still shows the prompt you saw, and you can write to the room from the same panel. A terminal-window room is answered through its hook, and you type your messages in its window. Forms with several questions, and the options that widen permissions, stay in the terminal. With the optional plugin, the same answers work for every Claude Code session you start yourself, in the Claude desktop app or a terminal. |
 
 ## How it works
 
@@ -174,7 +178,7 @@ flowchart LR
   router -->|"known topic"| roomA
   router -->|"new topic"| doorman["Doorman<br/>up to 6 active rooms"]
   doorman -->|"seat free"| roomB
-  subgraph herdr["herdr session · maitre"]
+  subgraph rooms["Rooms · herdr, tmux or terminal windows"]
     roomA["Room · fix-login<br/>Sonnet, own worktree"]
     roomB["Room · weekly-digest<br/>Haiku"]
   end
@@ -182,16 +186,16 @@ flowchart LR
   daemon -->|"SSE"| lounge["Lounge<br/>pixel art"]
   lounge -->|"request: click the maître or Super+M"| router
   lounge -->|"answer a stuck room"| daemon
-  daemon -->|"herdr keys and text"| roomA
+  daemon -->|"keys and text, or the hook's reply"| roomA
   classDef now fill:#3a130f,stroke:#ff5fa2,stroke-width:3px,color:#ffe0ef
   class rec,router,doorman,roomA,roomB,daemon,lounge now
 ```
 
 1. **You write a request.** The reception is a Sonnet session whose only tool is Bash, and a guard hook lets through only a short allowlist of `maitre` commands, so it cannot do the work itself. Requests from the lounge and Super+M go straight to the same route and dispatch code.
 2. **Haiku picks the table.** `maitre route` shows Haiku the project index, the open rooms and the newest minutes; Haiku names the project, the room and the task type, and code picks the model.
-3. **The room opens or hears it.** A known topic goes to its room. A new one gets a worktree on a `maitre/<room>` branch, a herdr tab and `claude` with a short brief, or waits on the sidewalk if six rooms are busy.
+3. **The room opens or hears it.** A known topic goes to its room. A new one gets a worktree on a `maitre/<room>` branch, a herdr tab, a tmux window or a terminal window, and `claude` with a short brief, or waits on the sidewalk if six rooms are busy.
 4. **Rooms report through Claude Code hooks.** One small hook forwards each event to the daemon and never blocks the agent.
-5. **The lounge follows live.** The daemon streams state over SSE; your answers go back to the room through herdr, only after maître reads the room's screen to check it still shows what you answered.
+5. **The lounge follows live.** The daemon streams state over SSE. In herdr and tmux your answers are typed into the room, only after maître reads its screen to check it still shows what you answered. In a terminal window they go back as the reply of the room's own hook.
 6. **Your own sessions join through a plugin.** Sessions you start in the Claude desktop app or a terminal are not rooms. With the optional plugin, a hook hands their events to the lounge and waits for your answer to a permission or a question; without it, the lounge still lists them from Claude Code's own session list, read-only.
 
 The lounge listens on `127.0.0.1` only, behind a random token. A request that opens a room or a terminal must come from the lounge's own page (its `Origin` and a custom header are checked), so another website cannot send one, and agent text is rendered as text, never as HTML. maître assumes a single-user machine; [who maître trusts](docs/guide.md#one-step-setup-works-today) has the details. The full design is in [docs/design.md](docs/design.md).
@@ -303,14 +307,14 @@ No. A room closes only when nothing is pending, and a check that fails counts as
 **Does the lounge load anything from the internet?**
 No. The server binds to `127.0.0.1` behind a token, and the art and the music are generated by code in your browser.
 
-**Why herdr and not tmux?**
-herdr gives each room a real tab you can walk into, plus the commands the lounge needs to read a stuck room's screen and answer it (the [spike](docs/spikes/2026-11-28-m5a-prompts.md) has the details). One session manager for rooms keeps v1 small. A session you start yourself in tmux, a plain terminal or the Claude desktop app is watched and answered through the plugin, whatever runs it.
+**herdr, tmux or a plain terminal?**
+herdr is picked when it is installed, else tmux, else terminal windows; `rooms.backend` in `config.json` overrides that. herdr and tmux give maître the screen and the keyboard of each room. With terminal windows it has only the room's hooks and process, so it cannot type a follow-up, or close or park a live room to free its seat for the queue. [The guide](docs/guide.md#room-backends-works-today) has the full table. A session you start yourself in tmux, a plain terminal or the Claude desktop app is watched and answered through the plugin, whatever runs it.
 
 **Does maître change my Claude Code settings?**
 No. maître never writes `~/.claude/settings.json`, `~/.claude.json` or anything else of Claude Code's. The plugin is installed only with your yes, by Claude Code's own `claude plugin install`, and removed with `claude plugin uninstall maitre@maitre`. Setup writes one small file of its own, `~/.config/maitre/runtime.json`, so the plugin can find your Node and the lounge. [The guide](docs/guide.md#every-claude-code-session-the-plugin) has the details.
 
 **Can it answer the Claude desktop app?**
-Yes, with the plugin. A permission in Claude Code's ask mode gets **Yes, this time** and **No**, and a question with one answer gets its options, in any mode; the card closes if you answer in the app first. Questions answered through the plugin were tried only in an early spike, not in the end-to-end test. The real test drove a session that reports the desktop app's entrypoint, not the app itself, so a check with the real app is still the last step. What it cannot do is open the exact conversation in the desktop app, so the panel says to switch to the app. Sessions in herdr and tmux get an **Open in terminal** button.
+Yes, with the plugin. A permission in Claude Code's ask mode gets **Yes, this time** and **No**, and a question with one answer gets its options, in any mode; the card closes if you answer in the app first. Questions answered through the plugin were tried only in an early spike, not in the end-to-end test. The real test drove a session that reports the desktop app's entrypoint, not the app itself, so a check with the real app is still the last step. What it cannot do is open the exact conversation in the desktop app, so the panel says to switch to the app. Sessions in herdr and tmux get an **Open in terminal** button. A room cannot be a desktop-app conversation: if you use the app, your rooms still open in a terminal (a terminal window when neither herdr nor tmux is installed).
 
 **Why only Claude Code?**
 Rooms are your own Claude Code sessions, so your skills, plugins and global rules keep working inside them. Other harnesses are a non-goal for v1.
@@ -325,10 +329,10 @@ The maître d' greets you at the door, finds you the right table and keeps the r
 
 - Early, and Claude Code only.
 - **Linux** is where maître is developed and tried on real tools.
-- **macOS and Windows:** CI runs the test suite (with some tests skipped) and starts the demo lounge on both. Setup, the login service, `doctor`, the lounge window and notifications are covered by unit tests with the platform injected. None of this has run on a real Mac or Windows desktop: not a herdr room with a real Claude Code, the login service, a notification or the lounge window.
-- **Known gaps on both:** **Open in terminal** looks only for Linux terminals, and parts that read Claude Code sessions and processes still read `/proc`.
+- **macOS and Windows:** CI runs the test suite (with some tests skipped) and starts the demo lounge on both. Setup, the login service, `doctor`, the lounge window and notifications are covered by unit tests with the platform injected. None of this has run on a real Mac or Windows desktop: not a room in any backend with a real Claude Code, the login service, a notification or the lounge window.
+- **Known gaps on both:** for herdr and tmux rooms and your own sessions, **Open in terminal** looks only for Linux terminals, and parts that read Claude Code sessions and processes still read `/proc`.
 - **Known gap on macOS:** notifications have no buttons.
-- **Known gaps on Windows:** the plugin does nothing, the command maître types into a room's pane is written for `sh`, a command line is capped at 32 KiB (below the brief limit), and there are no desktop notifications.
+- **Known gaps on Windows:** tmux does not run there, the plugin does nothing, a terminal-window room's prompts can only be answered in its window, the command maître types into a herdr pane is written for `sh`, a command line is capped at 32 KiB (below the brief limit), and there are no desktop notifications.
 - Working today: the reception, rooms in git worktrees, the lounge, answering from it, the janitor, and the pass.
 - [The roadmap](docs/roadmap.md) says what was checked on real tools and what was not; [maître vs firstmate](docs/firstmate.md) compares it with a mature alternative.
 

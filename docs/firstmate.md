@@ -12,11 +12,11 @@ Every firstmate cell below comes from firstmate's (or, for the dashboard, shipma
 | Always-loaded instructions | `AGENTS.md`, imported by `CLAUDE.md` ([CLAUDE.md][fm-claude]): about 7,350 words at the checked commit | A reception contract capped at 1,500 words, about 730 today (M2a); your own `CLAUDE.md` files still load into it |
 | Watching the agents | The session backend's panes; shipmate, a separate project, adds a dashboard refreshed every 30 seconds where you can also answer decisions and queue tasks ([shipmate][sm]) | A built-in lounge updated live over SSE (M1), where you also answer a stuck room and write to it (M5a), and where every Claude Code session you start shows up too, through an optional plugin (M6) |
 | Harnesses | Claude Code, Grok, Pi, Codex, OpenCode, Cursor and more ([README][fm-req]) | Claude Code only |
-| Session backends | tmux by default, herdr, and experimental ones such as Zellij, cmux and Orca ([README][fm-crew], [backends][fm-backends]) | herdr for maître's rooms; any session for watching and answering (M6) |
+| Session backends | tmux by default, herdr, and experimental ones such as Zellij, cmux and Orca ([README][fm-crew], [backends][fm-backends]) | herdr, tmux or plain terminal windows for maître's rooms; any session for watching and answering (M6) |
 | Platforms | macOS and Linux ([README][fm-top]) | Linux; macOS and Windows partial, not yet run on a real desktop |
 | Maturity | Shipping today, with a large [test suite][fm-tests] | Early: the reception, rooms in worktrees and the lounge (M2a), the setup, login service and quick prompt (M2b), the doorman and the janitor (M3a), parking, PR watching and the router's memory (M3b), the building (M4), answering from the lounge (M5a), the record and `maitre stats` (M5b1), the owner's table and history as context (M5b2), every Claude Code session in the lounge (M6), the pass and `maitre correct` (P1 to P3) |
 
-If you need many harnesses, many backends, macOS, or a mature tool today, use firstmate. If you live in Claude Code and herdr and want each topic in its own room with a lounge to watch, maître is being built for you.
+If you need many harnesses, many backends, macOS, or a mature tool today, use firstmate. If you live in Claude Code and want each topic in its own room with a lounge to watch, maître is being built for you.
 
 [fm-top]: https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/README.md?plain=1#L1-L19
 [fm-features]: https://github.com/kunchenguid/firstmate/blob/64254de47a2989add6412949e98c36e3964b24aa/README.md?plain=1#L44

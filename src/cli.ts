@@ -19,6 +19,7 @@ import { formatCheck, runChecks, systemDoctorProbes } from './doctor.js';
 import { closeRoom, formatDecisions, janitorTick } from './janitor.js';
 import { defaultScanDeps, scanOutside } from './outside.js';
 import { reserve } from './queue.js';
+import { parseCrew, runCrew, type CrewArgs } from './crew-cli.js';
 import { deliverToRoom, describeDelivery, describeOpen, listRoomRows, openRoom, type RoomRow, confirmOpts } from './room-open.js';
 import { attach, runReception, startMaitre } from './reception.js';
 import { parseSetupArgs, runSetup, type SetupOptions } from './setup.js';
@@ -65,6 +66,7 @@ export type CliArgs =
   | { cmd: 'room-close'; room: string }
   | { cmd: 'room-wake'; room: string }
   | { cmd: 'room-wake-dead' }
+  | { cmd: 'crew'; args: CrewArgs }
   | { cmd: 'janitor'; dryRun: boolean }
   | { cmd: 'stats'; days: number }
   | { cmd: 'correct'; project: string; days: number; max: number; dryRun: boolean }
@@ -276,6 +278,10 @@ export function parseArgs(argv: string[]): CliArgs {
   }
   // Subcommands with free-form arguments parse positionally, so their text is never read as a flag.
   if (argv[0] === 'room') return parseRoom(argv.slice(1));
+  if (argv[0] === 'crew') {
+    const c = parseCrew(argv.slice(1));
+    return 'error' in c ? usage(c.error) : { cmd: 'crew', args: c };
+  }
   if (argv[0] === 'status') return parseStatus(argv.slice(1));
   if (argv[0] === 'index') return parseIndex(argv.slice(1));
   if (argv[0] === 'route') return parseRoute(argv.slice(1));
@@ -395,6 +401,12 @@ Usage:
   maitre room close <room>
   maitre room wake <room>
   maitre room wake --all-dead
+  maitre crew [--watch]
+  maitre crew spawn <name> --model <m> (--brief "<text>" | --brief-file <path>) [--task <type>] [--chef <room>]
+  maitre crew report "<text>"
+  maitre crew doctor
+  maitre crew relink <room>
+  maitre crew adopt <room> --into <chef>
   maitre room run <name> [--run <id>] [--brief-file <path>] [-- <claude args>]
   maitre status <working|waiting|blocked> "<text>" [--option <o>]...
   maitre status holding "<reason>" --until <HH:MM|date-time> | --for <N>m|h|d
@@ -426,6 +438,7 @@ Commands:
   room close    Write a room's minutes, exit it and close its tab (its directory is kept)
   room wake     Bring back a parked room (or one whose Claude died) by resuming its session in a new tab (--all-dead: every room that died without being closed, one at a time while memory allows)
   room run      Start Claude Code in a named room the lounge can see
+  crew          Your rooms as a brigade: a chef room opens commis (spawn), each reports when done (report), cools and is archived by the janitor; doctor finds ghosts and orphans, --watch is a live tree
   index         Scan roots for git repos and write the project index
   projects      List indexed projects
   doctor        Check the room backend, tools, service, project index, plugin and lounge (exit 1 if any fails)
@@ -686,6 +699,15 @@ export async function main(argv: string[]): Promise<void> {
           else console.log(line);
         }
       }
+    } catch (err) {
+      console.error(`maitre: ${(err as Error).message}`);
+      process.exitCode = 1;
+    }
+    return;
+  }
+  if (args.cmd === 'crew') {
+    try {
+      process.exitCode = await runCrew(args.args);
     } catch (err) {
       console.error(`maitre: ${(err as Error).message}`);
       process.exitCode = 1;

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { HOOK_EVENTS } from './events.js';
-import { maitreHome, REPO_ROOT } from './paths.js';
+import { maitreHome, MAITRE_BIN, REPO_ROOT } from './paths.js';
 
 const HOOKS_DIR = join(REPO_ROOT, 'hooks');
 const HOOK_SCRIPT = join(HOOKS_DIR, 'maitre-hook.mjs');
@@ -34,9 +34,10 @@ function writeSettings(env: NodeJS.ProcessEnv, name: string, value: object): str
 }
 
 export function writeHookSettings(env: NodeJS.ProcessEnv = process.env): string {
+  // The status line shows the room, its crew and who needs you.
   // Outside auto mode, each `maitre status` the room prompt asks for would otherwise prompt for permission.
   // An empty attribution keeps the Co-Authored-By trailer and the "Generated with Claude Code" line out of room commits and PRs.
-  return writeSettings(env, 'room-hooks.json', { ...hookSettings(HOOK_SCRIPT), permissions: { allow: ['Bash(maitre status:*)'] }, attribution: { commit: '', pr: '' } });
+  return writeSettings(env, 'room-hooks.json', { ...hookSettings(HOOK_SCRIPT), statusLine: { type: 'command', command: `${quote(process.execPath)} ${quote(MAITRE_BIN)} crew statusline` }, permissions: { allow: ['Bash(maitre status:*)', 'Bash(maitre crew:*)'] }, attribution: { commit: '', pr: '' } });
 }
 
 // `--setting-sources ""` drops the user's hooks, herdr's state hook with them; it is registered

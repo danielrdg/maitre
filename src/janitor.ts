@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { isIdle, isQuiet, roomActivity, runExited, type RoomActivity } from './activity.js';
+import { holds, isIdle, isQuiet, roomActivity, runExited, type RoomActivity } from './activity.js';
 import { closerAlive, leftMinutes, noteClosing, ownsClosing, readClosing, releaseClosing, takeClosing, type ClosingMarker } from './closing.js';
 import { settings } from './config.js';
 import { cleanEnv } from './env.js';
@@ -568,9 +568,12 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
   const parkWhy = why !== undefined && isQuiet(activity, live, now, t.releaseMs) ? why : undefined;
   const seen: Seen = { rec, live, running, activity, marker, notes, ...(parkWhy !== undefined ? { parkWhy } : {}) };
 
-  // A room that can be closed is closed; one with something pending gives up its seat when it may.
+  // A room that can be closed is closed; one with something pending gives up its seat when it may. A hold the
+  // room declared keeps it from any close, a merged PR's too, until its time has come and gone.
+  const hold = holds(activity, now) ? activity.hold : undefined;
   let d: JanitorDecision | undefined;
-  if (pr !== undefined && pr.state !== 'OPEN') d = await prEnded(seen, pr, t);
+  if (hold !== undefined) d = undefined;
+  else if (pr !== undefined && pr.state !== 'OPEN') d = await prEnded(seen, pr, t);
   else if (idle) d = await closeIfClean(seen, t, running ? 'idle, nothing pending' : 'not running, nothing pending', { waitDead: true });
   if (d !== undefined) return d;
 
@@ -582,7 +585,8 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
     const p = await park(rec, env, t.park);
     return out(p.result === 'parked' ? 'park' : 'skip', [...notes, p.result === 'parked' ? `quiet, ${parkWhy}` : p.reason]);
   }
-  return out('skip', ['not idle', ...notes]);
+  const onHold = hold === undefined ? undefined : `${now < hold.until ? 'on hold until' : 'hold due since'} ${new Date(hold.until).toISOString()}: ${hold.reason}`;
+  return out('skip', [onHold ?? 'not idle', ...notes]);
 }
 
 export const PRUNE_EVENTS_AFTER_MS = 30 * 24 * 3_600_000;

@@ -207,7 +207,7 @@ The reception's context grows only with these short exchanges. It can be restart
 
 The daemon computes each room's state by combining three sources, in order of trust:
 
-1. **The room's own declaration:** `maitre status working|waiting|blocked "<text>" [--options '<json>']`. `room-AGENTS.md` tells the room to declare waits and blocks.
+1. **The room's own declaration:** `maitre status working|waiting|blocked "<text>" [--options '<json>']`. `room-AGENTS.md` tells the room to declare waits and blocks. `maitre status holding "<reason>" --until <HH:MM|date-time> | --for <N>m|h|d` declares a **hold**: a named item still due after the room's work is done (the room's system prompt, `ROOM_PROMPT` in `src/agent.ts`, says when to use it). The reason is cleaned (`safeLine`) and clipped in the reducer. The CLI refuses a hold without a reason or with an end past 7 days, and writes the end as `until` (epoch ms). The reducer keeps it as `hold {reason, until}` through `Stop`, prompts, the room's exit and a wake that resumes its session; any other declaration (not maître's starting note) ends it. The lounge's tick, after each janitor pass, tells a room whose hold reached `until` once (`wakeThenDeliver`, whatever `pr.autoWake` says) and appends `MaitreHoldDue {until}`, which marks it `due` and does not count as activity. The janitor closes no held room, idle or with an ended PR, until `until + 1 h`; it may still park one. The lounge sits a held room at rest on the couch with its reason and end in the panel, and never rings for it.
 2. **Claude Code hook events:**
    - tool activity → working;
    - pending permission or a question to the user → needs you, with the options when the event carries them;

@@ -11,6 +11,7 @@ import type { HookLine } from '../src/events.js';
 import { HELP, parseArgs, pauseForWarnings, runHistoryImport } from '../src/cli.js';
 import { liveLounge, loungeFile } from '../src/lounge-file.js';
 import { roomDir } from '../src/paths.js';
+import { holdUntil } from '../src/status.js';
 import { openRoom } from '../src/room-open.js';
 import { fakeBin, type FakeBin } from './fake-bin.js';
 import { herdrSandbox } from './herdr-sandbox.js';
@@ -299,6 +300,47 @@ test('maitre room run --help and status --help print their usage and exit 0', ()
 test('parseArgs rejects malformed status commands', () => {
   for (const argv of [['status'], ['status', 'sleeping', 'x'], ['status', 'waiting'], ['status', 'waiting', 'x', '--option'], ['status', 'waiting', 'x', 'y'], ['status', 'waiting', ''], ['status', 'blocked', '  '], ['status', 'working', 'x', '--option', 'A'], ['status', 'waiting', 'x', '--option', 'A']]) {
     assert.equal(parseArgs(argv).cmd, 'usage', argv.join(' '));
+  }
+});
+
+test('a hold needs a reason and an end within 7 days: --until HH:MM or a date-time, or --for', () => {
+  assert.deepEqual(parseArgs(['status', 'holding', 'merge after 18:00', '--until', '18:00']), { cmd: 'status', status: 'holding', text: 'merge after 18:00', options: [], limit: { flag: '--until', value: '18:00' } });
+  assert.deepEqual(parseArgs(['status', 'holding', 'release PR', '--for', '2d']), { cmd: 'status', status: 'holding', text: 'release PR', options: [], limit: { flag: '--for', value: '2d' } });
+  for (const argv of [
+    ['status', 'holding', 'x'],
+    ['status', 'holding', '', '--for', '1h'],
+    ['status', 'holding', '  ', '--for', '1h'],
+    ['status', 'holding', 'x', '--for', '8d'],
+    ['status', 'holding', 'x', '--for', 'soon'],
+    ['status', 'holding', 'x', '--until', '25:00'],
+    ['status', 'holding', 'x', '--until', '2020-01-01T10:00'],
+    ['status', 'holding', 'x', '--for', '1h', '--option', 'A'],
+  ]) {
+    assert.equal(parseArgs(argv).cmd, 'usage', argv.join(' '));
+  }
+  const now = new Date(2026, 11, 9, 19, 0).getTime();
+  assert.equal(holdUntil({ flag: '--until', value: '18:00' }, now), new Date(2026, 11, 10, 18, 0).getTime(), 'a time that passed today is tomorrow');
+  assert.equal(holdUntil({ flag: '--until', value: '20:30' }, now), new Date(2026, 11, 9, 20, 30).getTime());
+  assert.equal(holdUntil({ flag: '--for', value: '30m' }, now), now + 30 * 60_000);
+  assert.deepEqual(holdUntil({ flag: '--for', value: '0m' }, now), { error: 'the hold would end in the past' });
+});
+
+test('maitre status holding writes its end; without one it is refused and writes nothing', () => {
+  const home = mkdtempSync(join(tmpdir(), 'maitre-status-'));
+  try {
+    const env = { ...process.env, MAITRE_HOME: home, MAITRE_ROOM: 'r1' };
+    const before = Date.now();
+    const ok = spawnSync(process.execPath, [MAITRE, 'status', 'holding', 'check prod', '--for', '2h'], { env, encoding: 'utf8' });
+    assert.equal(ok.status, 0, ok.stderr);
+    const lines = readFileSync(join(home, 'state', 'rooms', 'r1', 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].status, 'holding');
+    assert.ok(lines[0].until >= before + 2 * 3_600_000 && lines[0].until <= Date.now() + 2 * 3_600_000);
+    const bad = spawnSync(process.execPath, [MAITRE, 'status', 'holding', 'check prod'], { env, encoding: 'utf8' });
+    assert.equal(bad.status, 2);
+    assert.match(bad.stderr, /--until or --for/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
   }
 });
 

@@ -45,7 +45,7 @@ import { importHistory } from './history-import.js';
 import { formatHistory, formatPass, formatStats, formatTable, loadTableSafe, summarize, summarizeHistory, summarizePass, type PassLogLine, type ProjectReverts } from './stats.js';
 import { formatSuggestions, suggest } from './suggest.js';
 import { safeLine } from './text.js';
-import { STATUSES, runStatus, type RoomStatus } from './status.js';
+import { STATUSES, holdUntil, runStatus, type HoldLimit, type RoomStatus } from './status.js';
 
 export interface LoungeArgs {
   cmd: 'lounge' | 'serve' | 'help' | 'version';
@@ -73,7 +73,7 @@ export type CliArgs =
   | { cmd: 'pass-hold'; url: string }
   | { cmd: 'pass-release'; url: string }
   | { cmd: 'history-import'; days: number; dryRun: boolean; yes: boolean }
-  | { cmd: 'status'; status: RoomStatus; text: string; options: string[] }
+  | { cmd: 'status'; status: RoomStatus; text: string; options: string[]; limit?: HoldLimit }
   | { cmd: 'index'; roots: string[] }
   | { cmd: 'projects' }
   | { cmd: 'doctor' }
@@ -102,7 +102,7 @@ const HISTORY_USAGE = 'usage: maitre history import [--days <n>] [--dry-run] [--
 const SERVE_USAGE = 'usage: maitre serve [--port <n>]';
 const PORT_USAGE = '--port needs a number from 0 to 65535';
 const LOUNGE_WORDS = ['lounge', 'serve', 'help', '--help', '-h', '--version', '-v'];
-const STATUS_USAGE = `usage: maitre status <${STATUSES.join('|')}> "<text>" [--option <o>]...`;
+const STATUS_USAGE = `usage: maitre status <working|waiting|blocked> "<text>" [--option <o>]... | maitre status holding "<reason>" --until <HH:MM|date-time> | --for <N>m|h|d`;
 
 const DAY_MS = 86_400_000;
 const usage = (error: string): CliArgs => ({ cmd: 'usage', error });
@@ -195,6 +195,14 @@ function parseStatus(argv: string[]): CliArgs {
   const [status, text, ...rest] = argv;
   if (isHelp(status)) return { cmd: 'usage-help', text: STATUS_USAGE };
   if (!STATUSES.includes(status as RoomStatus) || text === undefined || text.trim() === '') return usage(STATUS_USAGE);
+  if (status === 'holding') {
+    const [flag, value, ...extra] = rest;
+    if ((flag !== '--until' && flag !== '--for') || value === undefined || extra.length > 0) return usage(`a hold needs a reason and --until or --for; ${STATUS_USAGE}`);
+    const limit: HoldLimit = { flag, value };
+    const r = holdUntil(limit, Date.now());
+    if (typeof r !== 'number') return usage(`${r.error}; ${STATUS_USAGE}`);
+    return { cmd: 'status', status: 'holding', text, options: [], limit };
+  }
   const options: string[] = [];
   for (let i = 0; i < rest.length; i += 2) {
     if (rest[i] !== '--option' || rest[i + 1] === undefined) return { cmd: 'usage', error: STATUS_USAGE };
@@ -389,6 +397,7 @@ Usage:
   maitre room wake --all-dead
   maitre room run <name> [--run <id>] [--brief-file <path>] [-- <claude args>]
   maitre status <working|waiting|blocked> "<text>" [--option <o>]...
+  maitre status holding "<reason>" --until <HH:MM|date-time> | --for <N>m|h|d
   maitre index [--root <dir>]...
   maitre projects
   maitre doctor
@@ -431,7 +440,7 @@ Commands:
   pass hold     Hold a PR's pass job: nothing verifies or merges it until it is released
   pass release  Release a held pass job: back to the gate after a PASS at its head, else back to the queue
   reception     Run the reception in this terminal (the maître session starts it for you)
-  status        Inside a room, declare what it is doing (blocked: offer --option choices)
+  status        Inside a room, declare what it is doing (blocked: offer --option choices; holding: a named pending item, with --until or --for)
 
 Options:
   --demo        Run the lounge with simulated agents
@@ -764,7 +773,7 @@ export async function main(argv: string[]): Promise<void> {
     return;
   }
   if (args.cmd === 'status') {
-    process.exitCode = runStatus(args.status, args.text, args.options);
+    process.exitCode = runStatus(args.status, args.text, args.options, process.env, args.limit);
     return;
   }
   if (args.cmd === 'room-open' || args.cmd === 'room-send' || args.cmd === 'room-list' || args.cmd === 'room-close' || args.cmd === 'room-wake' || args.cmd === 'room-wake-dead') {

@@ -1176,3 +1176,21 @@ test('tools counts every tool call, past the 5 steps kept, subagent calls includ
   assert.equal(s.steps.length, 5);
   assert.equal(s.tools, 7, 'the error step is no tool call');
 });
+
+test('a hold: kept through Stop, prompts, a wake and the exit; ended by any other maitre status; due marks it told', () => {
+  const hold = (text: string, until?: number) => ev('MaitreStatus', { session: '', status: 'holding', text, options: [], ...(until !== undefined ? { until } : {}) });
+  let s = fold([hold('merge after 18:00', 5_000), ev('Stop')], started());
+  assert.deepEqual(s.hold, { reason: 'merge after 18:00', until: 5_000 });
+  assert.equal(s.state, 'ready', 'a hold is at rest: not working, not waiting on you');
+  s = fold([ev('UserPromptSubmit', { prompt: 'and the other thing?', synthetic: false }), ev('Stop'), ev('MaitreExit')], s);
+  assert.equal(s.hold?.until, 5_000);
+  s = reduce(s, ev('MaitreHoldDue', { until: 4_000 }));
+  assert.equal(s.hold?.due, undefined, 'another hold is not marked');
+  s = reduce(s, ev('MaitreHoldDue', { until: 5_000 }));
+  assert.equal(s.hold?.due, true);
+  // A wake resuming the same session: maître's starting note, then its SessionStart.
+  s = fold([ev('MaitreStatus', { session: '', status: 'blocked', starting: true, resumes: 's-1', text: 'starting' }), ev('SessionStart')], s);
+  assert.equal(s.hold?.until, 5_000);
+  for (const status of ['working', 'waiting', 'blocked'] as const) assert.equal(reduce(s, declare(status, 'x')).hold, undefined, status);
+  assert.equal(fold([hold('no time')], started()).hold, undefined, 'a hold without its end is none');
+});

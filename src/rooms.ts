@@ -58,6 +58,10 @@ export interface RoomRecord {
   // before M3a has only closedAt, like one whose Claude died, and is never offered for waking.
   resumable?: true;
   via?: 'route' | 'hand';
+  // A commis: the room that opened it with `maitre crew spawn`. The record is the ledger: only a spawn or an adopt writes it.
+  parent?: string;
+  // What a commis told its chef with `maitre crew report`; its cooling time runs from `at`.
+  report?: { at: number; text: string };
   // Opened by `maitre correct`: its PR enters the pass but is always held for the owner.
   origin?: 'correct';
   tableModel?: string | null;

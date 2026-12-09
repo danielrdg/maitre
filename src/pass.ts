@@ -39,7 +39,7 @@ export interface Job {
   // From a room opened by `maitre correct`: on hold for good, never merged by the pass.
   origin?: 'correct';
   headSha: string;
-  // The squash commit GitHub reports once the PR is merged.
+  // The squash or merge commit GitHub reports once the PR is merged.
   mergeCommit?: string;
   state: JobState;
   round: number;
@@ -67,7 +67,7 @@ export interface PassDeps {
   verify?: (url: string, env: NodeJS.ProcessEnv, opts: { signal: AbortSignal }) => Promise<Pick<VerifyResult, 'verdict' | 'evidenceDir'>>;
   gate?: (input: GateInput, gh: Gh) => Promise<GateResult>;
   // Must merge only at `sha` (`gh pr merge --match-head-commit <sha>`), so a push since the gate makes it fail.
-  merge?: (url: string, sha: string, gh: Gh) => Promise<{ merged: boolean; error?: string }>;
+  merge?: (url: string, sha: string, gh: Gh, base: string) => Promise<{ merged: boolean; error?: string }>;
   // Wakes the room if needed and delivers one line; undefined once delivered, else why not and whether a
   // later try may work (a busy room, a draft in its input) or not (no way to wake it, it needs the person).
   tell?: (room: string, text: string, env: NodeJS.ProcessEnv) => Promise<{ why: string; transient: boolean } | undefined>;
@@ -565,7 +565,7 @@ export function passTicker(deps: PassDeps = {}): PassTicker {
       merging.add(key);
       let merged: { merged: boolean; error?: string };
       try {
-        merged = await merge(claimed.url, claimed.headSha, gh);
+        merged = await merge(claimed.url, claimed.headSha, gh, projectBase);
       } catch (err) {
         merged = { merged: false, error: message(err) };
       } finally {

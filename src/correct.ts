@@ -137,6 +137,7 @@ export const isFix = (subject: string): boolean => /^fix(\([^)]*\))?!?:/.test(su
 
 // How a revert of PR #n looks on the base, given the repository's squash settings: GitHub's revert PR is titled
 // `Revert "<title>"` with the body `Reverts <owner>/<repo>#<n>`; a plain `git revert` says `This reverts commit <sha>`.
+// A PR merged with a merge commit lands as `Merge pull request #<n> from …`, so its revert keeps that title.
 export interface SquashSettings {
   title: string;
   message: string;
@@ -145,6 +146,7 @@ export interface SquashSettings {
 export function revertsJob(r: Revert, job: { number: number; repo: string; mergeCommit?: string }, squash: SquashSettings): boolean {
   if (job.mergeCommit !== undefined && r.reverts.some((c) => c.length >= 7 && (job.mergeCommit!.startsWith(c) || c.startsWith(job.mergeCommit!)))) return true;
   const n = job.number;
+  if (new RegExp(`^Revert "Merge pull request #${n} from `).test(r.subject)) return true;
   if (squash.message === 'PR_BODY' && new RegExp(`(^|\\s)Reverts ${job.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}#${n}\\b`).test(r.body)) return true;
   if ((squash.title === 'PR_TITLE' || squash.title === 'COMMIT_OR_PR_TITLE') && /^Revert "/.test(r.subject) && new RegExp(`\\(#${n}\\)"`).test(r.subject)) return true;
   return false;

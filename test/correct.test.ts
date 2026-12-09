@@ -450,6 +450,13 @@ test('revertsJob: git revert names the merge commit, whatever the squash setting
   assert.ok(!revertsJob(rv('Revert "x"', '', [SHA2]), pr, { title: 'PR_TITLE', message: 'BLANK' }));
 });
 
+test('revertsJob: a GitHub revert of a merge commit, by the merge commit title, whatever the squash settings', () => {
+  const s = { title: 'PR_TITLE', message: 'BLANK' };
+  assert.ok(revertsJob(rv('Revert "Merge pull request #42 from acme/feat-totals"', ''), pr, s));
+  assert.ok(revertsJob(rv('Revert "Merge pull request #42 from acme/feat-totals" (#57)', ''), pr, s));
+  assert.ok(!revertsJob(rv('Revert "Merge pull request #421 from acme/feat-totals"', ''), pr, s));
+});
+
 test('revertsJob: a squashed GitHub revert PR, by body (PR_BODY) or by title (PR_TITLE, COMMIT_OR_PR_TITLE)', () => {
   const byBody = rv('Revert "feat: totals (#42)" (#57)', 'Reverts acme/app#42');
   assert.ok(revertsJob(byBody, pr, { title: 'PR_TITLE', message: 'PR_BODY' }));

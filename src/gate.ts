@@ -238,9 +238,27 @@ export async function readGateFacts(
   return f;
 }
 
-export async function mergePr(url: string, sha: string, gh: Gh): Promise<{ merged: boolean; error?: string }> {
+// The repository's merge buttons, narrowed by every pull_request rule on the base (a rule without the list allows all).
+const MERGE_METHODS = [['squash', 'allow_squash_merge'], ['merge', 'allow_merge_commit'], ['rebase', 'allow_rebase_merge']] as const;
+
+async function mergeMethod(repo: string, base: string, gh: Gh, cwd: string): Promise<string | undefined> {
+  const [settings, rules] = await Promise.all([
+    gh(['api', `repos/${repo}`], cwd).then((out) => parse(out, 'repo')),
+    gh(['api', `repos/${repo}/rules/branches/${base}`], cwd).then((out) => parse(out, 'rules')),
+  ]);
+  if (!isObject(settings) || !MERGE_METHODS.every(([, k]) => typeof settings[k] === 'boolean')) throw new Error('repo: no merge settings in the answer');
+  if (!Array.isArray(rules)) throw new Error('rules: unexpected output');
+  const ruled = rules.flatMap((r) => (isObject(r) && r.type === 'pull_request' && isObject(r.parameters) && Array.isArray(r.parameters.allowed_merge_methods) ? [r.parameters.allowed_merge_methods] : []));
+  return MERGE_METHODS.find(([m, k]) => settings[k] === true && ruled.every((list) => list.includes(m)))?.[0];
+}
+
+export async function mergePr(url: string, sha: string, gh: Gh, base: string): Promise<{ merged: boolean; error?: string }> {
   try {
-    await gh(['pr', 'merge', url, '--squash', '--match-head-commit', sha], process.cwd());
+    const m = PR_URL.exec(url);
+    if (m === null) throw new Error('not a GitHub PR URL');
+    const method = await mergeMethod(`${m[1]}/${m[2]}`, base, gh, process.cwd());
+    if (method === undefined) return { merged: false, error: `no merge method is allowed on ${base}: the repository settings and the base rules have none in common` };
+    await gh(['pr', 'merge', url, `--${method}`, '--match-head-commit', sha], process.cwd());
     return { merged: true };
   } catch (err) {
     return { merged: false, error: message(err) };

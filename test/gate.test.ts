@@ -256,12 +256,45 @@ test('readGateFacts asks for the project base rules', async () => {
   assert.ok(calls.some((c) => c[1] === 'repos/acme/app/rules/branches/dev'));
 });
 
-test('mergePr squashes with the head SHA pinned and reports a gh failure', async () => {
-  const ok = fakeGh(() => '');
-  assert.deepEqual(await mergePr(URL_, SHA, ok.gh), { merged: true });
-  assert.deepEqual(ok.calls, [['pr', 'merge', URL_, '--squash', '--match-head-commit', SHA]]);
-  const bad = fakeGh(() => new Error('gh pr: head changed'));
-  const r = await mergePr(URL_, SHA, bad.gh);
+function mergeGh(repo: Record<string, boolean>, rules: unknown[] = [], fail?: Error) {
+  return fakeGh((args) => {
+    if (args[0] === 'api' && args[1] === 'repos/acme/app') return JSON.stringify({ allow_squash_merge: false, allow_merge_commit: false, allow_rebase_merge: false, ...repo });
+    if (args[0] === 'api' && args[1] === 'repos/acme/app/rules/branches/main') return JSON.stringify(rules);
+    if (args[0] === 'pr' && args[1] === 'merge') return fail ?? '';
+    return new Error(`unexpected ${args.join(' ')}`);
+  });
+}
+const merges = (calls: string[][]) => calls.filter((c) => c[0] === 'pr');
+const prRule = (methods?: string[]) => ({ type: 'pull_request', parameters: methods === undefined ? {} : { allowed_merge_methods: methods } });
+
+test('mergePr takes the first method the repository and the base rules allow: squash, merge, rebase', async () => {
+  const all = mergeGh({ allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true });
+  assert.deepEqual(await mergePr(URL_, SHA, all.gh, 'main'), { merged: true });
+  assert.deepEqual(merges(all.calls), [['pr', 'merge', URL_, '--squash', '--match-head-commit', SHA]]);
+  // The repository allows squash, but a ruleset on the base allows only merge commits.
+  const ruled = mergeGh({ allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true }, [prRule(['merge'])]);
+  assert.deepEqual(await mergePr(URL_, SHA, ruled.gh, 'main'), { merged: true });
+  assert.deepEqual(merges(ruled.calls), [['pr', 'merge', URL_, '--merge', '--match-head-commit', SHA]]);
+  // Two rulesets: the methods both allow.
+  const two = mergeGh({ allow_squash_merge: true, allow_merge_commit: true, allow_rebase_merge: true }, [prRule(['squash', 'rebase']), prRule(['merge', 'rebase']), prRule()]);
+  await mergePr(URL_, SHA, two.gh, 'main');
+  assert.deepEqual(merges(two.calls), [['pr', 'merge', URL_, '--rebase', '--match-head-commit', SHA]]);
+  const repoOnly = mergeGh({ allow_merge_commit: true });
+  await mergePr(URL_, SHA, repoOnly.gh, 'main');
+  assert.deepEqual(merges(repoOnly.calls), [['pr', 'merge', URL_, '--merge', '--match-head-commit', SHA]]);
+});
+
+test('mergePr does not merge when no method is allowed or the settings cannot be read, and reports a gh failure', async () => {
+  const none = mergeGh({ allow_squash_merge: true }, [prRule(['rebase'])]);
+  const r = await mergePr(URL_, SHA, none.gh, 'main');
   assert.equal(r.merged, false);
-  assert.match(r.error ?? '', /head changed/);
+  assert.match(r.error ?? '', /no merge method/);
+  assert.deepEqual(merges(none.calls), []);
+  const unread = fakeGh((args) => (args[1] === 'repos/acme/app' ? '{}' : '[]'));
+  assert.equal((await mergePr(URL_, SHA, unread.gh, 'main')).merged, false);
+  assert.deepEqual(merges(unread.calls), []);
+  const bad = mergeGh({ allow_squash_merge: true }, [], new Error('gh pr: head changed'));
+  const b = await mergePr(URL_, SHA, bad.gh, 'main');
+  assert.equal(b.merged, false);
+  assert.match(b.error ?? '', /head changed/);
 });

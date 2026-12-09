@@ -302,6 +302,15 @@ function watchTree(tree: Map<number, string>): { onSpawn: (pid: number) => void;
 
 const firstLine = (s: string) => oneLine(s.split('\n')[0] ?? '', 200);
 
+// Why a git command failed. Git opens its stderr with progress ("Preparing worktree (detached HEAD <sha>)", "From <url>",
+// "Updating files: 40%") and the cause comes last, so keep the last non-progress lines; stdout when stderr says nothing.
+const GIT_PROGRESS = /^(Preparing worktree|From |Updating files:|remote: (Enumerating|Counting|Compressing|Total))/;
+export function gitCause(stderr: string, stdout = ''): string {
+  const lines = (s: string) => s.split(/[\r\n]+/).map((l) => l.trim()).filter((l) => l !== '' && !GIT_PROGRESS.test(l));
+  const kept = lines(stderr);
+  return oneLine((kept.length > 0 ? kept : lines(stdout)).slice(-3).join(' '), 300) || 'no output';
+}
+
 // Why `claude` failed, from its JSON envelope (a usage limit, say); empty when stdout is not an error envelope.
 function claudeError(stdout: string): string {
   try {
@@ -479,7 +488,7 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   const git = (args: string[]) => exec('git', args, { cwd: project.path, env: gitEnv, timeout: 120_000 });
   if ((await git(['fetch', 'origin', sha])).code !== 0) {
     const pull = await git(['fetch', 'origin', `pull/${pr.number}/head`]);
-    if (pull.code !== 0) throw new Error(`could not fetch ${sha7} from origin: ${firstLine(pull.stderr)}`);
+    if (pull.code !== 0) throw new Error(`could not fetch ${sha7} from origin: ${gitCause(pull.stderr, pull.stdout)}`);
   }
 
   const home = maitreHome(env);
@@ -527,7 +536,7 @@ export async function runVerify(prUrl: string, env: NodeJS.ProcessEnv = process.
   let kept = false;
   try {
     const added = await git(['worktree', 'add', '--detach', worktree, sha]);
-    if (added.code !== 0) throw new Error(`git worktree add failed: ${firstLine(added.stderr)}`);
+    if (added.code !== 0) throw new Error(`git worktree add failed: ${gitCause(added.stderr, added.stdout)}`);
     if (!existsSync(join(worktree, skill))) {
       throw new Error(`the PR head does not contain the verify skill ${skill}: rebase the PR onto ${pr.baseRefName} and run again`);
     }

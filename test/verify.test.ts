@@ -11,7 +11,7 @@ import { parseArgs } from '../src/cli.js';
 import { writeIndex } from '../src/projects.js';
 import { roomDir } from '../src/paths.js';
 import { writeBrief } from '../src/room-open.js';
-import { doneCheckOf, parseVerdict, runVerify, verifyArgs, verifyBrief, type VerifyInput } from '../src/verify.js';
+import { doneCheckOf, gitCause, parseVerdict, runVerify, verifyArgs, verifyBrief, type VerifyInput } from '../src/verify.js';
 import { fakeBin } from './fake-bin.js';
 
 const test = testOn(import.meta.url);
@@ -63,6 +63,13 @@ test('verifyBrief says a request derived from the PR is derived, and asks for a 
   assert.match(prompt, /derived from the PR's title and body/);
   assert.match(prompt, /states no done check/);
   assert.match(prompt, /derived/);
+});
+
+test('gitCause skips git progress lines and keeps the cause at the end', () => {
+  const stderr = 'Preparing worktree (detached HEAD 0d55c17322d)\nUpdating files:  40% (4/10)\rUpdating files: 100% (10/10)\nfatal: could not create leading directories of \'/x/y\': No space left on device\n';
+  assert.equal(gitCause(stderr), "fatal: could not create leading directories of '/x/y': No space left on device");
+  assert.equal(gitCause('Preparing worktree (detached HEAD abc)\n', 'fatal: from stdout\n'), 'fatal: from stdout');
+  assert.equal(gitCause('', ''), 'no output');
 });
 
 test('doneCheckOf reads a done check line or section from the PR body', () => {

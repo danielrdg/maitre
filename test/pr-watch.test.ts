@@ -20,7 +20,7 @@ const T0 = Date.parse('2026-11-27T10:00:00Z');
 const MIN = 60_000;
 const URL_A = 'https://github.com/example/repo/pull/7';
 const URL_B = 'https://github.com/example/repo/pull/8';
-const FIELDS = 'state,headRefName,headRepositoryOwner,mergedAt,closedAt,author,statusCheckRollup,latestReviews,comments,reviewDecision';
+const FIELDS = 'state,headRefName,headRepositoryOwner,mergedAt,closedAt,author,statusCheckRollup,latestReviews,comments,reviewDecision,assignees';
 
 interface GhView {
   state?: string;
@@ -32,6 +32,7 @@ interface GhView {
   latestReviews?: unknown[];
   comments?: unknown[];
   reviewDecision?: string;
+  assignees?: unknown[];
 }
 
 interface World {
@@ -130,6 +131,35 @@ const comment = (login: string, createdAt: string, body = 'hi') => ({ author: { 
 const review = (login: string, submittedAt: string, state = 'COMMENTED', body = 'looks off') => ({ author: { login }, body, state, submittedAt });
 const listed = (url: string, branch: string, state = 'OPEN') => ({ url, number: Number(url.split('/').pop()), state, headRefName: branch });
 const kinds = (events: PrEvent[]) => events.map((e) => `${e.room}:${e.kind}`);
+
+test('an adopted open PR with no assignee is assigned to its author, once', async () => {
+  await withWorld(async (w) => {
+    w.room('alpha');
+    w.data({ list: { 'maitre/alpha': [listed(URL_A, 'maitre/alpha')] }, view: { [URL_A]: view('maitre/alpha', { assignees: [] }) } });
+    assert.deepEqual(kinds(await w.tick(T0)), ['alpha:adopted']);
+    const assign = ['api', '-X', 'POST', 'repos/example/repo/issues/7/assignees', '-f', 'assignees[]=owner'];
+    assert.deepEqual(w.calls().filter((a) => a[0] === 'api'), [assign]);
+    await w.tick(T0 + 20 * MIN);
+    assert.equal(w.calls().filter((a) => a[0] === 'api').length, 1);
+  });
+});
+
+test('no assignment when the PR has an assignee, a bot author, or the call fails', async () => {
+  for (const extra of [{ assignees: [{ login: 'someone' }] }, { assignees: [], author: { login: 'app/renovate' } }, { assignees: [], state: 'MERGED', mergedAt: '2026-11-27T09:00:00Z' }]) {
+    await withWorld(async (w) => {
+      w.room('alpha');
+      w.data({ list: { 'maitre/alpha': [listed(URL_A, 'maitre/alpha')] }, view: { [URL_A]: view('maitre/alpha', extra) } });
+      await w.tick(T0);
+      assert.deepEqual(w.calls().filter((a) => a[0] === 'api'), []);
+    });
+  }
+  await withWorld(async (w) => {
+    w.room('alpha');
+    w.data({ list: { 'maitre/alpha': [listed(URL_A, 'maitre/alpha')] }, view: { [URL_A]: view('maitre/alpha', { assignees: [] }) } });
+    w.fail('repos/example/repo/issues/7/assignees');
+    assert.deepEqual(kinds(await w.tick(T0)), ['alpha:adopted']);
+  });
+});
 
 test('adoption by branch discovery: baseline, no notice; discovery at most every 15 minutes', async () => {
   await withWorld(async (w) => {

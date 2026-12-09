@@ -28,7 +28,7 @@ export interface PrTickDeps {
 }
 
 const DISCOVERY_MS = 15 * 60_000;
-const VIEW_FIELDS = 'state,headRefName,headRepositoryOwner,mergedAt,closedAt,author,statusCheckRollup,latestReviews,comments,reviewDecision';
+const VIEW_FIELDS = 'state,headRefName,headRepositoryOwner,mergedAt,closedAt,author,statusCheckRollup,latestReviews,comments,reviewDecision,assignees';
 const LIST_FIELDS = 'url,number,state,headRefName,headRepositoryOwner';
 // gh lists a branch's PRs newest first: a few, so a fork's PR on a branch of the same name cannot hide ours.
 const LIST_LIMIT = 20;
@@ -61,6 +61,8 @@ interface View {
   failing: string[];
   feedback: Feedback[];
   reviewDecision: string;
+  // gh gave an assignee list and it was empty.
+  unassigned: boolean;
 }
 
 // Branch discovery runs at most every DISCOVERY_MS per room; a reducer prUrl of another branch is
@@ -172,6 +174,7 @@ function parseView(out: string): View {
     failing: failingChecks(list(v.statusCheckRollup, 'statusCheckRollup')),
     feedback,
     reviewDecision: typeof v.reviewDecision === 'string' ? v.reviewDecision : '',
+    unassigned: Array.isArray(v.assignees) && v.assignees.length === 0,
   };
 }
 
@@ -322,7 +325,10 @@ class Watch {
           seek.viewFailed = { url: candidate, at: this.now };
           changed = true;
         }
-        if (view !== undefined && belongs(view, rec, candidate, repos)) return this.baseline(rec, candidate, view);
+        if (view !== undefined && belongs(view, rec, candidate, repos)) {
+          await this.assignAuthor(candidate, view, rec.dir);
+          return this.baseline(rec, candidate, view);
+        }
         if (view !== undefined) reject(candidate);
       }
       if (!due) {
@@ -341,7 +347,21 @@ class Watch {
   // Mutates `seek`; the caller saves it.
   private async discover(rec: RoomRecord, repos: Repos, seek: Seek, reject: (url: string) => void): Promise<PrEvent[]> {
     const found = await this.findPr(rec, repos, seek, reject);
-    return found === undefined ? [] : this.baseline(rec, found.url, found.view);
+    if (found === undefined) return [];
+    await this.assignAuthor(found.url, found.view, rec.dir);
+    return this.baseline(rec, found.url, found.view);
+  }
+
+  // A room's open PR with no assignee is assigned to whoever opened it. REST, since `gh pr edit` fails on
+  // repositories still linked to classic Projects. A failure is only warned: it must not stop the follow-up.
+  private async assignAuthor(url: string, view: View, cwd: string): Promise<void> {
+    if (view.state !== 'OPEN' || !view.unassigned || view.author === '' || view.author.startsWith('app/')) return;
+    const [, owner, repo, number] = PR_URL.exec(url)!;
+    try {
+      await this.gh(['api', '-X', 'POST', `repos/${owner}/${repo}/issues/${number}/assignees`, '-f', `assignees[]=${view.author}`], cwd);
+    } catch (err) {
+      warnOnce(`could not assign ${url} to its author: ${message(err)}`);
+    }
   }
 
   // The room's PR on its branch, viewed and shown to belong to this opening. Mutates `seek`; the caller saves it.

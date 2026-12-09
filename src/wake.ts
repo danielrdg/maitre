@@ -12,6 +12,7 @@ import {
   STARTING_TEXT,
   TRUST_BLOCKED_TEXT,
   TRUST_LINE,
+  trustLine,
   closeRoomTabs,
   lostClaude,
   openRoomTab,
@@ -33,14 +34,15 @@ import { UNSEEN_EVENT, type HookLine } from './events.js';
 import { isStartingNote } from './room-state.js';
 import { addTally, patchRoom, readRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
-import { isSessionId } from './text.js';
-import { trustDialogShown, trustScope } from './trust.js';
+import { isSessionId, unsafeBody } from './text.js';
+import { MAYBE_TRUST_TEXT, trustDialogShown, trustScope } from './trust.js';
 import { ownedDir } from './vault.js';
 
 export { isSessionId };
 
 export interface WakeDeps {
-  // The request the wake is for: a fresh Claude (when the session cannot be resumed) gets it in its brief.
+  // The request the wake is for: a fresh Claude (when the session cannot be resumed) gets it in its brief, and
+  // a backend that cannot type gets it as the resume's prompt argument.
   request?: string;
   pollMs?: number;
   herdrMs?: number;
@@ -53,7 +55,8 @@ export interface WakeDeps {
   afterTab?: () => void | Promise<void>;
 }
 
-// resumed: false only when a fresh Claude took over (the request is then in its brief, not to be sent again).
+// resumed: false when the request is already with the room's Claude, not to be sent again: a fresh Claude took
+// over with it in its brief, or it went with the resume as its prompt argument.
 export interface Woken {
   resumed: boolean;
   lines: string[];
@@ -214,6 +217,15 @@ async function verdict(tab: Tab, dir: string, from: { file: string; offset: numb
   // Only this run's exit line: a tab closed just before (its `maitre room run` outlives the hang-up) writes its own late.
   const ended = () => linesSince(from.file, from.offset).some((l) => l.event === 'MaitreExit' && l.run === from.run);
   const failed = (reason: string): Verdict => ({ kind: 'failed', reason });
+  // Nothing to read: the hook lines alone say. A picker or "session not found" on screen cannot be seen.
+  if (!tab.backend.canRead) {
+    for (;;) {
+      if (resumed()) return { kind: 'resumed' };
+      if (ended()) return resumed() ? { kind: 'resumed' } : failed('see its window');
+      if (Date.now() >= started + t.slowStartMs) return { kind: 'starting' };
+      await sleep(t.pollMs);
+    }
+  }
   const scope = trustScope(dir, env);
   let deadline = started + t.resumeTimeoutMs;
   let seen = false;
@@ -297,6 +309,16 @@ async function ready(tab: Tab, t: Timing): Promise<Settled> {
   }
 }
 
+// The request as `claude --resume <id> "<text>"` takes it (measured on 2.1.340), for a backend that cannot type
+// it. A text it cannot carry is left to the caller's delivery, which says to type it in the room's window.
+function promptRequest(room: string, request: string | undefined, env: NodeJS.ProcessEnv): string | undefined {
+  if (request === undefined || request.trim() === '' || unsafeBody(request) || Buffer.byteLength(request) > MAX_BRIEF_BYTES) return undefined;
+  const path = join(roomDir(room, env), 'request.md');
+  // One word alone could be a claude subcommand (`update` runs the updater, even after `--`); a newline stops that.
+  writeFileSync(path, /\s/.test(request) ? request : `${request}\n`, { mode: 0o600 });
+  return path;
+}
+
 // Closing a tab that might still run a Claude is never assumed: only a tab herdr no longer lists is gone.
 // `failure`: the error the wake is already failing with; a tab left open is added to it, not put in its place.
 async function dropTab(room: string, { backend, handle }: Tab, failure?: unknown): Promise<void> {
@@ -378,10 +400,13 @@ async function freshBrief(rec: RoomRecord, reason: string, request: string | und
   return [head, '', title, '', block].join('\n');
 }
 
-function resumedLine(room: string, v: Settled): string {
-  if (v.kind === 'starting') return `woke ${room}: its session is still starting — check its tab`;
+function resumedLine(room: string, v: Settled, note: string | undefined, asked: boolean): string {
+  // The request is already in the command: typed again, it would reach the room twice.
+  const waits = asked && v.kind === 'starting' ? '; your request goes in once it starts' : '';
+  if (note === MAYBE_TRUST_TEXT) return `woke ${room}: ${note}${waits}`;
+  if (v.kind === 'starting') return `woke ${room}: its session is still starting — check its ${note === undefined ? 'tab' : 'window'}${waits}`;
   if (v.kind === 'unseen') return `woke ${room}: resumed its session, but herdr does not show its Claude yet — check its tab`;
-  if (v.kind !== 'needs-you') return `woke ${room}: resumed its session`;
+  if (v.kind !== 'needs-you') return `woke ${room}: resumed its session${asked ? ' with your request' : ''}`;
   return v.trust ? `woke ${room} — ${TRUST_LINE}` : `woke ${room} — it is asking something in its tab: answer it there`;
 }
 
@@ -426,22 +451,27 @@ export async function wakeRoom(name: string, env: NodeJS.ProcessEnv = process.en
     const file = roomEventsFile(room, env);
     const offset = fileSize(file);
     const run = randomBytes(8).toString('hex');
-    const resumeArgv = roomArgv(room, rec.model, { resume: session, run });
+    const requestPath = backend.canType ? undefined : promptRequest(room, request, env);
+    const resumeArgv = roomArgv(room, rec.model, { resume: session, run, briefPath: requestPath });
     const tab: Tab = { backend, handle: await openRoomTab(backend, rec, resumeArgv, env, (handle, err) => dropTab(room, { backend, handle }, err)) };
     let kept = false;
     let failure: unknown;
     try {
       await afterTab?.();
       const first = await verdict(tab, rec.dir, { file, offset, run }, session, t, env);
-      const v: Settled = first.kind === 'resumed' ? await ready(tab, t) : first;
+      // `ready` waits for a prompt to be typeable, which a backend that cannot read never types.
+      const v: Settled = first.kind === 'resumed' && backend.canRead ? await ready(tab, t) : first;
+      // Without a screen, a live process with no session yet may be on the folder-trust dialog.
+      const blindNote = v.kind === 'starting' && !backend.canRead ? ((await backend.alive(tab.handle)) === 'unknown' ? MAYBE_TRUST_TEXT : STARTING_TEXT) : undefined;
       if (v.kind === 'needs-you') noteStarting(room, v.trust ? TRUST_BLOCKED_TEXT : STARTING_TEXT, env, session, run, v.trust ? rec.dir : undefined);
-      if (v.kind === 'starting') noteStarting(room, STARTING_TEXT, env, session, run);
+      if (v.kind === 'starting') noteStarting(room, blindNote ?? STARTING_TEXT, env, session, run);
       if (v.kind === 'unseen') appendRoomLine(room, UNSEEN_EVENT, { resumes: session, run }, env);
       if (v.kind === 'closed') throw new Error(`${room}: you closed its tab; wake it again when you want`);
       if (v.kind !== 'failed') {
         keep(rec, tab, run, v.kind !== 'resumed', env);
         kept = true;
-        return { resumed: true, lines: [resumedLine(room, v)], needsYou: v.kind !== 'resumed' };
+        const asked = requestPath !== undefined;
+        return { resumed: !asked, lines: [resumedLine(room, v, blindNote, asked)], needsYou: v.kind !== 'resumed' };
       }
       reason = v.reason;
     } catch (err) {
@@ -475,7 +505,7 @@ export async function wakeRoom(name: string, env: NodeJS.ProcessEnv = process.en
       const what = request !== undefined && request.trim() !== '' ? 'the room notes and your request' : 'the room notes';
       const line = `woke ${room} with a fresh Claude: its session could not be resumed (${reason}); its brief has ${what}`;
       return trust === 'needs-you'
-        ? { resumed: false, lines: [`${line} — ${TRUST_LINE}`], needsYou: true }
+        ? { resumed: false, lines: [`${line} — ${trustLine(backend)}`], needsYou: true }
         : { resumed: false, lines: [line], needsYou: false };
     } catch (err) {
       failure = err;

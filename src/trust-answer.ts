@@ -94,6 +94,7 @@ async function answerLocked(room: string, choice: TrustChoice, since: number, en
   if (typeof raw !== 'object' || raw === null || !isRecord(raw as RoomRecord) || handleOf(raw as RoomRecord) === undefined) return refuse(`no running room named ${room}`);
   const rec = raw as RoomRecord;
   const pane: Pane = { backend: backendFor(rec), handle: handleOf(rec)! };
+  if (!pane.backend.canRead) return refuse(`${room}: answer it in its window`);
   if (isClosing(room, env)) return refuse(`${room} is closing`);
   if (!noteNow(room, since, env)) return moved();
   if ((await probeRoom(rec, undefined, env)) !== 'blocked') return moved();

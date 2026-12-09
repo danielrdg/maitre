@@ -4,7 +4,7 @@ import { readJson, writeJsonAtomic } from './config.js';
 import { cleanEnv } from './env.js';
 import { writeReceptionSettings } from './hook-settings.js';
 import { liveLounge, type LoungeInfo } from './lounge-file.js';
-import { openWindow, ticketUrl, uiLang } from './open-app.js';
+import { ensureLounge, openWindow, ticketUrl, uiLang } from './open-app.js';
 import { maitreHome, sleep, MAITRE_BIN, REPO_ROOT } from './paths.js';
 import { closeLabeledTabs, closeRoomTabs, isRecord, lostClaude, markNotRunning, probeRoom, roomLabel, MODEL } from './room-open.js';
 import { BackendError, defaultBackend, windowOf, windowsFor, type HerdrHandle, type RoomBackend, type RoomSpec, type Windows } from './room-backend.js';
@@ -220,6 +220,16 @@ async function askLounge(env: NodeJS.ProcessEnv): Promise<LoungeInfo | undefined
   return (await liveLounge(env)) ?? (await liveLounge(env));
 }
 
+async function showLounge(info: LoungeInfo, env: NodeJS.ProcessEnv, result: StartResult, open?: (url: string) => void): Promise<void> {
+  try {
+    const ticketed = await ticketUrl(info, '/', uiLang(env));
+    if (open) open(ticketed);
+    else await openWindow('lounge', ticketed, env);
+  } catch (err) {
+    result.warnings.push(`could not open the lounge window (${(err as Error).message}); open it with: maitre open`);
+  }
+}
+
 async function openStartedLounge(tabs: Tabs, env: NodeJS.ProcessEnv, result: StartResult, open?: (url: string) => void): Promise<void> {
   const tab = tabs.lounge!;
   const info = await liveLounge(env);
@@ -228,13 +238,7 @@ async function openStartedLounge(tabs: Tabs, env: NodeJS.ProcessEnv, result: Sta
     return;
   }
   tab.loungePid = info.pid;
-  try {
-    const ticketed = await ticketUrl(info, '/', uiLang(env));
-    if (open) open(ticketed);
-    else await openWindow('lounge', ticketed, env);
-  } catch (err) {
-    result.warnings.push(`could not open the lounge window (${(err as Error).message}); open it with: maitre open`);
-  }
+  await showLounge(info, env, result, open);
 }
 
 export interface StartResult {
@@ -246,12 +250,38 @@ export interface StartResult {
   warnings: string[];
 }
 
-export async function startMaitre(
-  env: NodeJS.ProcessEnv = process.env,
-  opts: { open?: (url: string) => void; trustTimeoutMs?: number; pollMs?: number; loungeWaitMs?: number } = {},
-): Promise<StartResult> {
+interface StartOptions {
+  open?: (url: string) => void;
+  trustTimeoutMs?: number;
+  pollMs?: number;
+  loungeWaitMs?: number;
+  backend?: RoomBackend;
+  ensureLounge?: typeof ensureLounge;
+}
+
+// A backend that cannot read opens no tabs for maître itself: the lounge is `maitre serve` (the login service or
+// a detached one), its URL from lounge.json, and the reception then takes this terminal (`attach`).
+async function startWithoutTabs(env: NodeJS.ProcessEnv, opts: StartOptions, result: StartResult): Promise<void> {
+  if ((await askLounge(env)) !== undefined) {
+    result.notes.push(SERVICE_NOTE);
+    return;
+  }
+  let info: LoungeInfo;
+  try {
+    info = await (opts.ensureLounge ?? ensureLounge)(env, { timeoutMs: opts.loungeWaitMs ?? LOUNGE_WAIT_MS, pollMs: opts.pollMs });
+  } catch (err) {
+    result.warnings.push(`${(err as Error).message}; open it later with: maitre open`);
+    return;
+  }
+  result.created.push('lounge');
+  const lang = uiLang(env);
+  result.url = `http://127.0.0.1:${info.port}/?key=${info.token}${lang === 'en' ? '' : `&lang=${lang}`}`;
+  await showLounge(info, env, result, opts.open);
+}
+
+export async function startMaitre(env: NodeJS.ProcessEnv = process.env, opts: StartOptions = {}): Promise<StartResult> {
   const home = maitreHome(env);
-  const backend = defaultBackend(env);
+  const backend = opts.backend ?? defaultBackend(env);
   const session = backend.instance(env);
   const model = env.MAITRE_RECEPTION_MODEL ? receptionModel(env) : undefined;
   const dir = receptionDir(env);
@@ -259,6 +289,11 @@ export async function startMaitre(
   const tabEnv = { MAITRE_HOME: home, ...backend.sessionVar(env) };
 
   await backend.ready(env);
+  if (!backend.canRead) {
+    await startWithoutTabs(env, opts, result);
+    result.closedRooms = await sweepRooms(env, result.warnings);
+    return result;
+  }
   const tabs = readTabs(session, env);
   const windows = await backend.list();
   const save = () => writeJsonAtomic(tabsFile(env), tabs);
@@ -312,7 +347,10 @@ export async function startMaitre(
       started: () => existsSync(startedMarker(env)),
     });
     if (result.trust === 'no-agent') {
-      throw new Error(`the reception did not start: no Claude appeared in its tab (is \`claude\` on PATH?); see it with: herdr --session ${session}`);
+      // The backend's own command to show its tabs.
+      const { attach: show } = await backend.focus(handleOfTab(session, reception), env).catch(() => ({ attach: undefined }));
+      const see = show !== undefined ? `; see it with: ${show.join(' ')}` : '';
+      throw new Error(`the reception did not start: no Claude appeared in its tab (is \`claude\` on PATH?)${see}`);
     }
     if (result.trust === 'unresolved') result.warnings.push('the reception is still starting — check its tab');
   }

@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { herdrBackend } from '../src/backends/herdr.js';
 import { takeClosing, releaseClosing } from '../src/closing.js';
 import type { HookLine } from '../src/events.js';
 import { answerBlock, type AnswerFns } from '../src/lounge-reception.js';
@@ -238,4 +239,11 @@ test('a trust answer on a hook block is refused', async () => {
   assert.equal(state()?.block?.toolUseId, 'toolu_1');
   assert.deepEqual(await answerBlock('x', { toolUseId: 'toolu_1', trust: 'yes' }, process.env, fns), { status: 409, error: 'the room moved on; look again' });
   assert.equal(calls.length, 0);
+});
+
+test('canRead off: the trust dialog is not answered from here', async () => {
+  const since = await waiting();
+  Object.assign(herdrBackend, { canRead: false, canType: false });
+  assert.deepEqual(await answerTrust('x', 'yes', since, process.env, QUICK), { ok: false, reason: 'x: answer it in its window' });
+  assert.deepEqual(keys(), []);
 });

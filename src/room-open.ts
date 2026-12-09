@@ -29,7 +29,7 @@ import { readFailed, readQueue } from './queue.js';
 import { scopePrefix } from './scope.js';
 import { couchHolds, listRooms, parked, patchRoom, readRoom, writeRoom, type RoomRecord } from './rooms.js';
 import { appendRoomLine } from './status.js';
-import { handleTrust, type TrustResult } from './trust.js';
+import { handleTrust, MAYBE_TRUST_TEXT, type TrustResult } from './trust.js';
 import { offersWake, parkedState, stillStarting, stillStartingError, unfinishedClose, wakeSession } from './wake.js';
 import { createScratch, createWorktree } from './worktree.js';
 
@@ -168,9 +168,11 @@ export const roomPaneCommand = (...args: Parameters<typeof roomArgv>): string =>
 // needsTrust: the room waits on Claude Code's folder-trust question, which only the user may answer.
 export type OpenedRoom = RoomRecord & { warnings: string[]; needsTrust: boolean };
 
+export const trustLine = (backend: RoomBackend): string => (backend.canRead ? TRUST_LINE : MAYBE_TRUST_TEXT);
+
 export function describeOpen(r: OpenedRoom): string {
   const line = `opened ${r.room} in ${r.project ?? 'scratch'} on ${r.model}`;
-  return r.needsTrust ? `${line} — ${TRUST_LINE}` : line;
+  return r.needsTrust ? `${line} — ${trustLine(backendFor(r))}` : line;
 }
 
 export async function openRoom(
@@ -295,7 +297,9 @@ export async function awaitStart(
   if (trust === 'no-agent') throw new Error(`room ${room} did not start: no Claude appeared in its tab (is \`claude\` on PATH?)`);
   // SessionStart may land after the last poll: a note written after it would show the room blocked.
   if ((trust === 'needs-you' || trust === 'unresolved') && started()) return 'not-shown';
-  if (trust === 'needs-you') noteStarting(room, TRUST_BLOCKED_TEXT, env, timing.resumes, timing.run, dir);
+  // A folder makes it the note with buttons: only a screen maître can read gets them.
+  const canRead = tab.backend.canRead;
+  if (trust === 'needs-you') noteStarting(room, canRead ? TRUST_BLOCKED_TEXT : MAYBE_TRUST_TEXT, env, timing.resumes, timing.run, canRead ? dir : undefined);
   if (trust === 'unresolved') noteStarting(room, STARTING_TEXT, env, timing.resumes, timing.run);
   return trust;
 }

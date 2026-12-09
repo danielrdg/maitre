@@ -114,7 +114,12 @@
    "the pane command, run by a shell, hands claude the brief verbatim as its last argument"
   ],
   "wake.test": [
-   "the woken tab's claude argv is openRoom's for that room plus --resume <session>, with no brief"
+   "the woken tab's claude argv is openRoom's for that room plus --resume <session>, with no brief",
+   "canType off: the request is the resume's prompt argument (several lines)",
+   "canType off: the request is the resume's prompt argument (a leading dash)",
+   "canType off: the request is the resume's prompt argument (one word, which alone would run a claude subcommand)",
+   "canType off: a request with hidden characters is not passed, and is left to be typed in its window",
+   "canType on: a wake’s request never goes in the command"
   ]
  },
  "Windows caps a command line at 32 KiB, below the brief limit": {

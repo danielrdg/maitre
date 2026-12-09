@@ -13,7 +13,9 @@ import { fileURLToPath } from 'node:url';
 import { HELP, parseArgs } from '../src/cli.js';
 import { shellQuote } from '../src/herdr.js';
 import { receptionSettings, writeReceptionSettings } from '../src/hook-settings.js';
-import { buildReceptionCommand, startMaitre } from '../src/reception.js';
+import { herdrBackend } from '../src/backends/herdr.js';
+import { attach, buildReceptionCommand, startMaitre } from '../src/reception.js';
+import type { RoomBackend, RoomSpec } from '../src/room-backend.js';
 import { roomDir } from '../src/paths.js';
 import { reserve } from '../src/queue.js';
 import { WORST_DELIVERY_MS } from '../src/room-open.js';
@@ -21,6 +23,7 @@ import { WORST_WAKE_MS } from '../src/wake.js';
 import { readRoom, writeRoom, type RoomRecord } from '../src/rooms.js';
 import { trustScope } from '../src/trust.js';
 import { fakeBin } from './fake-bin.js';
+import { writeExe } from './fake-exe.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 const test = testOn(import.meta.url);
@@ -632,3 +635,97 @@ test("maitre: a room whose own tab still shows Claude's box (herdr lost it) keep
   assert.equal(sb.state().workspaces.w3?.label, 'scratch / lost');
   assert.equal(readRoom('lost')!.closedAt, undefined);
 });
+
+// A backend maître cannot read: opening or looking at a window for the reception or the lounge fails the test.
+function blindBackend(): RoomBackend {
+  const no = async (): Promise<never> => {
+    throw new Error('a window call on a backend that cannot read');
+  };
+  return { ...herdrBackend, kind: 'terminal', canRead: false, canType: false, ready: async () => {}, open: no, list: async () => [], panes: no, read: no, keys: no, focus: no, alive: no } as RoomBackend;
+}
+
+test('maitre, canRead off: no window is opened; the lounge is started and its URL comes from lounge.json', async () => {
+  const opened: string[] = [];
+  let started = 0;
+  const r = await startMaitre(process.env, { ...FAST, backend: blindBackend(), open: (u) => opened.push(u), ensureLounge: async () => (started++, loungeInfo) });
+  assert.equal(started, 1);
+  assert.deepEqual(r.created, ['lounge']);
+  assert.equal(r.url, loungeUrl);
+  assert.deepEqual(opened, [ticketUrl]);
+  assert.deepEqual([r.warnings, r.trust], [[], undefined]);
+  assert.deepEqual(sb.calls(), []);
+});
+
+test('maitre, canRead off: a running lounge is not started or opened again', async () => {
+  writeFileSync(join(sb.home, 'lounge.json'), JSON.stringify(loungeInfo));
+  const r = await startMaitre(process.env, { ...FAST, backend: blindBackend(), open: () => assert.fail('opened'), ensureLounge: async () => assert.fail('started') });
+  assert.deepEqual(r.created, []);
+  assert.deepEqual(r.notes, [SERVICE_NOTE]);
+});
+
+test('maitre, canRead off: a lounge that does not start is a warning, and the reception still runs', async () => {
+  const r = await startMaitre(process.env, {
+    ...FAST,
+    backend: blindBackend(),
+    ensureLounge: async () => {
+      throw new Error('the lounge did not start; see serve.log');
+    },
+  });
+  assert.deepEqual(r.warnings, ['the lounge did not start; see serve.log; open it later with: maitre open']);
+});
+
+test('maitre with an injected tmux-like backend: the reception and lounge windows, then the reception shown', async () => {
+  const opened: [string, string[]][] = [];
+  const focused: string[] = [];
+  let screen = '';
+  const backend = {
+    ...herdrBackend,
+    kind: 'tmux',
+    instance: () => 'sock',
+    sessionVar: () => ({ MAITRE_TMUX_SOCKET: 'sock' }),
+    ready: async () => {},
+    list: async () => [],
+    open: async (spec: RoomSpec) => {
+      opened.push([spec.label, spec.argv.slice(1)]);
+      if (spec.label === 'lounge') screen = `maitre lounge: ${loungeUrl}\nPress Ctrl+C to stop`;
+      return { session: 'sock', workspaceId: `@${opened.length}`, paneId: `%${opened.length}` };
+    },
+    alive: async () => 'working',
+    read: async () => screen,
+    focus: async (h: { paneId: string }) => (focused.push(h.paneId), {}),
+  } as unknown as RoomBackend;
+  writeFileSync(join(sb.home, 'lounge.json'), JSON.stringify({ ...loungeInfo, pid: 0 }));
+  const r = await startMaitre(process.env, { ...FAST, backend, open: () => {} });
+  assert.deepEqual(opened, [['reception', ['reception']], ['lounge', ['lounge', '--no-open', '--lang', 'en']]]);
+  assert.deepEqual(r.created, ['reception', 'lounge']);
+  assert.deepEqual(focused, ['%1']);
+});
+
+test('maitre, a reception that did not start: the error says how to see it in this backend', async () => {
+  const backend = {
+    ...herdrBackend,
+    ready: async () => {},
+    list: async () => [],
+    open: async () => ({ session: 'sock', workspaceId: '@1', paneId: '%1' }),
+    alive: async () => 'gone',
+    read: async () => '',
+    focus: async () => ({ attach: ['tmux', '-L', 'sock', 'attach'] }),
+  } as unknown as RoomBackend;
+  await assert.rejects(startMaitre(process.env, { ...FAST, loungeWaitMs: 10, backend, open: () => {} }), /see it with: tmux -L sock attach$/);
+});
+
+for (const [backend, bin, expected] of [
+  ['terminal', 'claude', /^--model sonnet /],
+  ['tmux', 'tmux', /^-u -L maitre attach -t maitre$/],
+] as const) {
+  test(`maitre, ${backend}: what takes the foreground is ${bin}`, { skip: process.platform === 'win32' }, async () => {
+    const out = join(sb.dir, 'foreground');
+    writeExe(join(sb.bin, bin), `#!/bin/sh\necho "$@" | head -n 1 > "${out}"\n`);
+    writeFileSync(join(sb.home, 'config.json'), JSON.stringify({ rooms: { backend } }));
+    const env: NodeJS.ProcessEnv = { ...process.env, TMUX_TMPDIR: sb.dir, HOME: sb.dir };
+    delete env.TMUX;
+    delete env.MAITRE_TMUX_SOCKET;
+    assert.equal(await attach(env), 0);
+    assert.match(readFileSync(out, 'utf8').trim(), expected);
+  });
+}

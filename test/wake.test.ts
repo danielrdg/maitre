@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 import { wakeAllDead } from '../src/doorman.js';
 import { isClosing, releaseClosing, takeClosing } from '../src/closing.js';
 import { janitorTick } from '../src/janitor.js';
+import { herdrBackend } from '../src/backends/herdr.js';
+import { MAYBE_TRUST_TEXT } from '../src/trust.js';
 import { shellQuote } from '../src/herdr.js';
 import { roomDir } from '../src/paths.js';
 import { readPr, writePr } from '../src/pr-state.js';
@@ -1221,4 +1223,88 @@ test('wake --all-dead: wakes only the rooms that died, tells each it was interru
   assert.equal(await wakeAllDead(process.env, (l) => said.push(l), deps), false);
   assert.deepEqual(woken, []);
   assert.match(said[0]!, /^stopped: low memory .*not woken: /);
+});
+
+// A backend that cannot read or type: a screen read or a key fails the wake, and so the test.
+function blind(): void {
+  const no = async (): Promise<never> => {
+    throw new Error('a screen call on a backend that cannot read or type');
+  };
+  Object.assign(herdrBackend, { canRead: false, canType: false, read: no, keys: no, text: no, prompt: no });
+}
+
+async function parkedBlind(): Promise<void> {
+  await open('a');
+  parkByHand('a');
+  blind();
+}
+
+test('canRead off: this session’s SessionStart is resumed', async () => {
+  await parkedBlind();
+  assert.deepEqual(await wakeRoom('a', process.env, QUICK), { resumed: true, lines: ['woke a: resumed its session'], needsYou: false });
+});
+
+test('canRead off: the run’s MaitreExit is a failed resume, told as "see its window"', async () => {
+  await parkedBlind();
+  process.env.FAKE_HERDR_RESUME = 'ended';
+  const w = await wakeRoom('a', process.env, QUICK);
+  assert.equal(w.resumed, false);
+  assert.match(w.lines[0]!, /could not be resumed \(see its window\)/);
+});
+
+test('canRead off: neither line by the slow-start time is still starting, whatever the screen says', async () => {
+  await parkedBlind();
+  process.env.FAKE_HERDR_RESUME = 'hang';
+  process.env.FAKE_HERDR_RESUME_SCREEN = 'No conversation found with session ID: s1\n';
+  const from = Date.now();
+  const w = await wakeRoom('a', process.env, { ...QUICK, resumeTimeoutMs: 20, slowStartMs: 300 });
+  assert.ok(Date.now() - from >= 300);
+  assert.deepEqual(w, { resumed: true, lines: ['woke a: its session is still starting — check its window'], needsYou: true });
+});
+
+test('canRead off: still starting with its process alive and no session says it may be the trust dialog', async () => {
+  await parkedBlind();
+  let opened = false;
+  const alive = herdrBackend.alive;
+  Object.assign(herdrBackend, { alive: async (...a: Parameters<typeof alive>) => (opened ? 'unknown' : alive(...a)) });
+  process.env.FAKE_HERDR_RESUME = 'hang';
+  const w = await wakeRoom('a', process.env, { ...QUICK, slowStartMs: 50, afterTab: () => void (opened = true) });
+  assert.deepEqual(w.lines, [`woke a: ${MAYBE_TRUST_TEXT}`]);
+  assert.equal(roomActivity('a', process.env).state, 'blocked');
+});
+
+for (const [name, request, passed] of [
+  ['several lines', 'fix the "thing"\nthen $(push)', ['fix the "thing"\nthen $(push)']],
+  ['a leading dash', '- one item', ['--', '- one item']],
+  ['one word, which alone would run a claude subcommand', 'update', ['update\n']],
+] as const) {
+  test(`canType off: the request is the resume's prompt argument (${name})`, async () => {
+    await parkedBlind();
+    const w = await wakeRoom('a', process.env, { ...QUICK, request });
+    assert.deepEqual(w, { resumed: false, lines: ['woke a: resumed its session with your request'], needsYou: false });
+    const argv = claudeArgv(runs().at(-1)!);
+    assert.deepEqual(argv.slice(argv.indexOf('--resume')), ['--resume', 's1', ...passed]);
+    assert.equal(readFileSync(join(roomDir('a'), 'brief.md'), 'utf8'), `${BRIEF_HEADER}\n\ndo it`, 'the room keeps its brief');
+  });
+}
+
+test('canType off: a start still pending says the request goes with it, so it is not typed twice', async () => {
+  await parkedBlind();
+  process.env.FAKE_HERDR_RESUME = 'hang';
+  const w = await wakeRoom('a', process.env, { ...QUICK, slowStartMs: 50, request: 'hello there' });
+  assert.deepEqual(w, { resumed: false, lines: ['woke a: its session is still starting — check its window; your request goes in once it starts'], needsYou: true });
+});
+
+test('canType off: a request with hidden characters is not passed, and is left to be typed in its window', async () => {
+  await parkedBlind();
+  const w = await wakeRoom('a', process.env, { ...QUICK, request: 'a\u001b[2Jb' });
+  assert.deepEqual(w, { resumed: true, lines: ['woke a: resumed its session'], needsYou: false });
+  assert.equal(claudeArgv(runs().at(-1)!).at(-1), 's1');
+});
+
+test('canType on: a wake’s request never goes in the command', async () => {
+  await open('a');
+  parkByHand('a');
+  assert.equal((await wakeRoom('a', process.env, { ...QUICK, request: 'hello there' })).resumed, true);
+  assert.equal(claudeArgv(runs().at(-1)!).at(-1), 's1');
 });

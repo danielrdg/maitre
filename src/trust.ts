@@ -8,6 +8,9 @@ import { backendFor, type RoomBackend, type RoomHandle } from './room-backend.js
 // dialog is up in a worktree, for the user to answer.
 export type TrustResult = 'accepted' | 'not-shown' | 'unresolved' | 'no-agent' | 'needs-you';
 
+// The note of a room whose screen cannot be read: the dialog fires no hook, so it can only be guessed.
+export const MAYBE_TRUST_TEXT = 'may be waiting on the folder-trust dialog; answer it in its window';
+
 // The dialog's own option lines (default "No, exit"), not the phrase anywhere on screen: a brief may quote it.
 const OPTION = (label: string) => new RegExp(`^[\\s│|]*(?:❯\\s*)?(?:\\d+\\.\\s*)?${label}[\\s│|]*$`, 'm');
 const YES = OPTION('Yes, I trust this folder');
@@ -41,6 +44,24 @@ export function trustScope(dir: string, env: NodeJS.ProcessEnv = process.env): T
   return inside(join(home, 'worktrees'), target) ? 'ask' : 'outside';
 }
 
+// For a backend that cannot read: the dialog is the user's, maître's own folders included. A live process with no
+// SessionStart at the deadline may be waiting on it.
+async function unreadTrust(backend: RoomBackend, handle: RoomHandle, deadline: number, pollMs: number, started?: () => boolean): Promise<TrustResult> {
+  let seen = false;
+  let missing = 0;
+  for (;;) {
+    if (started?.() === true) return 'not-shown';
+    const live = await backend.alive(handle);
+    if (live === 'gone') return 'no-agent';
+    if (live === 'working' || live === 'idle' || live === 'blocked') return 'not-shown';
+    missing = seen && live === 'not running' ? missing + 1 : 0;
+    if (missing >= 2) return 'no-agent';
+    seen ||= live === 'unknown';
+    if (Date.now() >= deadline) return live === 'unknown' ? 'needs-you' : 'no-agent';
+    await new Promise((r) => setTimeout(r, pollMs));
+  }
+}
+
 // herdr reports a starting Claude as idle long before it draws anything, so idle never settles.
 // `started` says whether this launch's SessionStart hook has run: it fires only once trust has
 // passed or was never needed.
@@ -57,6 +78,7 @@ export async function handleTrust(
   const deadline = Date.now() + timeoutMs;
   const backend = opts.backend ?? backendFor({});
   const pane = typeof target === 'string' ? { session: backend.instance(opts.env ?? process.env), workspaceId: '', paneId: target } : target;
+  if (!backend.canRead) return unreadTrust(backend, pane, deadline, pollMs, opts.started);
   let sent = false;
   let checkedAfterSend = false;
   let seenAgent = false;

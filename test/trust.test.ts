@@ -1,8 +1,12 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, symlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { handleTrust, trustScope } from '../src/trust.js';
+import { herdrBackend } from '../src/backends/herdr.js';
+import { roomDir } from '../src/paths.js';
+import type { RoomBackend, RoomLiveness } from '../src/room-backend.js';
+import { describeOpen, openRoom } from '../src/room-open.js';
+import { handleTrust, MAYBE_TRUST_TEXT, trustScope } from '../src/trust.js';
 import { herdrSandbox, type HerdrSandbox } from './herdr-sandbox.js';
 
 let sb: HerdrSandbox;
@@ -243,3 +247,40 @@ for (const [back, want] of [[true, 'unresolved'], [false, 'no-agent']] as const)
     assert.equal(polls(), 3);
   });
 }
+
+// A backend that cannot read or type: any screen call fails the test.
+function blind(live: () => RoomLiveness): RoomBackend {
+  const no = async (): Promise<never> => {
+    throw new Error('a screen call on a backend that cannot read or type');
+  };
+  return { ...herdrBackend, canRead: false, canType: false, alive: async () => live(), read: no, keys: no } as RoomBackend;
+}
+
+test('canRead off: alive with no SessionStart at the deadline is the user’s, in maître’s own folders too', async () => {
+  const reception = join(sb.home, 'reception');
+  mkdirSync(reception, { recursive: true });
+  for (const folder of [reception, dir, worktree]) {
+    const from = Date.now();
+    assert.equal(await handleTrust('w1:p1', folder, { timeoutMs: 80, pollMs: 10, backend: blind(() => 'unknown'), started: () => false }), 'needs-you');
+    assert.ok(Date.now() - from >= 80, 'only at the deadline');
+  }
+});
+
+test('canRead off: a SessionStart ends the wait, and no process at the deadline is no agent', async () => {
+  assert.equal(await handleTrust('w1:p1', dir, { ...FAST, backend: blind(() => 'unknown'), started: () => true }), 'not-shown');
+  assert.equal(await handleTrust('w1:p1', dir, { timeoutMs: 40, pollMs: 10, backend: blind(() => 'not running') }), 'no-agent');
+  let looks = 0;
+  assert.equal(await handleTrust('w1:p1', dir, { ...FAST, backend: blind(() => (++looks < 2 ? 'unknown' : 'not running')) }), 'no-agent', 'it exited');
+});
+
+test('canRead off: an open shows the note with no buttons', async () => {
+  Object.assign(herdrBackend, blind(() => 'unknown'));
+  process.env.FAKE_HERDR_ON_RUN = 'shell';
+  const rec = await openRoom({ name: 'b', model: 'sonnet', taskType: 'change', brief: 'do it' }, process.env, { trustTimeoutMs: 80, pollMs: 10 });
+  assert.equal(rec.needsTrust, true);
+  assert.equal(describeOpen(rec), `opened b in scratch on sonnet — ${MAYBE_TRUST_TEXT}`);
+  const note = readFileSync(join(roomDir('b'), 'events.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>).at(-1)!;
+  assert.equal(note.text, MAYBE_TRUST_TEXT);
+  assert.equal(note.starting, true);
+  assert.equal(note.trust, undefined, 'no buttons');
+});

@@ -1077,6 +1077,9 @@ test('without herdr, setup completes with tmux and saves it beside the indexed r
 
 test('maitre without herdr prints the install line, not ENOENT', () => {
   const b = sandbox({ herdr: false });
+  // Unconfigured, a machine without herdr starts in another backend.
+  mkdirSync(b.mh, { recursive: true });
+  writeFileSync(join(b.mh, 'config.json'), JSON.stringify({ rooms: { backend: 'herdr' } }));
   const r = spawnSync(process.execPath, [MAITRE], { env: b.env, encoding: 'utf8', input: '' });
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stderr, NEEDED[0]);

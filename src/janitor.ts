@@ -5,6 +5,7 @@ import { holds, isIdle, isQuiet, roomActivity, runExited, type RoomActivity } fr
 import { closerAlive, leftMinutes, noteClosing, ownsClosing, readClosing, releaseClosing, takeClosing, type ClosingMarker } from './closing.js';
 import { settings } from './config.js';
 import { cleanEnv } from './env.js';
+import { crewConfig, openChildren } from './crew.js';
 import { tryFileLock } from './file-lock.js';
 import { warnOnce } from './floors.js';
 import { writeMinutes } from './minutes.js';
@@ -327,6 +328,8 @@ async function closeOpen(
     await closeRoomTab(rec, env, opts);
     return rec;
   }
+  const crew = openChildren(slug, env);
+  if (crew.length > 0) throw new Error(`${slug} still has an open crew (${crew.map((c) => c.room).join(', ')}): archive them first with maitre room close <commis>`);
   // Before the minutes: text in the room's input would stop the close once they are written.
   await checkInput(rec, env);
   opts.writing?.();
@@ -520,6 +523,9 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
   const marker = readClosing(room, env);
   if (marker !== undefined && closerAlive(marker)) return out('skip', ['being closed']);
   if (isOpening(room, env)) return out('skip', ['being opened']);
+  // A chef stays while a commis of its is open: the report has to find it.
+  const crew = openChildren(room, env);
+  if (crew.length > 0) return out('skip', [`has an open crew: ${crew.map((c) => c.room).join(', ')}`]);
 
   // Another session's tabs are invisible from here: that is not the same as the room being dead.
   if (foreign(rec, env)) return out('skip', ['could not check: the room belongs to another herdr session']);
@@ -536,7 +542,10 @@ async function decide(rec: RoomRecord, t: Tick): Promise<JanitorDecision> {
   if (live === 'unknown' && canRead) return out('skip', ['could not check: herdr cannot tell whether the room is idle']);
   const activity = roomActivity(room, env);
   const running = live !== 'not running';
-  const idle = running ? live !== 'working' && live !== 'blocked' && isIdle(activity, now, t.idleMs) : true;
+  // A commis that reported cools for crew.coolMinutes, not for the room idle time.
+  const coolMs = crewConfig(env).coolMs;
+  const idleMs = rec.report !== undefined && now - rec.report.at > coolMs ? Math.min(t.idleMs, coolMs) : t.idleMs;
+  const idle = running ? live !== 'working' && live !== 'blocked' && isIdle(activity, now, idleMs) : true;
   const notes: string[] = [];
 
   // A seat on a room whose Claude runs (outside a wake, skipped above as being opened) was left by a park
